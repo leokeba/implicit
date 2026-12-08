@@ -64,3 +64,5 @@ Design history and direction live in markdown at the repo root. Read before larg
 - `REFACTOR-PLAN.md` — modularization plan (App.svelte shrink, service extraction, document layer dedup).
 - `FRONTEND-RETHINK.md` — UI direction: viewport-first workstation layout.
 - `SCENE-ORCHESTRATION-PLAN.md` — current phase: scene = GLSL + TS orchestration module pair.
+- `SHAPE-AUTHORING-PLAN.md` — shape programs: a TS shape language in `scene.ts` compiled to GLSL, edited by a UI that rewrites the code (code stays the source of truth).
+- `OPTICS-PLAN.md` — Emergent: a light-simulation workbench (spectral light tracer over the scene SDFs, sensors, studies), behind a geometry-contract boundary.

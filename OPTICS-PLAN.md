@@ -1,0 +1,551 @@
+# Optics Plan (Emergent)
+
+## Status (2026-12-08)
+
+**Not started.** This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
+
+It started as a brief for a separate sister app (kept in the appendix). The plan departs from that brief in three ways:
+
+- **It lives inside Implicit**, as a second workbench next to slicing, behind a module boundary.
+- **No Mitsuba backend and no SDF-to-mesh bridge.** A spectral light tracer runs in the browser, directly on the scene's GLSL.
+- **Light tracing, not camera rendering, is the core.** Sensors and numbers come first; pictures come later.
+
+Section 2 explains why.
+
+## 1. Summary
+
+1. **A custom WebGL2 light tracer**, built incrementally. Each feature is added when a concrete design question needs it.
+2. **Geometry stays implicit.** Distance functions are sphere-traced exactly as written, with no meshing.
+3. **Forward light tracing first.** Photons leave the sources and are binned on sensors. This is the right estimator for small apertures, cavities and receiver maps.
+4. **Spectral from day one.** Each photon carries one wavelength, because correct lux from a blackbody needs the spectrum anyway.
+5. **One app, one boundary.** The optics code lives in `src/optics/` and sees geometry only through a small contract (section 4.2). It doesn't know about manifests, the slicer or the studio controller. Live updates come free: the same scene registry and change events that drive the viewport drive the simulation.
+6. **Studies are committed TypeScript files**, a new workspace kind next to `scenes/`. A study places geometry, sources, materials and sensors. Anything that changes a result lives in files, as AGENTS.md requires.
+
+## 2. Decisions and why
+
+### 2.1 Custom tracer instead of Mitsuba 3
+
+Mitsuba 3 is excellent but fits this project poorly:
+
+- **It cannot run the geometry.** Using it means meshing the SDF, and meshing loses detail exactly where this project cares most: small apertures, thin printed walls, filament coils with sub-millimetre pitch. Its `sdfgrid` shape is still a voxel sample, not the function.
+- **Its integrators don't match the first milestone.** Light trapped in an enclosure that escapes through a small aperture is a forward-transport problem. Camera-side path tracing handles it badly. Mitsuba 3 has `ptracer` but none of the bidirectional or photon integrators. Illuminance maps would need custom sensors and Python glue regardless.
+- **It needs a server, and its GPU path needs CUDA.** Implicit runs entirely in the browser and targets a static deploy. A Python backend means a second runtime and a streaming protocol, all for one user. As far as known, Dr.Jit's GPU backend is CUDA-only, so on Apple Silicon it falls back to the LLVM CPU backend.
+
+A light tracer over distance functions is small: four shader programs and one well-defined estimator are enough for the first milestone.
+
+### 2.2 Geometry stays implicit
+
+Scene functions are sphere-traced directly. The geometry the tracer sees is then the geometry that gets printed, with no meshing resolution to tune. The trade-off is that distance functions must be (close to) Lipschitz-1 bounds for sphere tracing to be safe. Section 4.5 covers how to detect and handle functions that aren't.
+
+### 2.3 Forward light tracing first, camera views later
+
+Every quantity in the brief's analysis list is an accumulation of photon flux on a sensor:
+
+- illuminance and irradiance maps
+- intensity distributions
+- flux through an aperture
+
+So the core engine emits photons and bins where they end up. Camera views come later (Phase 4) as an extension of the same kernel: each scattering vertex is connected to the camera, as in "light tracing to camera". A separate path tracer isn't needed.
+
+### 2.4 Spectral from day one
+
+Spectral transport changes nothing about where light goes until dispersion arrives. But illuminance is `683 lm/W × ∫ E(λ) V(λ) dλ`, and a blackbody's luminous output depends on its whole spectrum. One sampled wavelength per photon gives correct photometry, colour (CIE XYZ) and future dispersion through the same code path, at the cost of one table lookup.
+
+### 2.5 Inside Implicit, behind a module boundary
+
+A separate app would need a cross-window protocol, a handshake, mirrored types and a "waiting for the other app" state, all to cross a boundary it created itself. Live interaction with Implicit is a requirement, so the cheapest way to meet it is to share the process.
+
+In-process, Emergent reuses what exists:
+
+- the workspace folder and both backends
+- the TS script host
+- the parameter system with overrides, badges and reset
+- the inspector, the colour ramps, the GL helpers, the camera controller
+
+The boundary is still real, enforced by an import rule rather than a process split (section 3). The geometry contract stays as generic as it would be across apps: hand-written GLSL modules go through it exactly like scenes do.
+
+### 2.6 Where Mitsuba still has a role
+
+- **As an offline cross-check.** A script outside the app renders a meshed version of the benchmark with `ptracer` to compare irradiance. This is optional; the analytic tests in section 6 come first.
+- **For inverse design.** If optimising geometry against a target light distribution ever becomes a goal, differentiable rendering (Mitsuba or Dr.Jit on its own) is the strongest tool. That is a separate decision for later.
+
+## 3. Working agreements
+
+AGENTS.md applies unchanged. In addition:
+
+- **The import rule.** Nothing under `src/optics/` imports the slicer, the studio controller, `shader-pipeline.ts`, manifests or `scene-runtime`. Optics depends only on its own contract (`src/optics/geometry/contract.ts`). The adapter that implements the contract over scenes lives on the core side (`src/core/scene-geometry.ts`), and it is the only bridge between the two.
+- **Gaps are closed where they make sense.** If optics needs something scenes know (the printed wall form, per-region materials), either the contract grows or the adapter exposes it. Optics never reaches past the contract.
+- **Heavy compute stays out of the UI layer**, as for the slicer: tracing, composition and estimators are plain TypeScript under `src/optics/`. Svelte components only wire state and actions.
+- **The light mode is lazy-loaded** (dynamic import), so slicing sessions don't pay for it.
+
+## 4. Architecture
+
+### 4.1 Where things live
+
+```
+src/optics/
+  geometry/          # contract, glsl-module provider, GLSL symbol renamer, Lipschitz audit
+  world/             # composes bodies + emitters + sensors into one traced world shader
+  spectra/           # Planck, CIE tables, SPD sampling (inverse-CDF tables)
+  tracer/            # GL programs: trace, splat, fold; batching; context-loss recovery
+  sensors/           # sensor atlas layout, readout, estimators, error, bookkeeping
+  study/             # study runtime (`implicit/study`): defineStudy, builders, types
+  shaders/           # GLSL templates and libraries for the tracer
+src/core/scene-geometry.ts   # adapter: scenes -> optics geometry contract
+src/studies/<id>/study.ts    # bundled example and validation studies
+src/spectra/*.json           # bundled SPD tables (CIE 1931, white LEDs)
+src/optical-materials/*.json # bundled material presets (calibrated printed materials, Phase 2)
+src/components/optics/       # light-mode panels (sensor view, far-field plot)
+```
+
+**Workspace:** the workspace folder gains `studies/`, `spectra/` and `optical-materials/`. They are merged over bundled defaults like every other kind and polled by `listContents()`. Private studies land in `implicit-designs/studies/`, next to the scenes they light.
+
+### 4.2 The geometry contract
+
+A **geometry module** is a self-contained description of one distance function:
+
+```ts
+interface GeometryModule {
+    /** Stable id within its provider, e.g. 'lamp_shade'. */
+    id: string;
+    title: string;
+    /**
+     * GLSL ES 3.00 source: global functions and consts only. No `main`,
+     * no `#version`, no textures, no `uniform` declarations (see `uniforms`).
+     * Must define `float <entry>(vec3 p)`, with p in module units.
+     */
+    glsl: string;
+    entry: string;
+    /** Uniforms the source reads, with the values to use. */
+    uniforms: Record<string, number>;
+    /** Multiply module units by this to get millimetres. */
+    unitsToMm: number;
+    /** Axis-aligned bounds of the surface, in module units. */
+    bounds: { min: [number, number, number]; max: [number, number, number] };
+    /**
+     * How to read the field. 'solid': d < 0 is material.
+     * 'sheet': a zero-thickness surface at d = 0, kept only inside `clip`
+     * (itself a solid-style function defined in `glsl`).
+     */
+    form: { kind: 'solid' } | { kind: 'sheet'; clip?: string; thicknessMm?: number };
+    /** Declared Lipschitz bound of `entry` (1 = exact distance). Default 1. */
+    lipschitz?: number;
+    /** Content hash of everything above, recorded in results. */
+    hash: string;
+}
+```
+
+A **provider** keeps subscriptions up to date:
+
+```ts
+interface GeometryProvider {
+    scheme: string;                                     // 'scene', 'glsl'
+    catalog(): GeometryDescriptor[];
+    subscribe(target: GeometryTarget, listener: GeometryListener): GeometrySubscription;
+}
+
+type GeometryTarget =
+    /** A specific geometry with explicit parameters: reproducible. */
+    | { id: string; params: Record<string, number>; form: 'solid' | 'printed' }
+    /** Whatever is open in the scene workbench right now, session overrides included. */
+    | { follow: 'active'; form: 'solid' | 'printed' };
+
+interface GeometryListener {
+    /** Structure changed (source, entry, form): the world shader recompiles. */
+    onModule(module: GeometryModule): void;
+    /** Only values changed (uniforms, unitsToMm, bounds): new uniforms, no recompile. */
+    onValues(values: Pick<GeometryModule, 'uniforms' | 'unitsToMm' | 'bounds' | 'hash'>): void;
+    /** Manifest, preprocess or GLSL error: shown in the status strip. */
+    onError(message: string): void;
+}
+
+interface GeometrySubscription {
+    /** Re-resolve with new parameters (study params, sweeps). */
+    setParams(params: Record<string, number>): void;
+    close(): void;
+}
+
+interface GeometryDescriptor {
+    id: string;
+    title: string;
+    parameters: ParameterSpec[];   // key, default, min, max, step, options, label
+}
+```
+
+Rules:
+
+- **Optics treats modules as opaque functions.** It never parses provider metadata.
+- **Updates come in two kinds.** A structural change (GLSL edited, scene switched) recompiles the world shader. A value change (a slider) only updates uniforms, which is what makes dragging a slider feel live.
+- **Symbol isolation is optics' job.** A GLSL tokenizer renames every top-level symbol of a module with a per-body prefix, so any number of modules can share one shader.
+- **`form: 'printed'` is a request, not a guarantee.** A provider that knows how the object is fabricated answers with the physical reading. For vase mode that is a sheet clipped to the printed height, with an optional bottom. Otherwise the provider returns `solid`, and the study sees which reading it got.
+- **Parameters are interpreted by the provider.** `setParams({ heightMm: 120 })` runs the scene's own configuration resolution (`preprocess()` included) and comes back as a module.
+
+Providers:
+
+| Scheme | Implemented in | Source |
+| --- | --- | --- |
+| `scene` | `src/core/scene-geometry.ts` | The scene registry plus pure configuration resolution. Pinned targets resolve any scene in the background. `follow: 'active'` tracks the active scene and its session overrides, listening to the same change events as the viewport renderer. |
+| `glsl` | `src/optics/geometry/` | Hand-written `*.glsl` + `*.geometry.json` modules in a study folder, plus bundled primitives (enclosures, screens, discs). |
+
+**Follow mode in the UI:** the scene's own inspector section is shown in the light mode as-is. Editing a parameter there is an ordinary session override, so no extra mechanism is needed.
+
+### 4.3 Units and coordinates
+
+- The optics world is in **millimetres**, y-up.
+- A body is placed by `transform` (translate, rotate, uniform scale) after `unitsToMm`. Distances are scaled by the same uniform factor, so distance bounds hold.
+- Readout converts bin areas to m² and solid angles to sr. Results are given in lx, W/m², cd and W/sr.
+- **Spectral band:** 360–830 nm by default. Radiometric quantities are **in-band** and labelled that way. This matters: about 90 % of an incandescent filament's output is infrared. An extended band (for heat load on printed parts) is a Phase 3 sensor option.
+
+### 4.4 Rendering contexts
+
+**Done (2026-12-08):** the renderer, toolpath overlay and slicer sampler are WebGL2-only, and every template and scene is GLSL ES 3.00. The tracer needs WebGL2 (float render targets, float blending, MRT, `texelFetch`, `gl_VertexID`). One dialect for scene GLSL everywhere also lets the light-mode viewport draw sensor maps as textures in the same context the tracer writes them.
+
+### 4.5 The traced world
+
+A study's bodies, emitters and sensors compose into one generated shader:
+
+```glsl
+// generated
+float b0_mapScene(vec3 p) { ... }           // renamed module source
+...
+WorldHit traceWorld(vec3 ro, vec3 rd, float tMax);  // nearest of: SDF bodies, emitter geometry, sensors
+```
+
+- **Bodies (SDF)** are sphere-traced together through `min` over bodies, tracking which body won so its material applies. Solid bodies hit at `d = 0`. Sheet bodies hit on any sign change of `d` inside their clip, from either side. The step is scaled by `1 / lipschitz`.
+- **Emitter geometry is intersected analytically, not sphere-traced.** Filament wires are around 30–100 µm in a world measured in hundreds of millimetres. Sphere-tracing them would need tiny epsilons everywhere. Instead, emitter centrelines are capsule chains behind a two-level bound (the whole emitter, then one bounding sphere per coil turn or LED). The tracer marches the SDF up to the analytic emitter hit distance. Emitters therefore occlude themselves: photons leaving a coil inward hit other turns, which is what makes straight and coiled filaments behave differently.
+- **Sensors are analytic** (planes, discs, a far-field sphere), so binning is exact.
+- **Lipschitz audit:** a diagnostic pass samples random points and directions per body, estimates the maximum `|∇d|`, and warns when it exceeds the declared bound. Scenes using domain warps or smooth unions are the expected offenders. The fix is a declared `lipschitz` (from the scene manifest, through the adapter) or a study override, never a silent step-scale fudge.
+
+### 4.6 Emitters
+
+All emitters are geometric objects with a spectrum and an angular emission law:
+
+| Emitter | Geometry | Emission | Spectrum |
+| --- | --- | --- | --- |
+| `filament.straight` | tube along a segment | Lambertian from the tube surface | grey-body Planck |
+| `filament.arc` | tube along an arc | " | " |
+| `filament.helix` | coil: wire Ø, coil Ø, pitch, length (later: coiled-coil) | " | " |
+| `filament.curve` | tube along a user polyline or Catmull-Rom curve | " | " |
+| `led.die` | rectangle or disc plus a small absorbing package box | Lambertian or `cos^n` or tabulated polar | SPD table, or a parametric white-LED model from CCT |
+| `led.grid`, `led.cob` | arrays of dies / one large disc | " | " |
+| `surface` (Phase 4) | an emissive geometry module | Lambertian | any SPD |
+
+**Sampling:**
+
+- Positions are area-uniform. On curved tubes the metric factor `(1 − κ r cos φ)` is corrected by rejection, so coil inner sides aren't over-sampled.
+- Directions are cosine-weighted (or follow the tabulated law) about the outward normal.
+- With several emitters, one emitter is chosen per photon with probability ∝ its flux. Every photon then carries equal weight.
+
+**Power:**
+
+- `power: { radiantW }` or `{ luminousLm }` set in-band flux directly.
+- `power: { electricalW, radiatedFraction }` gives total radiant flux. The in-band share follows from the Planck integral at the filament temperature.
+- `power: { emissivity }` (Planck mode) derives flux from temperature, surface area and emissivity alone. With this, the coil's geometry determines its output.
+
+Tungsten starts as a grey body (ε ≈ 0.35). A spectral emissivity table comes in Phase 3. Real tungsten is slightly bluer than a blackbody at the same temperature.
+
+### 4.7 Materials
+
+Each body has one material in v1. Per-region materials come later, through an optional `material` function in the contract, only when needed.
+
+| Phase | Material | Model |
+| --- | --- | --- |
+| 1 | `absorber` | terminates photons |
+| 1 | `lambert({ reflectance })` | diffuse reflection; reflectance is a scalar or an SPD table |
+| 1 | `mirror({ reflectance })` | specular reflection |
+| 2 | `thinSheet({ reflectance, transmittance, lobe })` | for printed walls: reflect, transmit diffusely or with haze, or absorb, on either side |
+| 3 | `glossy({ reflectance, roughness })` | microfacet reflector |
+| 4 | `dielectric({ ior, cauchyB })`, `medium({ sigmaA, sigmaS, g })` | refraction with dispersion; homogeneous volumes (haze, frosted solids) |
+
+Scattering is analog: a photon survives with probability equal to the albedo at its wavelength, and its weight never changes. That keeps every photon at equal weight, which keeps variance estimates simple (section 4.8).
+
+**Optical data for printed materials** is measured, not guessed: Phase 2 defines a calibration protocol. The measured values live as `optical-materials/<id>.json`. Linking them from filament presets (an optional `optical` block, so a scene's filament selects its optics) is a later gap to close, once there are a few measured materials.
+
+### 4.8 Sensors and estimators
+
+Every photon leaves the emitter carrying weight 1 and one wavelength λ, sampled ∝ the emitter's spectral flux. With `N` photons emitted from total in-band flux `Φ`, each represents `Φ / N` watts at its wavelength.
+
+| Sensor | Bins | Readout per bin |
+| --- | --- | --- |
+| `plane` (rect or disc, absorbing) | `u × v` grid, area `A` | `E = (Φ/N) Σw / A` [W/m²], `Ev = 683 (Φ/N) Σ wV(λ) / A` [lx] |
+| `farField` (photons escaping the world bounds) | equal-solid-angle grid, uniform in `cos θ` × `φ` | `I = (Φ/N) Σw / ΔΩ` [W/sr], `Iv` [cd] |
+| `bodySurface` (Phase 2) | cylindrical (angle, height) over a body; natural for vases | incident / transmitted flux density on the wall |
+| `slice` (Phase 3, transparent) | grid on a plane photons pass through | fluence-like crossing density (cross-sections) |
+
+- **Accumulated channels per bin:** `ΣX, ΣY, ΣZ` (CIE 1931 colour matching functions, with `ȳ = V`), `Σw` (radiometric), and `ΣY²` (for error).
+- **Error per bin:** relative standard error `≈ sqrt(ΣY² − (ΣY)²/N) / ΣY`. The UI shows it as an overlay and as a maximum or median over the map. "Done" is reaching an error target, not a photon count.
+- **Energy bookkeeping:** global counters for absorbed per body, absorbed on sensors, escaped, and terminated by the bounce limit. They must sum to `N`. A Phase 1 exit criterion is that this closes.
+- **Far-field caveat:** intensity is only meaningful at photometric distance. The sensor treats the world bounds as the luminaire and says so.
+
+### 4.9 GPU pipeline (WebGL2)
+
+Required: `EXT_color_buffer_float` and `EXT_float_blend`. If either is missing, the light mode fails with a clear message. There is no 16-bit fallback.
+
+Per batch, every animation frame:
+
+1. **Trace pass.** A fragment shader over a `W × H` photon grid; each fragment is one photon. It samples the emitter, wavelength and direction from a counter-based hash RNG (PCG keyed on `seed, batch, photonIndex`, so no RNG state textures), then traces up to `maxBounces` segments. Through MRT it writes one **terminal event**: `(sensorId, u, v, valid)` and `(λ-weighted X, Y, Z, w)`. In v1 every photon ends in exactly one event: absorbed by a sensor, absorbed or terminated elsewhere (invalid), or escaped to the far field.
+2. **Splat pass.** An attribute-less `drawArrays(POINTS, 0, W×H)`. The vertex shader reads the photon's event with `texelFetch(gl_VertexID)` and places a point in that sensor's rectangle of a shared **sensor atlas** (or off-screen if invalid). The fragment shader outputs its channels, and additive blending accumulates into two `RGBA32F` atlas targets.
+3. **Fold.** Every K batches the atlas is read back (`readPixels` into `Float32Array`), added into `Float64Array` accumulators on the CPU, and cleared. This keeps float32 sums far below 2^24 and keeps CPU-side totals exact.
+
+Other parts of the pipeline:
+
+- **Bookkeeping counters** use the same splat trick, with a 1×8 target for the event classes.
+- **Batch sizing** adapts to keep each trace draw under about 30 ms, which keeps the UI responsive and stays clear of macOS's GPU watchdog. `webglcontextlost` is handled by rebuilding state and restarting accumulation.
+- **Progressive refinement:** any study, geometry or parameter change resets accumulation. Low photon counts are the preview while editing; refinement continues when idle until the error target or a photon budget is reached.
+- **Determinism:** the same study, geometry hashes, seed and photon count give the same result on the same GPU and driver.
+
+**Wavefront upgrade (Phase 3):** transparent sensors and camera splats need several events per photon. The trace pass then becomes one segment per pass, with photon state in ping-pong `RGBA32F` textures and a splat after each pass. This upgrade waits until those features need it.
+
+### 4.10 Studies
+
+A study is a workspace folder `studies/<id>/` with `study.ts`, plus optional local GLSL modules and spectra:
+
+```ts
+import { defineStudy, geometry, filament, led, absorber, plane, farField } from 'implicit/study';
+
+export default defineStudy({
+    title: 'Light trap: source comparison',
+
+    params: {
+        apertureMm: { default: 8, min: 1, max: 30, step: 0.5, label: 'Aperture Ø (mm)' },
+        source: { default: 1, options: ['Straight filament', 'Coiled filament', 'LED grid'], label: 'Source' },
+        sourceHeightMm: { default: 40, min: 5, max: 80, step: 1, label: 'Source height (mm)' },
+        receiverDistanceMm: { default: 300, min: 50, max: 1000, step: 10, label: 'Receiver distance (mm)' },
+        temperatureK: { default: 2700, min: 1800, max: 3200, step: 50, label: 'Filament T (K)' },
+    },
+
+    // Pure function from params to the world; re-run on every change.
+    build({ params }) {
+        const at = { position: [0, params.sourceHeightMm, 0] as const };
+        const sources = [
+            filament.straight({ ...at, lengthMm: 12, wireDiameterMm: 0.08, temperatureK: params.temperatureK, power: { electricalW: 25, radiatedFraction: 0.9 } }),
+            filament.helix({ ...at, lengthMm: 12, wireDiameterMm: 0.03, coilDiameterMm: 0.25, pitchMm: 0.06, temperatureK: params.temperatureK, power: { electricalW: 25, radiatedFraction: 0.9 } }),
+            led.grid({ ...at, cols: 3, rows: 3, pitchMm: 3, die: { widthMm: 1, heightMm: 1 }, cct: 2700, power: { luminousLm: 250 } }),
+        ];
+
+        return {
+            bodies: [{
+                geometry: geometry('scene:light_trap', { apertureMm: params.apertureMm }),
+                material: absorber(),
+                transform: { rotateDeg: [180, 0, 0] },      // aperture faces the receiver
+            }],
+            emitters: [sources[params.source]],
+            sensors: [
+                plane({ id: 'floor', center: [0, -params.receiverDistanceMm, 0], normal: [0, 1, 0], sizeMm: [400, 400], bins: [256, 256] }),
+                farField({ id: 'intensity', bins: [90, 180] }),
+            ],
+            trace: { maxBounces: 16, seed: 1, errorTarget: 0.02 },
+        };
+    },
+});
+```
+
+- `geometry('scene:light_trap', params)` is pinned: reproducible from the committed files. `geometry('scene:active')` follows the scene open in the workbench. That is the exploration mode: shape the object, watch the light change.
+- `implicit/study` is a second runtime module next to `implicit/scene` (tsconfig path alias), type-checked by `npm run check` and `npm run check:workspace`.
+- `params` reuse the scalar spec shape and the override system (sparse session overrides, badges, reset). **"Copy overrides as code"** produces the snippet to paste back into `study.ts`. That is how exploration in the UI becomes a committed result.
+
+### 4.11 UI
+
+The light mode is a second workbench in the existing shell. The top bar switches between **Slice** and **Light**. The viewport, inspector and status strip are shared.
+
+- **Viewport:** the existing raymarched view plus emitters (glowing), sensor planes textured with their live false-colour maps, and other bodies. The scene is shaded for shape, not physically lit. It shows *where* things are. The sensors show *what light does*.
+- **Sensor panel:** the selected sensor's map with a ramp legend in lx or W/m² (ramps from `toolpath-preview/color-ramps.ts`), linear or log scale, isolux contours, an error overlay, and a line-profile tool (drag a line, get a plot).
+- **Far-field view:** polar plot of C-planes, plus total flux and beam angles.
+- **Inspector:** study params; for followed bodies, the scene's own section.
+- **Status strip:** photons per second, total photons, error reached, energy bookkeeping, study and shader errors.
+
+The UI writes nothing back to study files in v1. Studies are edited in the code editor and hot-reloaded by polling, like scenes.
+
+### 4.12 Outputs and reproducibility
+
+An export bundle contains:
+
+- `<sensor>.csv`: bin centres in mm, lx, W/m², relative error
+- `<sensor>.png`: false-colour map with legend
+- `result.json`: the reproducibility record
+  - study id and file hashes
+  - each geometry module as traced, in full (GLSL, uniforms, scale), so a result records exactly what was simulated, including geometry that followed a live session
+  - resolved params and the explicit override list (as in the G-code header)
+  - seed, photon count, error reached
+  - git commit
+- `intensity.ies` (Phase 3): far-field as IES LM-63, usable in lighting tools
+
+## 5. Phases
+
+Each phase ends with something usable, plus explicit exit criteria.
+
+### Phase 0: Groundwork in core
+
+Each item is useful to Implicit on its own:
+
+1. **Make configuration resolution a pure function.** Extract the ladder from `StudioController.resolveConfiguration()` into `src/core/`: defaults → presets → manifest → `preprocess()` → overrides. The controller calls it for the active scene. The adapter calls it for pinned targets on any scene.
+2. ~~**Move to WebGL2 / GLSL ES 3.00**~~ (section 4.4): done 2026-12-08. All bundled and workspace scenes compiled unchanged.
+3. **The scene adapter** (`src/core/scene-geometry.ts`), implementing the `scene` provider:
+   - **GLSL:** library sources plus `scene.glsl`.
+   - **Units and bounds:** uniforms from resolved values; `unitsToMm` is `modelScale`; bounds from `minY`/`maxY`/`maxRadius`.
+   - **Printed form:** a sheet at the iso-surface, clipped to `minY..maxY`, with the bottom included when solid bottom layers are configured, and `thicknessMm` set to the line width.
+   - **Structure vs values:** reuses the pipeline's existing split between program changes and uniform-only changes.
+4. **Studies as a workspace kind:** `WorkspaceContents.studies`, the dev-server file API, the local-folder backend, merge over bundled, polling.
+5. **Workbench switch in the shell** (Slice / Light), with the light mode lazy-loaded. This leans on `REFACTOR-PLAN.md`'s App.svelte shrink; do the part of that shrink this needs first rather than growing `App.svelte`.
+
+Exit:
+
+- `npm run check`, `npm run build` and the smoke pass are unchanged.
+- Every scene compiles under ES 3.00.
+- The adapter produces modules for every workspace scene, pinned and followed.
+
+### Phase 1: The light-trap benchmark (the brief's first milestone)
+
+**1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
+
+- a `glsl:` cylinder enclosure with a circular aperture
+- one straight filament
+- one absorbing receiver plane
+
+It runs trace + splat + fold, Planck sampling and lux readout. Goals:
+
+- measure photons per second on this Mac
+- confirm `EXT_float_blend`
+- check the inverse-square validation (V1) passes
+
+If throughput is badly off expectations, revisit section 4.9 before building anything else. The spike doesn't depend on Phase 0.
+
+**1b. Engine and study format:**
+
+- geometry contract, `glsl` provider, symbol renamer
+- the `scene` provider from Phase 0
+- structure vs value updates: recompile vs uniform upload, accumulation reset
+- world composition with several bodies
+- analytic emitter intersection
+- emitters: straight, arc and helix filaments; LED die and grid
+- materials: absorber, Lambert, mirror
+- sensors: plane and far field
+- bookkeeping counters, error estimate, adaptive batching
+- `implicit/study` runtime, `defineStudy`
+- Lipschitz audit
+
+**1c. UI and validation:** light workbench, sensor panel, far-field polar plot, inspector with overrides, status strip, CSV/PNG/JSON export, and the in-app validation suite (section 6).
+
+**1d. Benchmark:**
+
+- a `light_trap` scene: a cylinder closing to a neck whose diameter is the aperture, printable in vase mode, so the benchmark can be printed and measured
+- the study shown in section 4.10
+
+Exit criteria:
+
+- validation cases V1–V6 pass, and energy bookkeeping closes to < 1e-4 relative
+- the benchmark compares straight vs coiled vs LED: floor maps, far-field, aperture efficiency (flux on the receiver / emitted) and penumbra width from a line profile, all from one committed study
+- an aperture sweep (1–30 mm) can be done from the inspector at interactive preview rates
+- an existing scene (`lamp_shade`, as a solid absorber) shadows a source correctly
+- **realtime loop:** with `scene:active`, reshaping the scene updates the floor map at preview quality while dragging; editing `scene.glsl` recompiles within a second
+- a committed study re-run on the same sources reproduces its `result.json` (same module hashes, same numbers on the same GPU)
+
+### Phase 2: Printed shades
+
+The geometry most of Leo's designs actually have: thin translucent vase-mode walls around a bulb.
+
+- `form: 'printed'` bodies (sheets) end to end, with the `thinSheet` material.
+- A **calibration protocol** for printed material, stored as `optical-materials/<id>.json`:
+  1. print a flat-ish swatch with the same filament and line width
+  2. measure with a lux meter the source alone, then through the swatch (total transmittance)
+  3. estimate reflectance with a second geometry
+- `bodySurface` sensor: the glow pattern on a shade wall, in cylindrical coordinates.
+- Bulb models as study helpers: a filament on supports inside an optional glass envelope. The envelope is treated as fully transmitting until dielectrics exist.
+
+Exit: a printed `lamp_shade` with a filament bulb. Simulated floor and wall illuminance matches lux-meter readings at 8–12 marked points within about 20 %, and the gap is understood when it doesn't.
+
+### Phase 3: The instrument
+
+Each item is added when a study needs it:
+
+- **Variants and sweeps** declared in the study, run in batch, compared side by side: difference maps, metric-vs-parameter curves.
+- **Wavefront tracer** (section 4.9), so that:
+  - `slice` sensors (cross-sections) work
+  - photons can register on several sensors
+- **Portal importance sampling:** emission biased toward declared apertures, with weight correction. This brings back efficiency when most photons die inside the enclosure.
+- **IES LM-63 / EULUMDAT export.**
+- **Heat-load sensor:** extended-band absorbed power per body surface (W/m²). This answers "will this bulb soften this PETG shade?".
+- **Spectral tungsten emissivity, glossy material, measured LED SPDs** from the workspace.
+
+### Phase 4: Seen views and richer optics
+
+- **"Seen" camera:** light tracing to camera. Each scattering vertex is connected to the camera with a shadow ray and splatted into an image, plus a direct view of emitters. The result is physically lit views of the fixture and of the patterns it throws, from the same kernel.
+- **Emissive geometry modules** (arbitrary emissive surfaces), via a precomputed area-weighted surface point set.
+- **Dielectrics with dispersion; homogeneous media,** including visible beams in haze.
+- **Per-region materials,** via an optional `material` function in the geometry contract.
+
+### Not planned (revisit only on a concrete need)
+
+- a Mitsuba or any server-side backend
+- meshing
+- a WebGPU port (only if WebGL2 limits actually block something)
+- differentiable / inverse design
+
+## 6. Validation
+
+Validation studies live in `src/studies/validation-*/`. Each declares its analytic expectation in the study file. A *Validate* action runs all of them to a photon budget and reports, per case, the measured deviation in units of the estimated statistical error. Pass means within 3σ and within the stated tolerance. This is the optics counterpart of the manual smoke pass: run it after any change under `src/optics/`.
+
+| Case | Setup | Reference |
+| --- | --- | --- |
+| V1 | Small isotropic sphere source, plane at distance `d` | `E(r) = Φ d / (4π (d² + r²)^{3/2})` |
+| V2 | Lambertian disc source radius `a`, coaxial plane at `h` | on-axis `E = M a² / (a² + h²)`, `M = Φ / (π a²)` |
+| V3 | Spherical source above an absorbing screen with a circular hole, receiver below | umbra/penumbra radii from similar triangles; profile from source/aperture overlap computed in TS |
+| V4 | Isotropic source at the centre of a closed Lambertian sphere, reflectance `ρ` | uniform wall irradiance `E = Φ / (4πR² (1 − ρ))` |
+| V5 | Blackbody at T, no geometry | emitted lumens = `683 ∫ V B_T / ∫ B_T` × in-band flux, computed in TS |
+| V6 | Lambertian disc, far field | `I(θ) = I₀ cos θ` |
+| V7 | Coil vs straight filament of the same wire, Planck mode | coil output < straight output; ratio stable as photon count grows (regression guard, not analytic) |
+
+Beyond the suite:
+
+- **Mitsuba cross-check (optional):** the meshed benchmark rendered with `ptracer` in a script under `.tmp/` or a scratch folder, with the irradiance profile compared.
+- **Physical check:** the printed light trap and printed shade measured with a lux meter (Phase 1 exit for the trap, Phase 2 exit for the shade).
+
+## 7. Risks and open questions
+
+**Risks:**
+
+| Risk | Mitigation |
+| --- | --- |
+| Scenes aren't Lipschitz-1 (warps, smooth unions, noise) | Lipschitz audit; declared `lipschitz` in the manifest or study; never silent |
+| ES 3.00 migration breaks a scene | Phase 0 compiles every scene; fix by hand |
+| Float32 precision with µm-scale filaments | Emitters intersected analytically; SDF epsilons stay in mm range |
+| GPU watchdog or context loss on long traces | Batch time budget; context-loss recovery |
+| Most photons die inside enclosures with small apertures | Accept for Phase 1; portal sampling in Phase 3 |
+| `EXT_float_blend` missing on some target | Chromium on macOS has it; fail loudly elsewhere |
+| Results are only as good as material data | Calibration protocol; measured presets; a physical check at each phase exit |
+| The boundary erodes once optics shares the process | The import rule in section 3, stated in AGENTS.md; the adapter is the only bridge |
+| App.svelte grows further | Phase 0 item 5 shrinks the shell before adding the workbench |
+
+**Open questions:**
+
+1. **Vase-mode bead placement.** Does the slicer put the bead centre on the iso-surface? No inset was found in `src/core/slicer/`. The `printed` form assumes the wall straddles `d = 0`; Phase 0 confirms or corrects this in the adapter.
+2. **Where should `light_trap` live:** as a third public example scene, or in `implicit-designs`? A public scene keeps the public benchmark study runnable.
+3. **Is inverse design** (optimising a shape for a target light pattern) a real goal? It's the one feature that would bring Mitsuba or Dr.Jit back into the picture.
+
+## Appendix: the original brief
+
+Kept as written. It described Emergent as a separate app with a Mitsuba backend; the plan above supersedes its technical direction, but its goals and first milestone stand.
+
+> **Emergent** is a sister application to Implicit, dedicated to the exploration and simulation of light interacting with geometry.
+>
+> Where Implicit focuses on the creation and manipulation of implicit surfaces, Emergent explores the optical phenomena that emerge from their interaction with light.
+>
+> The goal is to build a physically based lighting and rendering environment for prototyping kinetic light fixtures, optical architectures and experimental lighting objects.
+>
+> **Core principle.** Reuse Implicit's existing geometry system and scene definitions wherever possible. Emergent should be a complementary application, not a fork or replacement. The key difference is the rendering model: instead of primarily visualizing surfaces, Emergent must simulate light transport through and around physical structures.
+>
+> **Main capabilities.**
+>
+> 1. *Geometry:* reuse Implicit's implicit surfaces, parameters and transformations; support importing and combining existing Implicit scenes; introduce physical materials and optical properties independently of geometry; initially support conversion of implicit surfaces to meshes for rendering.
+> 2. *Light sources:* treat light sources as actual geometric and physical objects rather than conventional point or area lights. Incandescent filaments (straight, curved, coiled and custom geometries); LED arrays (individual LEDs, grids and COB emitters); arbitrary emissive surfaces; adjustable dimensions, position, orientation, intensity and spectral characteristics; blackbody emission with adjustable colour temperature for incandescent sources.
+> 3. *Optical materials and components:* opaque and reflective surfaces; translucent materials and diffusers; emissive surfaces; volumetric scattering; arbitrary apertures, masks and openings; reflectors and, eventually, refractive optical elements. An important use case is understanding how light passes through small apertures, cavities and complex enclosures.
+> 4. *Physically based rendering:* direct and indirect illumination; geometrically accurate shadows and penumbrae; light transmission and scattering; spectral rendering, particularly for incandescent and LED sources; progressive rendering with adjustable quality; fast previews and high-quality final renders.
+> 5. *Optical analysis:* illuminance maps (lux); irradiance maps (W/m²); light distribution on configurable measurement planes; cross-sectional visualizations; angular emission and intensity distributions.
+>
+> **Proposed technical direction (superseded).** Keep the Implicit frontend architecture (Svelte, TypeScript, WebGL). Investigate Mitsuba 3 as the physically based rendering backend, using its spectral rendering and GPU acceleration through Dr.Jit. Geometry bridge: SDF-to-mesh extraction (dual contouring or marching cubes). Backend: Python, potentially through FastAPI, with progressive render updates to the frontend. Keep the renderer abstracted behind a renderer-independent scene representation, including a potential WebGPU preview renderer.
+>
+> **Initial milestone.** Build a minimal working prototype before investing in the full interface. The benchmark scene: a cylindrical opaque enclosure; an adjustable circular aperture; an incandescent filament with configurable geometry and temperature; a receiver plane at an adjustable distance. Use it to compare straight filaments, coiled filaments and LED arrays, and investigate how aperture dimensions and source positioning affect the resulting light distribution. The prototype should demonstrate that an existing Implicit scene can be imported, illuminated and rendered with physically meaningful results.
+>
+> **Guiding philosophy.** Emergent is not intended to be a conventional 3D modelling tool or product visualization renderer. It is an experimental instrument for exploring how geometry, light sources and materials combine to produce optical phenomena.
+>
+> *Implicit defines the form. Emergent explores what happens when light encounters it.*
