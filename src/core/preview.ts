@@ -12,7 +12,7 @@ import type { ToolpathChannel, ToolpathPreviewData } from './toolpath-preview/ty
 export class Preview {
     private canvas: HTMLCanvasElement | null = null;
     private overlayCanvas: HTMLCanvasElement | null = null;
-    private overlayGl: WebGLRenderingContext | null = null;
+    private overlayGl: WebGL2RenderingContext | null = null;
     private previewHost: HTMLElement | null = null;
     private toolpathRenderer: ToolpathRenderer | null = null;
     private toolpathData: ToolpathPreviewData | null = null;
@@ -173,13 +173,10 @@ export class Preview {
             preserveDrawingBuffer: false,
         };
 
-        // WebGL2 first for native instancing; WebGL1 covers the rest through
-        // ANGLE_instanced_arrays. The GLSL is ES 1.00 either way.
-        const gl = (canvas.getContext('webgl2', attributes)
-            ?? canvas.getContext('webgl', attributes)) as WebGLRenderingContext | null;
+        const gl = canvas.getContext('webgl2', attributes);
 
         if (!gl) {
-            this.overlayError = 'WebGL is unavailable, so the toolpath cannot be previewed.';
+            this.overlayError = 'WebGL2 is unavailable, so the toolpath cannot be previewed.';
             return;
         }
 

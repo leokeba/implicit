@@ -4,7 +4,7 @@ Context and working agreements for anyone (human or agent) making changes to thi
 
 ## What This Project Is
 
-Implicit is a browser-based studio for designing implicit surfaces (SDF-style GLSL scenes), previewing them with realtime raymarching, and slicing them directly into vase-mode G-code. The whole pipeline runs in the browser: WebGL for rendering and GPU-assisted slicing, TypeScript for toolpath construction, postprocessing, and G-code emission.
+Implicit is a browser-based studio for designing implicit surfaces (SDF-style GLSL scenes), previewing them with realtime raymarching, and slicing them directly into vase-mode G-code. The whole pipeline runs in the browser: WebGL2 for rendering and GPU-assisted slicing, TypeScript for toolpath construction, postprocessing, and G-code emission.
 
 The product vision is **code-first, reproducible fabrication**: scene source files and their configuration should be a complete, committable record of how a printable artifact was produced. The UI is an exploration and verification surface, not the source of truth.
 
@@ -52,6 +52,7 @@ There is no test framework. Validation is `npm run check`, `npm run build`, plus
 ## Conventions
 
 - TypeScript everywhere, explicit interfaces for cross-module contracts, 4-space indentation (`vite.config.ts` is the 2-space exception).
+- WebGL2 only, GLSL ES 3.00 only (`#version 300 es` on the first line of every template; scene GLSL is ES 3.00). No WebGL1 fallbacks.
 - Defensive parsing at boundaries: user-authored content (GLSL metadata, scripts, stored JSON) is parsed with `unknown`-typed payloads and normalization helpers that return `null` on bad input rather than throwing.
 - User script failures must surface as readable status messages in the UI, never as silent fallbacks.
 - Untracked scratch output goes to `.tmp/`.

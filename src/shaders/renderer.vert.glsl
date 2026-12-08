@@ -1,5 +1,6 @@
-attribute vec2 aPosition;
-varying vec2 vUv;
+#version 300 es
+in vec2 aPosition;
+out vec2 vUv;
 
 void main() {
     vUv = aPosition * 0.5 + 0.5;

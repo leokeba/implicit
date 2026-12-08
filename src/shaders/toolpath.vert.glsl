@@ -1,3 +1,4 @@
+#version 300 es
 /**
  * Expands one toolpath segment into a camera-facing ribbon.
  *
@@ -11,12 +12,12 @@
  * the same forward/right/up and focal length produce the same image plane.
  */
 
-attribute vec2 aCorner;
-attribute vec3 aStart;
-attribute vec3 aEnd;
+in vec2 aCorner;
+in vec3 aStart;
+in vec3 aEnd;
 /** halfWidth, halfHeight (scene units), travel flag, layer index. */
-attribute vec4 aMeta;
-attribute float aValue;
+in vec4 aMeta;
+in float aValue;
 
 uniform vec3 uCameraPos;
 uniform vec3 uCameraRight;
@@ -34,12 +35,12 @@ uniform float uTravelWidthScale;
 uniform float uMinPixelWidth;
 uniform float uShowTravels;
 
-varying float vSide;
-varying float vRampT;
-varying float vTravel;
-varying vec3 vSideDir;
-varying vec3 vViewDir;
-varying float vResolved;
+out float vSide;
+out float vRampT;
+out float vTravel;
+out vec3 vSideDir;
+out vec3 vViewDir;
+out float vResolved;
 
 void main() {
     float z0 = dot(aStart - uCameraPos, uCameraForward);

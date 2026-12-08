@@ -1,4 +1,7 @@
+#version 300 es
 precision highp float;
+
+out vec4 fragColor;
 
 __ENGINE_UNIFORMS_GLSL__
 
@@ -31,5 +34,5 @@ void main() {
         distance = 0.0;
     }
 
-    gl_FragColor = encodeSignedDistance(distance, uDistanceRange);
+    fragColor = encodeSignedDistance(distance, uDistanceRange);
 }

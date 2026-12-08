@@ -4,7 +4,7 @@
  * prefers-color-scheme defaults, and re-applies on theme changes.
  */
 export class ThemeClearColorSync {
-    private gl: WebGLRenderingContext | null = null;
+    private gl: WebGL2RenderingContext | null = null;
     private themeMediaQuery: MediaQueryList | null = null;
     private handleThemeChange: (() => void) | null = null;
     private uiLightThemeValue = 0;
@@ -16,7 +16,7 @@ export class ThemeClearColorSync {
         return this.uiLightThemeValue;
     }
 
-    public attach(gl: WebGLRenderingContext): void {
+    public attach(gl: WebGL2RenderingContext): void {
         this.detach();
         this.gl = gl;
         this.apply();

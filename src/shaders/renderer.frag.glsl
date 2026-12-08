@@ -1,6 +1,9 @@
+#version 300 es
 precision highp float;
 
-varying vec2 vUv;
+out vec4 fragColor;
+
+in vec2 vUv;
 
 __ENGINE_UNIFORMS_GLSL__
 
@@ -55,5 +58,5 @@ void main() {
     // No ambient uTime pulse here: reading uTime in shared code would mark
     // every scene animated and force continuous rendering. Scenes that use
     // uTime themselves still animate at full rate.
-    gl_FragColor = vec4(color, 1.0);
+    fragColor = vec4(color, 1.0);
 }

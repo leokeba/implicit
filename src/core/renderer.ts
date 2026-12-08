@@ -32,7 +32,7 @@ export interface ShaderReloadResult {
 }
 
 class Renderer {
-    private gl: WebGLRenderingContext | null;
+    private gl: WebGL2RenderingContext | null;
     private canvas: HTMLCanvasElement | null;
     private program: WebGLProgram | null;
     private positionBuffer: WebGLBuffer | null;
@@ -123,14 +123,10 @@ class Renderer {
 
     public init(canvas: HTMLCanvasElement): void {
         this.canvas = canvas;
-        this.gl = canvas.getContext('webgl');
+        this.gl = canvas.getContext('webgl2');
 
         if (!this.gl) {
-            this.gl = canvas.getContext('experimental-webgl') as WebGLRenderingContext | null;
-        }
-
-        if (!this.gl) {
-            throw new Error('WebGL is not available in this browser.');
+            throw new Error('WebGL2 is not available in this browser.');
         }
 
         this.program = createProgram(this.gl, getRendererVertexSource(), composeRendererFragmentSource());

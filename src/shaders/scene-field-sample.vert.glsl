@@ -1,11 +1,12 @@
+#version 300 es
 precision highp float;
 
-attribute vec3 aPointPosition;
-attribute float aPointIndex;
+in vec3 aPointPosition;
+in float aPointIndex;
 
 uniform vec2 uTextureSize;
 
-varying vec3 vPointPosition;
+out vec3 vPointPosition;
 
 void main() {
     float width = max(uTextureSize.x, 1.0);

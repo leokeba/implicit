@@ -8,7 +8,7 @@ export class UniformBinder {
     private readonly locations = new Map<string, WebGLUniformLocation | null>();
 
     constructor(
-        private readonly gl: WebGLRenderingContext,
+        private readonly gl: WebGL2RenderingContext,
         private readonly program: WebGLProgram,
     ) {}
 

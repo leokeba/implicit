@@ -1,8 +1,11 @@
+#version 300 es
 precision highp float;
+
+out vec4 fragColor;
 
 __ENGINE_UNIFORMS_GLSL__
 
-varying vec3 vPointPosition;
+in vec3 vPointPosition;
 
 __SDF_PRIMITIVES_GLSL__
 
@@ -23,5 +26,5 @@ vec4 encodeScalarFieldValue(float value, float minValue, float maxValue) {
 
 void main() {
     float value = sampleSceneFieldComponent(vPointPosition);
-    gl_FragColor = encodeScalarFieldValue(value, uFieldMinValue, uFieldMaxValue);
+    fragColor = encodeScalarFieldValue(value, uFieldMinValue, uFieldMaxValue);
 }

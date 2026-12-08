@@ -1,3 +1,4 @@
+#version 300 es
 /**
  * Shades the ribbon as a round bead.
  *
@@ -10,12 +11,14 @@
 
 precision highp float;
 
-varying float vSide;
-varying float vRampT;
-varying float vTravel;
-varying vec3 vSideDir;
-varying vec3 vViewDir;
-varying float vResolved;
+out vec4 fragColor;
+
+in float vSide;
+in float vRampT;
+in float vTravel;
+in vec3 vSideDir;
+in vec3 vViewDir;
+in float vResolved;
 
 uniform sampler2D uRamp;
 uniform vec3 uLightDir;
@@ -34,7 +37,7 @@ void main() {
     vec3 viewDir = normalize(vViewDir);
     vec3 normal = normalize(vSideDir * across + viewDir * facing);
 
-    vec3 base = texture2D(uRamp, vec2(vRampT, 0.5)).rgb;
+    vec3 base = texture(uRamp, vec2(vRampT, 0.5)).rgb;
     base = mix(base, uTravelColor, vTravel);
 
     vec3 lightDir = normalize(uLightDir);
@@ -49,5 +52,5 @@ void main() {
     vec3 color = base * mix(1.0, lambert, uShadeStrength) * (1.0 - rim);
     color += specular * uShadeStrength;
 
-    gl_FragColor = vec4(color, 1.0);
+    fragColor = vec4(color, 1.0);
 }

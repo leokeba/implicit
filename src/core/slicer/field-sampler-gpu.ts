@@ -30,9 +30,8 @@ interface SlicerProgramSources {
 
 /**
  * A GPU batch whose draw + readback have been issued but not yet consumed.
- * On WebGL2 the pixels land in a PIXEL_PACK_BUFFER guarded by a fence so the
- * CPU can extract the previous batch while this one renders; on WebGL1 the
- * synchronous readback already happened at issue time.
+ * The pixels land in a PIXEL_PACK_BUFFER guarded by a fence so the CPU can
+ * extract the previous batch while this one renders.
  */
 interface GpuPendingBatch {
     firstSampleY: number;
@@ -43,7 +42,6 @@ interface GpuPendingBatch {
     byteLength: number;
     pbo: WebGLBuffer | null;
     fence: WebGLSync | null;
-    pixels: Uint8Array | null;
 }
 
 /**
@@ -52,7 +50,7 @@ interface GpuPendingBatch {
  * which shares the same GL context and render target.
  */
 export class GpuFieldSampler implements FieldSampler {
-    private gl: WebGLRenderingContext | null = null;
+    private gl: WebGL2RenderingContext | null = null;
     private framebuffer: WebGLFramebuffer | null = null;
     private renderTargetTexture: WebGLTexture | null = null;
     private program: WebGLProgram | null = null;
@@ -197,73 +195,64 @@ export class GpuFieldSampler implements FieldSampler {
             byteLength,
         };
 
-        const gl2 = this.getGl2();
-        if (gl2) {
-            // Enqueue the readback into a pixel-pack buffer and fence it; the
-            // caller can extract the previous batch while the GPU works.
-            const pbo = gl2.createBuffer();
-            if (pbo) {
-                gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, pbo);
-                gl2.bufferData(gl2.PIXEL_PACK_BUFFER, byteLength, gl2.STREAM_READ);
-                gl2.readPixels(0, 0, width, height, gl2.RGBA, gl2.UNSIGNED_BYTE, 0);
-                gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, null);
-                const fence = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
-                gl2.flush();
-                gl2.bindFramebuffer(gl2.FRAMEBUFFER, null);
-                return { ...pendingBase, pbo, fence, pixels: null };
-            }
+        // Enqueue the readback into a pixel-pack buffer and fence it; the
+        // caller can extract the previous batch while the GPU works.
+        const pbo = gl.createBuffer();
+        if (!pbo) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            throw new Error('Failed to allocate a slicer readback buffer.');
         }
-
-        const pixels = new Uint8Array(byteLength);
-        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ);
+        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        return { ...pendingBase, pbo: null, fence: null, pixels };
+        return { ...pendingBase, pbo, fence };
     }
 
     /** Non-blocking fence poll; resolves when the batch's readback is ready. */
     private async waitForPending(pending: GpuPendingBatch): Promise<void> {
-        const gl2 = this.getGl2();
-        if (!gl2 || !pending.fence) {
+        const gl = this.gl;
+        if (!gl || !pending.fence) {
             return;
         }
 
         for (;;) {
-            const status = gl2.clientWaitSync(pending.fence, 0, 0);
-            if (status === gl2.WAIT_FAILED) {
-                this.disposePending(gl2, pending);
+            const status = gl.clientWaitSync(pending.fence, 0, 0);
+            if (status === gl.WAIT_FAILED) {
+                this.disposePending(gl, pending);
                 throw new Error('GPU sync failed while sampling the slice field.');
             }
-            if (status === gl2.ALREADY_SIGNALED || status === gl2.CONDITION_SATISFIED) {
+            if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
                 return;
             }
             await yieldToMainThread();
         }
     }
 
-    private disposePending(gl2: WebGL2RenderingContext, pending: GpuPendingBatch): void {
+    private disposePending(gl: WebGL2RenderingContext, pending: GpuPendingBatch): void {
         if (pending.pbo) {
-            gl2.deleteBuffer(pending.pbo);
+            gl.deleteBuffer(pending.pbo);
             pending.pbo = null;
         }
         if (pending.fence) {
-            gl2.deleteSync(pending.fence);
+            gl.deleteSync(pending.fence);
             pending.fence = null;
         }
     }
 
     private readPending(pending: GpuPendingBatch): FieldBatch[] {
-        let pixels = pending.pixels;
-        if (!pixels) {
-            const gl2 = this.getGl2();
-            if (!gl2 || !pending.pbo) {
-                throw new Error('Slicer batch readback state is inconsistent.');
-            }
-            pixels = new Uint8Array(pending.byteLength);
-            gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, pending.pbo);
-            gl2.getBufferSubData(gl2.PIXEL_PACK_BUFFER, 0, pixels);
-            gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, null);
-            this.disposePending(gl2, pending);
+        const gl = this.gl;
+        if (!gl || !pending.pbo) {
+            throw new Error('Slicer batch readback state is inconsistent.');
         }
+        const pixels = new Uint8Array(pending.byteLength);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pending.pbo);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        this.disposePending(gl, pending);
 
         return decodeSliceBatchFields(
             pixels,
@@ -611,7 +600,7 @@ export class GpuFieldSampler implements FieldSampler {
         }
     }
 
-    private getOrCreateGl(): WebGLRenderingContext {
+    private getOrCreateGl(): WebGL2RenderingContext {
         if (!this.gl) {
             const attributes: WebGLContextAttributes = {
                 alpha: false,
@@ -621,12 +610,11 @@ export class GpuFieldSampler implements FieldSampler {
                 // Everything renders to an FBO; the default framebuffer is never read.
                 preserveDrawingBuffer: false,
             };
-            this.gl = (this.offscreenCanvas.getContext('webgl2', attributes)
-                ?? this.offscreenCanvas.getContext('webgl', attributes)) as WebGLRenderingContext | null;
+            this.gl = this.offscreenCanvas.getContext('webgl2', attributes) as WebGL2RenderingContext | null;
         }
 
         if (!this.gl) {
-            throw new Error('WebGL is not available for slicer generation.');
+            throw new Error('WebGL2 is not available for slicer generation.');
         }
 
         if (this.maxTextureSize <= 0) {
@@ -634,12 +622,6 @@ export class GpuFieldSampler implements FieldSampler {
         }
 
         return this.gl;
-    }
-
-    private getGl2(): WebGL2RenderingContext | null {
-        return typeof WebGL2RenderingContext !== 'undefined' && this.gl instanceof WebGL2RenderingContext
-            ? this.gl
-            : null;
     }
 
     private getMaxTextureSize(): number {
@@ -734,7 +716,7 @@ function decodeSceneFieldComponentBatch(
 }
 
 function setProgramUniform1f(
-    gl: WebGLRenderingContext,
+    gl: WebGL2RenderingContext,
     program: WebGLProgram,
     name: string,
     value: number,
@@ -746,7 +728,7 @@ function setProgramUniform1f(
 }
 
 function setProgramUniform2f(
-    gl: WebGLRenderingContext,
+    gl: WebGL2RenderingContext,
     program: WebGLProgram,
     name: string,
     x: number,
@@ -759,7 +741,7 @@ function setProgramUniform2f(
 }
 
 function applySceneControlUniforms(
-    gl: WebGLRenderingContext,
+    gl: WebGL2RenderingContext,
     program: WebGLProgram,
     definitions: SceneControlDefinition[],
     values: SceneControlValueMap,

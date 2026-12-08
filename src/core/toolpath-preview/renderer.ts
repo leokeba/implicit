@@ -25,12 +25,6 @@ const NEAR_PLANE = 0.01;
 const FAR_PLANE = 400.0;
 const FLOATS_TO_BYTES = 4;
 
-/** Instancing, resolved from WebGL2 natives or the WebGL1 extension. */
-interface InstancingApi {
-    vertexAttribDivisor(index: number, divisor: number): void;
-    drawArraysInstanced(mode: number, first: number, count: number, instanceCount: number): void;
-}
-
 interface AttributeLocations {
     corner: number;
     start: number;
@@ -60,8 +54,7 @@ const DEFAULT_STYLE: ToolpathRendererStyle = {
 };
 
 export class ToolpathRenderer {
-    private readonly gl: WebGLRenderingContext;
-    private readonly instancing: InstancingApi;
+    private readonly gl: WebGL2RenderingContext;
     private readonly program: WebGLProgram;
     private readonly attributes: AttributeLocations;
     private readonly uniforms: Record<string, WebGLUniformLocation | null>;
@@ -81,9 +74,8 @@ export class ToolpathRenderer {
     private autoScaleDomain = true;
     private domain: ChannelDomain = { min: 0, max: 1 };
 
-    constructor(gl: WebGLRenderingContext) {
+    constructor(gl: WebGL2RenderingContext) {
         this.gl = gl;
-        this.instancing = resolveInstancing(gl);
         this.program = createProgram(gl, vertexSource, fragmentSource);
 
         this.attributes = {
@@ -267,7 +259,7 @@ export class ToolpathRenderer {
         this.bindAttributes(range.first);
         this.bindUniforms(camera);
 
-        this.instancing.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, range.count);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, range.count);
     }
 
     public dispose(): void {
@@ -300,7 +292,7 @@ export class ToolpathRenderer {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.cornerBuffer);
         gl.enableVertexAttribArray(corner);
         gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 0, 0);
-        this.instancing.vertexAttribDivisor(corner, 0);
+        gl.vertexAttribDivisor(corner, 0);
 
         // aStart and aEnd read the same point buffer one point apart, so a
         // segment costs no duplicated geometry.
@@ -308,21 +300,21 @@ export class ToolpathRenderer {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
         gl.enableVertexAttribArray(start);
         gl.vertexAttribPointer(start, 3, gl.FLOAT, false, pointStride, first * pointStride);
-        this.instancing.vertexAttribDivisor(start, 1);
+        gl.vertexAttribDivisor(start, 1);
         gl.enableVertexAttribArray(end);
         gl.vertexAttribPointer(end, 3, gl.FLOAT, false, pointStride, (first + 1) * pointStride);
-        this.instancing.vertexAttribDivisor(end, 1);
+        gl.vertexAttribDivisor(end, 1);
 
         const metaStride = META_STRIDE_FLOATS * FLOATS_TO_BYTES;
         gl.bindBuffer(gl.ARRAY_BUFFER, this.metaBuffer);
         gl.enableVertexAttribArray(meta);
         gl.vertexAttribPointer(meta, 4, gl.FLOAT, false, metaStride, first * metaStride);
-        this.instancing.vertexAttribDivisor(meta, 1);
+        gl.vertexAttribDivisor(meta, 1);
 
         gl.bindBuffer(gl.ARRAY_BUFFER, this.valueBuffer);
         gl.enableVertexAttribArray(value);
         gl.vertexAttribPointer(value, 1, gl.FLOAT, false, FLOATS_TO_BYTES, first * FLOATS_TO_BYTES);
-        this.instancing.vertexAttribDivisor(value, 1);
+        gl.vertexAttribDivisor(value, 1);
     }
 
     private bindUniforms(camera: CameraState): void {
@@ -376,7 +368,7 @@ export class ToolpathRenderer {
     }
 }
 
-function uploadBuffer(gl: WebGLRenderingContext, data: Float32Array): WebGLBuffer {
+function uploadBuffer(gl: WebGL2RenderingContext, data: Float32Array): WebGLBuffer {
     const buffer = gl.createBuffer();
     if (!buffer) {
         throw new Error('Failed to allocate a toolpath vertex buffer.');
@@ -384,28 +376,6 @@ function uploadBuffer(gl: WebGLRenderingContext, data: Float32Array): WebGLBuffe
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     return buffer;
-}
-
-function resolveInstancing(gl: WebGLRenderingContext): InstancingApi {
-    const gl2 = gl as WebGLRenderingContext & Partial<WebGL2RenderingContext>;
-    if (typeof gl2.vertexAttribDivisor === 'function' && typeof gl2.drawArraysInstanced === 'function') {
-        return {
-            vertexAttribDivisor: (index, divisor) => gl2.vertexAttribDivisor!(index, divisor),
-            drawArraysInstanced: (mode, first, count, instanceCount) =>
-                gl2.drawArraysInstanced!(mode, first, count, instanceCount),
-        };
-    }
-
-    const extension = gl.getExtension('ANGLE_instanced_arrays');
-    if (!extension) {
-        throw new Error('Toolpath preview requires instanced drawing (WebGL2 or ANGLE_instanced_arrays).');
-    }
-
-    return {
-        vertexAttribDivisor: (index, divisor) => extension.vertexAttribDivisorANGLE(index, divisor),
-        drawArraysInstanced: (mode, first, count, instanceCount) =>
-            extension.drawArraysInstancedANGLE(mode, first, count, instanceCount),
-    };
 }
 
 function normalize3(x: number, y: number, z: number): [number, number, number] {
