@@ -1,0 +1,348 @@
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+// Trace pass (OPTICS-PLAN.md section 4.9): one fragment is one photon. It
+// leaves the emitter with one wavelength, bounces off the body up to
+// uOptMaxBounces times and ends in exactly one terminal event, written as
+// (sensor u, sensor v, event kind, wavelength in nm).
+//
+// Everything is in millimetres, y up. The body is the followed geometry
+// module, sphere-traced; the emitter, the sensor and the world boundary are
+// intersected analytically.
+
+__GEOMETRY_GLSL__
+
+// Event kinds; keep in step with EVENT_KINDS in tracer/events.ts.
+const float OPT_EVENT_SENSOR = 0.0;
+const float OPT_EVENT_BODY = 1.0;
+const float OPT_EVENT_ESCAPED = 2.0;
+const float OPT_EVENT_EMITTER = 3.0;
+const float OPT_EVENT_BOUNCES = 4.0;
+const float OPT_EVENT_LOST = 5.0;
+
+const float OPT_PI = 3.14159265358979;
+const float OPT_INF = 1e30;
+const int OPT_MAX_STEPS = 768;
+const float OPT_HIT_EPS = 0.002;   // mm
+const float OPT_RAY_EPS = 1e-4;    // mm, minimum analytic hit distance
+
+uniform int uOptSeed;
+uniform int uOptBatch;
+uniform int uOptGridWidth;
+
+uniform sampler2D uOptSpectrumCdf;    // BAND_BINS + 1 texels, R32F
+uniform float uOptBandMinNm;
+uniform int uOptBandBins;
+
+uniform int uOptEmitterKind;          // 0 tube, 1 sphere
+uniform vec3 uOptEmitterA;            // tube start, or sphere centre
+uniform vec3 uOptEmitterB;            // tube end
+uniform float uOptEmitterRadius;
+
+uniform vec3 uOptSensorCenter;
+uniform vec3 uOptSensorNormal;
+uniform vec3 uOptSensorU;
+uniform vec3 uOptSensorV;
+uniform vec2 uOptSensorHalfSize;
+
+uniform float uOptBodyScale;          // module units to mm
+uniform vec3 uOptBodyMin;             // mm
+uniform vec3 uOptBodyMax;             // mm
+uniform int uOptBodyForm;             // 0 solid, 1 shell
+uniform float uOptShellHalfThickness; // mm
+uniform float uOptFloorThickness;     // mm, 0 = open bottom
+uniform int uOptMaterial;             // 0 absorber, 1 lambert, 2 mirror
+uniform float uOptReflectance;
+uniform float uOptStepScale;          // 1 / Lipschitz bound
+
+uniform int uOptMaxBounces;
+uniform vec3 uOptWorldCenter;
+uniform float uOptWorldRadius;
+
+layout(location = 0) out vec4 outEvent;
+
+// --- Random numbers: PCG hash, keyed on (seed, batch, photon) -------------
+
+uint optState;
+
+uint optPcg(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float optRandom() {
+    optState = optPcg(optState);
+    return float(optState >> 8) * (1.0 / 16777216.0);
+}
+
+// --- Sampling --------------------------------------------------------------
+
+void optBasis(vec3 n, out vec3 t, out vec3 b) {
+    // Duff et al. 2017, branchless orthonormal basis.
+    float s = n.z >= 0.0 ? 1.0 : -1.0;
+    float a = -1.0 / (s + n.z);
+    float c = n.x * n.y * a;
+    t = vec3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
+    b = vec3(c, s + n.y * n.y * a, -n.y);
+}
+
+vec3 optCosineDirection(vec3 n) {
+    float u1 = optRandom();
+    float u2 = optRandom();
+    float r = sqrt(u1);
+    float phi = 2.0 * OPT_PI * u2;
+    vec3 t;
+    vec3 b;
+    optBasis(n, t, b);
+    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u1)));
+}
+
+vec3 optSphereDirection() {
+    float z = 1.0 - 2.0 * optRandom();
+    float r = sqrt(max(0.0, 1.0 - z * z));
+    float phi = 2.0 * OPT_PI * optRandom();
+    return vec3(r * cos(phi), r * sin(phi), z);
+}
+
+float optSampleWavelength() {
+    // Inverse CDF over 1 nm bins, uniform within a bin.
+    float u = optRandom();
+    int lo = 0;
+    int hi = uOptBandBins;
+    while (hi - lo > 1) {
+        int mid = (lo + hi) / 2;
+        if (texelFetch(uOptSpectrumCdf, ivec2(mid, 0), 0).r <= u) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    float c0 = texelFetch(uOptSpectrumCdf, ivec2(lo, 0), 0).r;
+    float c1 = texelFetch(uOptSpectrumCdf, ivec2(lo + 1, 0), 0).r;
+    float f = c1 > c0 ? clamp((u - c0) / (c1 - c0), 0.0, 1.0) : 0.5;
+    return uOptBandMinNm + float(lo) + f;
+}
+
+void optEmit(out vec3 origin, out vec3 direction) {
+    if (uOptEmitterKind == 1) {
+        vec3 n = optSphereDirection();
+        origin = uOptEmitterA + n * uOptEmitterRadius;
+        direction = optCosineDirection(n);
+        return;
+    }
+    // Tube side, area-uniform; the end caps are negligible for a wire.
+    vec3 axis = uOptEmitterB - uOptEmitterA;
+    vec3 w = normalize(axis);
+    vec3 t;
+    vec3 b;
+    optBasis(w, t, b);
+    float along = optRandom();
+    float phi = 2.0 * OPT_PI * optRandom();
+    vec3 n = t * cos(phi) + b * sin(phi);
+    origin = uOptEmitterA + axis * along + n * uOptEmitterRadius;
+    direction = optCosineDirection(n);
+}
+
+// --- Analytic intersections --------------------------------------------------
+
+float optSensorHit(vec3 ro, vec3 rd, out vec2 uv) {
+    float denom = dot(rd, uOptSensorNormal);
+    if (abs(denom) < 1e-9) {
+        return OPT_INF;
+    }
+    float t = dot(uOptSensorCenter - ro, uOptSensorNormal) / denom;
+    if (t <= OPT_RAY_EPS) {
+        return OPT_INF;
+    }
+    vec3 local = ro + rd * t - uOptSensorCenter;
+    vec2 q = vec2(dot(local, uOptSensorU), dot(local, uOptSensorV)) / uOptSensorHalfSize;
+    if (abs(q.x) > 1.0 || abs(q.y) > 1.0) {
+        return OPT_INF;
+    }
+    uv = q * 0.5 + 0.5;
+    return t;
+}
+
+float optEmitterHit(vec3 ro, vec3 rd) {
+    if (uOptEmitterKind == 1) {
+        vec3 oc = ro - uOptEmitterA;
+        float b = dot(oc, rd);
+        float c = dot(oc, oc) - uOptEmitterRadius * uOptEmitterRadius;
+        float h = b * b - c;
+        if (h < 0.0) {
+            return OPT_INF;
+        }
+        float t = -b - sqrt(h);
+        return t > OPT_RAY_EPS ? t : OPT_INF;
+    }
+    // Capsule (Quilez): the wire with rounded ends.
+    vec3 ba = uOptEmitterB - uOptEmitterA;
+    vec3 oa = ro - uOptEmitterA;
+    float baba = dot(ba, ba);
+    float bard = dot(ba, rd);
+    float baoa = dot(ba, oa);
+    float rdoa = dot(rd, oa);
+    float oaoa = dot(oa, oa);
+    float r = uOptEmitterRadius;
+    float a = baba - bard * bard;
+    float b = baba * rdoa - baoa * bard;
+    float c = baba * oaoa - baoa * baoa - r * r * baba;
+    float h = b * b - a * c;
+    if (h >= 0.0 && a > 0.0) {
+        float t = (-b - sqrt(h)) / a;
+        float y = baoa + t * bard;
+        if (y > 0.0 && y < baba) {
+            return t > OPT_RAY_EPS ? t : OPT_INF;
+        }
+        vec3 oc = (y <= 0.0) ? oa : ro - uOptEmitterB;
+        b = dot(rd, oc);
+        c = dot(oc, oc) - r * r;
+        h = b * b - c;
+        if (h > 0.0) {
+            t = -b - sqrt(h);
+            return t > OPT_RAY_EPS ? t : OPT_INF;
+        }
+    }
+    return OPT_INF;
+}
+
+float optWorldExit(vec3 ro, vec3 rd) {
+    vec3 oc = ro - uOptWorldCenter;
+    float b = dot(oc, rd);
+    float c = dot(oc, oc) - uOptWorldRadius * uOptWorldRadius;
+    float h = b * b - c;
+    if (h < 0.0) {
+        return 0.0;
+    }
+    return max(0.0, -b + sqrt(h));
+}
+
+vec2 optBoxSpan(vec3 ro, vec3 rd, vec3 lo, vec3 hi) {
+    vec3 inv = 1.0 / rd;
+    vec3 t0 = (lo - ro) * inv;
+    vec3 t1 = (hi - ro) * inv;
+    vec3 tn = min(t0, t1);
+    vec3 tf = max(t0, t1);
+    return vec2(max(max(tn.x, tn.y), tn.z), min(min(tf.x, tf.y), tf.z));
+}
+
+// --- The body ------------------------------------------------------------------
+
+float optBoxBound(vec3 p, vec3 lo, vec3 hi) {
+    // Max of the six half-space distances: a lower bound on the distance to
+    // the box, so intersecting with it keeps sphere tracing safe.
+    vec3 outside = max(lo - p, p - hi);
+    return max(max(outside.x, outside.y), outside.z);
+}
+
+float optBodyField(vec3 p) {
+    float d = optModuleField(p / uOptBodyScale) * uOptBodyScale;
+    if (uOptBodyForm == 0) {
+        return max(d, optBoxBound(p, uOptBodyMin, uOptBodyMax));
+    }
+    // The printed wall: one bead centred on the surface, clipped a full bead
+    // inside the print height. Caps lying on the domain limits (which vase
+    // mode does not print) would otherwise survive as a sliver thinner than
+    // the hit tolerance and close the vase.
+    float inset = 2.0 * uOptShellHalfThickness;
+    vec3 wallMin = vec3(uOptBodyMin.x, uOptBodyMin.y + inset, uOptBodyMin.z);
+    vec3 wallMax = vec3(uOptBodyMax.x, uOptBodyMax.y - inset, uOptBodyMax.z);
+    float wall = max(abs(d) - uOptShellHalfThickness, optBoxBound(p, wallMin, wallMax));
+    if (uOptFloorThickness > 0.0) {
+        vec3 floorMax = vec3(uOptBodyMax.x, uOptBodyMin.y + uOptFloorThickness, uOptBodyMax.z);
+        wall = min(wall, max(d, optBoxBound(p, uOptBodyMin, floorMax)));
+    }
+    return wall;
+}
+
+vec3 optBodyNormal(vec3 p) {
+    const float h = 0.002;
+    const vec2 k = vec2(1.0, -1.0);
+    return normalize(
+        k.xyy * optBodyField(p + k.xyy * h) +
+        k.yyx * optBodyField(p + k.yyx * h) +
+        k.yxy * optBodyField(p + k.yxy * h) +
+        k.xxx * optBodyField(p + k.xxx * h));
+}
+
+// Returns the hit distance, OPT_INF when the body is not hit before tLimit,
+// or -1 when the march ran out of steps (counted as lost, never guessed).
+float optTraceBody(vec3 ro, vec3 rd, float tLimit) {
+#if OPT_HAS_BODY
+    vec3 margin = vec3(uOptShellHalfThickness + OPT_HIT_EPS);
+    vec2 span = optBoxSpan(ro, rd, uOptBodyMin - margin, uOptBodyMax + margin);
+    float t = max(span.x, 0.0);
+    float tEnd = min(span.y, tLimit);
+    if (t > tEnd) {
+        return OPT_INF;
+    }
+    for (int i = 0; i < OPT_MAX_STEPS; i++) {
+        float d = optBodyField(ro + rd * t);
+        if (d < OPT_HIT_EPS) {
+            return t;
+        }
+        t += d * uOptStepScale;
+        if (t > tEnd) {
+            return OPT_INF;
+        }
+    }
+    return -1.0;
+#else
+    return OPT_INF;
+#endif
+}
+
+// --- One photon ------------------------------------------------------------------
+
+void main() {
+    ivec2 texel = ivec2(gl_FragCoord.xy);
+    uint photon = uint(texel.y * uOptGridWidth + texel.x);
+    optState = optPcg(uint(uOptSeed) ^ optPcg(uint(uOptBatch) ^ optPcg(photon)));
+
+    float lambda = optSampleWavelength();
+    vec3 ro;
+    vec3 rd;
+    optEmit(ro, rd);
+
+    for (int bounce = 0; bounce <= uOptMaxBounces; bounce++) {
+        vec2 uv = vec2(0.0);
+        float tSensor = optSensorHit(ro, rd, uv);
+        // A photon leaving the emitter cannot re-hit it straight away (the
+        // tube and the sphere are convex); later segments can.
+        float tEmitter = bounce == 0 ? OPT_INF : optEmitterHit(ro, rd);
+        float tWorld = optWorldExit(ro, rd);
+        float tLimit = min(min(tSensor, tEmitter), tWorld);
+
+        float tBody = optTraceBody(ro, rd, tLimit);
+        if (tBody < 0.0) {
+            outEvent = vec4(0.0, 0.0, OPT_EVENT_LOST, lambda);
+            return;
+        }
+        if (tBody < tLimit) {
+            vec3 p = ro + rd * tBody;
+            if (uOptMaterial == 0 || optRandom() >= uOptReflectance) {
+                outEvent = vec4(0.0, 0.0, OPT_EVENT_BODY, lambda);
+                return;
+            }
+            vec3 n = optBodyNormal(p);
+            n = dot(n, rd) > 0.0 ? -n : n;
+            rd = uOptMaterial == 2 ? reflect(rd, n) : optCosineDirection(n);
+            ro = p + n * (4.0 * OPT_HIT_EPS);
+            continue;
+        }
+        if (tSensor <= tLimit && tSensor < OPT_INF) {
+            outEvent = vec4(uv, OPT_EVENT_SENSOR, lambda);
+            return;
+        }
+        if (tEmitter <= tLimit && tEmitter < OPT_INF) {
+            outEvent = vec4(0.0, 0.0, OPT_EVENT_EMITTER, lambda);
+            return;
+        }
+        outEvent = vec4(0.0, 0.0, OPT_EVENT_ESCAPED, lambda);
+        return;
+    }
+    outEvent = vec4(0.0, 0.0, OPT_EVENT_BOUNCES, lambda);
+}

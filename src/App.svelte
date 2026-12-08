@@ -24,6 +24,7 @@
     import StatusStrip from './components/StatusStrip.svelte';
     import TopBar from './components/TopBar.svelte';
     import ViewportPanel from './components/ViewportPanel.svelte';
+    import type { LightSession } from './optics/light-session';
     import { type StudioController } from './studio-controller';
     import {
         type SceneConfigView,
@@ -168,6 +169,12 @@
     let postprocessAutoUpdateTimer: number | null = null;
     let postprocessAutoUpdatePending = $state(false);
     let viewerFullscreen = $state(false);
+    // The light workbench is lazy-loaded and owns a tracer session only
+    // while it is open; the scene inspector stays reachable beside it.
+    let workbench: 'slice' | 'light' = $state('slice');
+    let lightPane: 'light' | 'scene' = $state('light');
+    let lightMode: typeof import('./components/optics/light-mode') | null = $state(null);
+    let lightSession: LightSession | null = $state(null);
     let toolpathPreview: ToolpathPreviewView | null = $state(null);
     const hasToolpath = $derived(toolpathPreview !== null);
     let nameDialog: {
@@ -1519,7 +1526,40 @@
         };
     });
 
+    async function selectWorkbench(next: 'slice' | 'light'): Promise<void> {
+        if (next === workbench) {
+            return;
+        }
+        workbench = next;
+        if (next === 'slice') {
+            lightSession?.dispose();
+            lightSession = null;
+            return;
+        }
+        try {
+            lightMode ??= await import('./components/optics/light-mode');
+        } catch (error) {
+            status.setWorkspaceStatus(`Light workbench failed to load: ${error instanceof Error ? error.message : String(error)}`);
+            workbench = 'slice';
+            return;
+        }
+        if (workbench !== 'light' || lightSession) {
+            return;
+        }
+        // Wait for the side panel to show the light pane before starting.
+        lightPane = 'light';
+        await tick();
+        const session = new lightMode.LightSession({
+            geometryFeed: (form) => studio.getSceneGeometryFeed(form),
+            camera: () => studio.getCameraState(),
+            viewportElement: () => document.getElementById('preview'),
+        });
+        lightSession = session;
+        session.start();
+    }
+
     onDestroy(() => {
+        lightSession?.dispose();
         layoutResize.cleanup();
         if (postprocessAutoUpdateTimer !== null) {
             window.clearTimeout(postprocessAutoUpdateTimer);
@@ -1593,6 +1633,8 @@
         onGenerateVaseGcode={generateVaseGcode}
         onDownloadGeneratedGcode={downloadGeneratedGcode}
         onSendVaseGcodeToPrinter={sendVaseGcodeToPrinter}
+        {workbench}
+        onSelectWorkbench={(next) => void selectWorkbench(next)}
     />
 
     <div class="workspace">
@@ -1644,18 +1686,35 @@
             {/if}
 
             <div class="side-panel">
-                {#if layoutMode !== 'wide'}
+                {#if workbench === 'light'}
                     <div class="side-panel-switch">
                         <div class="segmented" role="group" aria-label="Side panel content">
-                            <button type="button" aria-pressed={$workspace.dockPane === 'inspector'} onclick={() => workspace.showDockPane('inspector')}>Parameters</button>
-                            <button type="button" aria-pressed={$workspace.dockPane === 'editor'} onclick={() => revealEditor()}>Code</button>
+                            <button type="button" aria-pressed={lightPane === 'light'} onclick={() => { lightPane = 'light'; }}>Light</button>
+                            <button type="button" aria-pressed={lightPane === 'scene'} onclick={() => { lightPane = 'scene'; }}>Scene</button>
                         </div>
                     </div>
-                {/if}
-                {#if layoutMode === 'wide' || $workspace.dockPane === 'inspector'}
-                    <InspectorPanel activeTab={$workspace.activeTab} state={inspectorState} handlers={inspectorHandlers} onSelectTab={selectTab} />
+                    {#if lightPane === 'scene'}
+                        <InspectorPanel activeTab={$workspace.activeTab} state={inspectorState} handlers={inspectorHandlers} onSelectTab={selectTab} />
+                    {:else if lightMode && lightSession}
+                        {@const LightPanel = lightMode.LightPanel}
+                        <LightPanel session={lightSession} />
+                    {:else}
+                        <p class="group-caption">Loading the light workbench…</p>
+                    {/if}
                 {:else}
-                    <DocumentEditorPanel {...documentEditorProps} />
+                    {#if layoutMode !== 'wide'}
+                        <div class="side-panel-switch">
+                            <div class="segmented" role="group" aria-label="Side panel content">
+                                <button type="button" aria-pressed={$workspace.dockPane === 'inspector'} onclick={() => workspace.showDockPane('inspector')}>Parameters</button>
+                                <button type="button" aria-pressed={$workspace.dockPane === 'editor'} onclick={() => revealEditor()}>Code</button>
+                            </div>
+                        </div>
+                    {/if}
+                    {#if layoutMode === 'wide' || $workspace.dockPane === 'inspector'}
+                        <InspectorPanel activeTab={$workspace.activeTab} state={inspectorState} handlers={inspectorHandlers} onSelectTab={selectTab} />
+                    {:else}
+                        <DocumentEditorPanel {...documentEditorProps} />
+                    {/if}
                 {/if}
             </div>
         {/if}

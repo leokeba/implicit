@@ -2,7 +2,7 @@
 
 ## Status (2026-12-08)
 
-**Not started.** This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
+**First light (milestone L0) is in.** The Light workbench traces the active scene; section 5 lists what L0 covers and what it leaves to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
 
 It started as a brief for a separate sister app (kept in the appendix). The plan departs from that brief in three ways:
 
@@ -123,13 +123,13 @@ interface GeometryModule {
     /** Axis-aligned bounds of the surface, in module units. */
     bounds: { min: [number, number, number]; max: [number, number, number] };
     /**
-     * How to read the field. 'solid': d < 0 is material.
-     * 'sheet': a zero-thickness surface at d = 0, kept only inside `clip`
-     * (itself a solid-style function defined in `glsl`).
+     * How to read the field, always kept inside `bounds`. 'solid': d < 0 is
+     * material. 'shell': a wall of `thicknessMm` centred on d = 0 (the
+     * printed bead), plus a solid floor of `floorMm` at the bottom.
      */
-    form: { kind: 'solid' } | { kind: 'sheet'; clip?: string; thicknessMm?: number };
-    /** Declared Lipschitz bound of `entry` (1 = exact distance). Default 1. */
-    lipschitz?: number;
+    form: { kind: 'solid' } | { kind: 'shell'; thicknessMm: number; floorMm: number };
+    /** Declared Lipschitz bound of `entry` (1 = exact distance). */
+    lipschitz: number;
     /** Content hash of everything above, recorded in results. */
     hash: string;
 }
@@ -177,7 +177,7 @@ Rules:
 - **Optics treats modules as opaque functions.** It never parses provider metadata.
 - **Updates come in two kinds.** A structural change (GLSL edited, scene switched) recompiles the world shader. A value change (a slider) only updates uniforms, which is what makes dragging a slider feel live.
 - **Symbol isolation is optics' job.** A GLSL tokenizer renames every top-level symbol of a module with a per-body prefix, so any number of modules can share one shader.
-- **`form: 'printed'` is a request, not a guarantee.** A provider that knows how the object is fabricated answers with the physical reading. For vase mode that is a sheet clipped to the printed height, with an optional bottom. Otherwise the provider returns `solid`, and the study sees which reading it got.
+- **`form: 'printed'` is a request, not a guarantee.** A provider that knows how the object is fabricated answers with the physical reading. For vase mode that is a shell one line width thick, clipped one bead inside the printed height (so caps lying on the domain limits, which vase mode does not print, stay open), with solid bottom layers as a floor. A shell rather than a zero-thickness sheet keeps the field a true distance bound, so sphere tracing needs no special case for it. Otherwise the provider returns `solid`, and the study sees which reading it got.
 - **Parameters are interpreted by the provider.** `setParams({ heightMm: 120 })` runs the scene's own configuration resolution (`preprocess()` included) and comes back as a module.
 
 Providers:
@@ -393,6 +393,24 @@ Exit:
 - `npm run check`, `npm run build` and the smoke pass are unchanged.
 - Every scene compiles under ES 3.00.
 - The adapter produces modules for every workspace scene, pinned and followed.
+
+### Milestone L0: First light (done, 2026-12-08)
+
+The Phase 1a spike, built inside the app instead of on a scratch page:
+
+- **Workbench switch** (Slice / Light) in the top bar. The light mode is a lazy chunk (`components/optics/light-mode.ts`), and its session lives only while Light is open. The side panel switches between the light panel and the scene inspector, so scene parameters stay editable while tracing.
+- **Geometry contract** (`optics/geometry/contract.ts`) and the **scene feed** (`core/scene-geometry.ts`): follows the active scene, printed (shell) or solid, with `onModule` (recompile) vs `onValues` (uniforms only). The controller publishes it on every configuration resolution.
+- **Tracer** (`optics/tracer/light-tracer.ts`): trace, splat and fold as in section 4.9 (128 × 128 photons per batch, fence back-pressure instead of timing, folds every 250 ms), background compiles through `KHR_parallel_shader_compile`, and a viewport overlay drawn from the same context (receiver map in perspective, emitter glow).
+- **One body** (the followed scene), materials absorber, Lambert and mirror; **one emitter**, a straight filament or a small sphere, grey-body Planck spectrum with power from electrical watts and radiated share; **one plane sensor** with lx, error per bin, chromaticity and CCT; **bookkeeping** for six event kinds, which closes exactly.
+- **Study:** `optics/study/first-light.ts`, a fixed study with session-only parameters (reset badges, CSV export with a reproducibility header). Studies as files come in 1b.
+- **Validation:** V1 runs whenever the world is empty with a sphere source. Measured at 300 M photons: the whole map's mean deviation from the analytic E(r) is −0.016 σ, χ² per bin is 1.09, and every 20 mm ring is within 0.12 %. Throughput on this Mac: about 9 M photons/s in an empty world and about 3 M/s inside a scene.
+
+Known limits of L0:
+
+- The colour matching functions are the Wyman–Sloan–Shirley analytic fit, not the CIE tables.
+- The overlay draws on top of the raymarched view, without depth.
+- Context loss stops the session; it does not rebuild.
+- The shell is a 3D reading: horizontal surfaces inside the print height would count as walls, though vase mode cannot print them anyway.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 

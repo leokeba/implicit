@@ -368,6 +368,25 @@ function fieldComponentCount(type: SceneFieldDefinition['type']): number {
     }
 }
 
+/**
+ * The active scene as a standalone GLSL unit for other engines (the optics
+ * adapter): the SDF libraries plus scene.glsl, without uniform declarations
+ * (the consumer declares `sceneUniforms` and the engine's domain uniforms).
+ */
+export function composeActiveSceneGeometrySource(): { id: string; title: string; glsl: string; sceneUniforms: string[] } {
+    const entry = requireActiveEntry();
+    return {
+        id: entry.id,
+        title: entry.name,
+        glsl: [
+            activeSources.sdfPrimitives,
+            activeSources.utils,
+            `// __SCENE_GLSL_BEGIN__\n${entry.files[SCENE_GLSL_FILE] ?? ''}\n// __SCENE_GLSL_END__`,
+        ].join('\n\n'),
+        sceneUniforms: entry.manifest.uniforms.map((spec) => spec.key),
+    };
+}
+
 export function getSlicerProgramSignature(): string {
     return `${activeSources.slicerVertex}::${composeSlicerFragmentSource()}`;
 }

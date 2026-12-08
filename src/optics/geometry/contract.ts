@@ -1,0 +1,77 @@
+/**
+ * The only thing optics knows about geometry (OPTICS-PLAN.md section 4.2).
+ *
+ * Nothing under src/optics/ imports scenes, manifests, the slicer or the
+ * studio controller. A provider on the core side turns whatever it owns into
+ * GeometryModules and pushes updates through a GeometryListener.
+ */
+
+export type Vec3 = [number, number, number];
+
+export interface GeometryBounds {
+    min: Vec3;
+    max: Vec3;
+}
+
+/**
+ * How optics reads the distance field.
+ *
+ * - `solid`: d < 0 is material, kept inside `bounds` (a scene field may be
+ *   unbounded outside its print domain).
+ * - `shell`: the printed reading of a vase: a wall of `thicknessMm` centred
+ *   on d = 0, kept inside `bounds`, plus an optional solid floor of
+ *   `floorMm` at the bottom of the bounds.
+ */
+export type GeometryForm =
+    | { kind: 'solid' }
+    | { kind: 'shell'; thicknessMm: number; floorMm: number };
+
+export interface GeometryModule {
+    /** Stable id within its provider, e.g. 'scene:lamp_shade'. */
+    id: string;
+    title: string;
+    /**
+     * GLSL ES 3.00 source: global functions and consts only. No `main`, no
+     * `#version`, no `uniform` declarations (they come from `uniforms`).
+     * Defines `float <entry>(vec3 p)` with p in module units.
+     */
+    glsl: string;
+    entry: string;
+    /** Float uniforms the source reads, with the values to use. */
+    uniforms: Record<string, number>;
+    /** Multiply module units by this to get millimetres. */
+    unitsToMm: number;
+    /** Axis-aligned bounds of the geometry, in module units. */
+    bounds: GeometryBounds;
+    form: GeometryForm;
+    /** Declared Lipschitz bound of `entry` (1 = exact distance). */
+    lipschitz: number;
+    /** Content hash of everything above, recorded with results. */
+    hash: string;
+}
+
+/** What a value-only update carries: no recompile needed. */
+export type GeometryValues = Pick<GeometryModule, 'uniforms' | 'unitsToMm' | 'bounds' | 'form' | 'hash'>;
+
+export interface GeometryListener {
+    /** Structure changed (source, entry, uniform set): the world shader recompiles. */
+    onModule(module: GeometryModule): void;
+    /** Only values changed: new uniforms, same program. */
+    onValues(values: GeometryValues): void;
+    /** The provider cannot produce a module right now (manifest or GLSL error). */
+    onError(message: string): void;
+}
+
+export interface GeometrySubscription {
+    close(): void;
+}
+
+/** A source of geometry that follows whatever the user has open. */
+export interface GeometryFeed {
+    subscribe(listener: GeometryListener): GeometrySubscription;
+}
+
+/** Fields of a module that require recompiling when they change. */
+export function geometryStructureKey(module: GeometryModule): string {
+    return `${module.entry}\n${Object.keys(module.uniforms).sort().join(',')}\n${module.glsl}`;
+}

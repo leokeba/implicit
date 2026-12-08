@@ -9,6 +9,9 @@ import {
 import Renderer from './core/renderer';
 import type { AnimationParams, RaymarchParams, ViewportParams } from './core/renderer';
 import { hashString } from './core/script-host';
+import { SceneGeometryFeed, type SceneGeometryForm } from './core/scene-geometry';
+import type { GeometryFeed } from './optics/geometry/contract';
+import type { CameraState } from './core/renderer/types';
 import {
     getActiveSceneFiles,
     getActiveSceneId,
@@ -81,6 +84,8 @@ export class StudioController {
     private renderLifecycleCleanup: (() => void) | null;
     private cachedBaseToolpath: { cacheKey: string; baseToolpath: VaseBaseToolpath } | null;
     private toolpathAutoScaleDomain = true;
+    /** The active scene as optics geometry (src/core/scene-geometry.ts). */
+    private readonly sceneGeometry = new SceneGeometryFeed();
 
     /**
      * Single published source of truth for everything the UI mirrors:
@@ -196,6 +201,16 @@ export class StudioController {
             manifestError: getActiveSceneManifestError(),
             preprocessError: this.preprocessError,
         };
+    }
+
+    /** The active scene, followed live, as geometry for the light workbench. */
+    public getSceneGeometryFeed(form: SceneGeometryForm): GeometryFeed {
+        return this.sceneGeometry.forForm(form);
+    }
+
+    /** The viewport camera, for overlays drawn by other engines. */
+    public getCameraState(): CameraState | null {
+        return this.renderer.getCameraState();
     }
 
     public getSceneLabel(sceneId: string): string {
@@ -747,6 +762,11 @@ export class StudioController {
     }
 
     private pushSceneStateToEngines(): void {
+        this.sceneGeometry.publish({
+            settings: this.resolvedSettings,
+            uniformValues: this.resolvedUniformValues,
+            manifestError: getActiveSceneManifestError(),
+        });
         const controlDefinitions = getSceneControlDefinitions();
         this.renderer.setSceneControlState(controlDefinitions, this.resolvedUniformValues);
         this.slicer.setSceneControlState(controlDefinitions, this.resolvedUniformValues);

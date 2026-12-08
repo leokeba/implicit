@@ -53,4 +53,11 @@ export class UniformBinder {
             this.gl.uniform3f(location, x, y, z);
         }
     }
+
+    public set4f(name: string, x: number, y: number, z: number, w: number): void {
+        const location = this.location(name);
+        if (location !== null) {
+            this.gl.uniform4f(location, x, y, z, w);
+        }
+    }
 }

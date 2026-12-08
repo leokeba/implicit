@@ -22,12 +22,20 @@
     export let onGenerateVaseGcode: () => void | Promise<void>;
     export let onDownloadGeneratedGcode: () => void | Promise<void>;
     export let onSendVaseGcodeToPrinter: () => void | Promise<void>;
+    /** Slice makes G-code; Light traces the same scene with light sources. */
+    export let workbench: 'slice' | 'light';
+    export let onSelectWorkbench: (workbench: 'slice' | 'light') => void;
 </script>
 
 <header class="app-topbar">
     <div class="app-brand">
         <img class="app-brand-logo" src="{import.meta.env.BASE_URL}branding/implicit-logo-primary.svg" alt="">
         <h1>Implicit</h1>
+    </div>
+
+    <div class="segmented topbar-workbench" role="group" aria-label="Workbench">
+        <button type="button" aria-pressed={workbench === 'slice'} on:click={() => onSelectWorkbench('slice')}>Slice</button>
+        <button type="button" aria-pressed={workbench === 'light'} on:click={() => onSelectWorkbench('light')}>Light</button>
     </div>
 
     <div class="topbar-selectors" aria-label="Workspace selectors">
@@ -61,19 +69,21 @@
         </label>
     </div>
 
-    <div class="topbar-actions">
-        <button class="chrome-button chrome-button-primary" type="button" disabled={actionPending} on:click={onGenerateVaseGcode}>{generateActionLabel}</button>
-        {#if showDownloadButton}
-            <button class="chrome-button" type="button" aria-label="Download G-code" title="Download G-code" disabled={actionPending} on:click={onDownloadGeneratedGcode}>
-                <Icon name="download" />
-                <span class="button-label">Download</span>
-            </button>
-        {/if}
-        {#if showPrintButton}
-            <button class="chrome-button" type="button" aria-label={printActionLabel} title={printActionLabel} disabled={actionPending} on:click={onSendVaseGcodeToPrinter}>
-                <Icon name="send" />
-                <span class="button-label">{printActionLabel}</span>
-            </button>
-        {/if}
-    </div>
+    {#if workbench === 'slice'}
+        <div class="topbar-actions">
+            <button class="chrome-button chrome-button-primary" type="button" disabled={actionPending} on:click={onGenerateVaseGcode}>{generateActionLabel}</button>
+            {#if showDownloadButton}
+                <button class="chrome-button" type="button" aria-label="Download G-code" title="Download G-code" disabled={actionPending} on:click={onDownloadGeneratedGcode}>
+                    <Icon name="download" />
+                    <span class="button-label">Download</span>
+                </button>
+            {/if}
+            {#if showPrintButton}
+                <button class="chrome-button" type="button" aria-label={printActionLabel} title={printActionLabel} disabled={actionPending} on:click={onSendVaseGcodeToPrinter}>
+                    <Icon name="send" />
+                    <span class="button-label">{printActionLabel}</span>
+                </button>
+            {/if}
+        </div>
+    {/if}
 </header>
