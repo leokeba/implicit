@@ -609,8 +609,8 @@ function sampleGradients(
         }
     }
 
-    // The encoding window tracks the step size, so resolution stays fine
-    // where the front actually is rather than being spent on distant space.
+    // Distances come back exact but clamped to a window that tracks the step
+    // size, so a far-away probe cannot produce an oversized Newton step.
     const range = Math.max(options.beadWidth * 8, h * 16);
     const sampled = sampler.sampleSceneDistances(probes, count * TETRAHEDRON.length, settings, range);
 

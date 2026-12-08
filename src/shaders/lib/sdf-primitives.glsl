@@ -340,24 +340,12 @@ float sdRoundedX(vec2 p, float w, float r) {
 const int SDF_MAX_POLY_VERTS = 64;
 
 float sdPolygon(vec2 p, vec2 v[SDF_MAX_POLY_VERTS], int n) {
+    int count = clamp(n, 0, SDF_MAX_POLY_VERTS);
     float d = dot2(p - v[0]);
     float s = 1.0;
+    vec2 prev = v[max(count - 1, 0)];
 
-    // WebGL1 requires array indices to be constants or loop indices.
-    // Resolve v[n - 1] via a loop-index-only pass.
-    vec2 prev = v[0];
-    for (int i = 1; i < SDF_MAX_POLY_VERTS; i++) {
-        if (i >= n) {
-            break;
-        }
-        prev = v[i];
-    }
-
-    for (int i = 0; i < SDF_MAX_POLY_VERTS; i++) {
-        if (i >= n) {
-            break;
-        }
-
+    for (int i = 0; i < count; i++) {
         vec2 curr = v[i];
         vec2 e = prev - curr;
         vec2 w = p - curr;

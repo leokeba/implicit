@@ -18,8 +18,8 @@ import type { SliceBounds } from './types';
  *   x = lerp(bounds.minX, bounds.maxX, col / (gridSize - 1))
  *   z = lerp(bounds.minZ, bounds.maxZ, row / (gridSize - 1))
  * i.e. row 0 is the minZ edge. Values are SDF-space distances (negative
- * inside the surface); out-of-range samples saturate to the encoder's
- * distance range.
+ * inside the surface), clamped to the batch's distance range (the slice
+ * bounds' diagonal); non-finite samples read as outside.
  */
 export interface FieldBatch {
     /** SDF-space Y of this slice. */

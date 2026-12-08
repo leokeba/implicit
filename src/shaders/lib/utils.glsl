@@ -130,11 +130,8 @@ float fbm(vec3 p, int octaves, float lacunarity, float gain) {
     float freq = 1.0;
     float ampSum = 0.0;
 
-    for (int i = 0; i < NOISE_MAX_OCTAVES; i++) {
-        if (i >= octaves) {
-            break;
-        }
-
+    int count = min(octaves, NOISE_MAX_OCTAVES);
+    for (int i = 0; i < count; i++) {
         sum += simplexNoise(p * freq) * amp;
         ampSum += amp;
         freq *= lacunarity;
@@ -162,11 +159,8 @@ float turbulence(vec3 p, int octaves, float lacunarity, float gain) {
     float freq = 1.0;
     float ampSum = 0.0;
 
-    for (int i = 0; i < NOISE_MAX_OCTAVES; i++) {
-        if (i >= octaves) {
-            break;
-        }
-
+    int count = min(octaves, NOISE_MAX_OCTAVES);
+    for (int i = 0; i < count; i++) {
         sum += abs(simplexNoise(p * freq)) * amp;
         ampSum += amp;
         freq *= lacunarity;

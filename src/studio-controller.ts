@@ -257,7 +257,13 @@ export class StudioController {
         this.resolveConfiguration();
     }
 
-    public changeScene(sceneId: string, overrides?: Partial<SceneOverrides> | null): SceneChangeResult {
+    /**
+     * Switches scenes. Configuration switches at once; the shader compiles in
+     * the background while the previous scene keeps drawing. If the new
+     * scene fails to compile, the previous scene and its overrides come back
+     * (the renderer never swapped programs, so nothing needs recompiling).
+     */
+    public async changeScene(sceneId: string, overrides?: Partial<SceneOverrides> | null): Promise<SceneChangeResult> {
         const previousSceneId = getActiveSceneId();
         if (sceneId === previousSceneId) {
             return {
@@ -279,10 +285,27 @@ export class StudioController {
             };
         }
 
-        const result = this.renderer.hotReloadShaders({});
+        const previousOverrides = this.overrides;
+        this.overrides = { ...emptyOverrides(), ...(overrides ?? {}) } as SceneOverrides;
+        this.cachedBaseToolpath = null;
+        this.preview.setToolpathData(null);
+        this.resolveConfiguration();
+
+        const result = await this.renderer.hotReloadShaders({});
+        if (result.superseded) {
+            return {
+                ok: true,
+                sceneId: getActiveSceneId(),
+                config: this.getConfigView(),
+                shaderMessage: result.message,
+                workspaceStatus: '',
+                superseded: true,
+            };
+        }
         if (!result.ok && result.message !== 'Renderer not initialized') {
             setActiveSceneById(previousSceneId);
-            this.renderer.hotReloadShaders({});
+            this.overrides = previousOverrides;
+            this.resolveConfiguration();
             return {
                 ok: false,
                 sceneId: previousSceneId,
@@ -292,11 +315,7 @@ export class StudioController {
             };
         }
 
-        this.overrides = { ...emptyOverrides(), ...(overrides ?? {}) } as SceneOverrides;
-        this.cachedBaseToolpath = null;
-        this.preview.setToolpathData(null);
         this.renderer.requestRender();
-        this.resolveConfiguration();
         return {
             ok: true,
             sceneId,
@@ -306,29 +325,34 @@ export class StudioController {
         };
     }
 
-    public syncSceneBundles(bundles: SceneBundle[]): SceneRegistrySyncResult {
+    public async syncSceneBundles(bundles: SceneBundle[]): Promise<SceneRegistrySyncResult> {
         replaceSceneBundles(bundles);
         this.sceneOptions = getAvailableScenes();
         this.resolveConfiguration();
 
-        const result = this.reloadRendererShaders();
+        const result = await this.reloadRendererShaders();
         return {
             ok: result.ok,
             sceneId: getActiveSceneId(),
             sceneOptions: [...this.sceneOptions],
             config: this.getConfigView(),
             shaderMessage: result.message,
+            superseded: result.superseded,
         };
     }
 
-    public updateSceneFile(sceneId: string, fileName: string, source: string): SceneRegistrySyncResult & { bundle: SceneBundle } {
+    public async updateSceneFile(
+        sceneId: string,
+        fileName: string,
+        source: string,
+    ): Promise<SceneRegistrySyncResult & { bundle: SceneBundle }> {
         const bundle = upsertSceneFile(sceneId, fileName, source);
         this.sceneOptions = getAvailableScenes();
 
-        let result = { ok: true, message: 'Scene file updated.' };
+        let result: { ok: boolean; message: string; superseded?: boolean } = { ok: true, message: 'Scene file updated.' };
         if (bundle.id === getActiveSceneId()) {
             this.resolveConfiguration();
-            result = this.reloadRendererShaders();
+            result = await this.reloadRendererShaders();
         } else {
             this.publishState();
         }
@@ -339,6 +363,7 @@ export class StudioController {
             sceneOptions: [...this.sceneOptions],
             config: this.getConfigView(),
             shaderMessage: result.message,
+            superseded: result.superseded,
             bundle,
         };
     }
@@ -895,9 +920,9 @@ export class StudioController {
         }
     }
 
-    private reloadRendererShaders(): { ok: boolean; message: string } {
-        const result = this.renderer.hotReloadShaders({});
-        if (!result.ok && result.message !== 'Renderer not initialized') {
+    private async reloadRendererShaders(): Promise<{ ok: boolean; message: string; superseded?: boolean }> {
+        const result = await this.renderer.hotReloadShaders({});
+        if (result.superseded || (!result.ok && result.message !== 'Renderer not initialized')) {
             return result;
         }
 

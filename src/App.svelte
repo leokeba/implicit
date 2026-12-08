@@ -256,7 +256,7 @@
         }
 
         if (typeof runtimeSnapshot.sceneId === 'string' && sceneOptions.some((option) => option.id === runtimeSnapshot.sceneId)) {
-            commitScene(runtimeSnapshot.sceneId);
+            void commitScene(runtimeSnapshot.sceneId);
         }
 
         const restoredOverrides = sceneOverridesBySceneId[$studioState.sceneId];
@@ -530,7 +530,7 @@
         status.setWorkspaceStatus(studio.setViewMode(nextViewMode));
     }
 
-    function commitScene(nextSceneId: string): void {
+    async function commitScene(nextSceneId: string): Promise<void> {
         if (nextSceneId !== sceneId) {
             sceneOverridesBySceneId = {
                 ...sceneOverridesBySceneId,
@@ -539,16 +539,22 @@
         }
 
         status.setShaderStatus('compiling', 'Compiling...');
-        const result = studio.changeScene(nextSceneId, sceneOverridesBySceneId[nextSceneId] ?? null);
+        const result = await studio.changeScene(nextSceneId, sceneOverridesBySceneId[nextSceneId] ?? null);
+        if (result.superseded) {
+            return;
+        }
         status.applySceneChange(result);
         refreshToolpathPreview();
     }
 
     function applySceneRegistryResult(result: SceneRegistrySyncResult): void {
+        if (result.superseded) {
+            return;
+        }
         status.setShaderStatus(result.ok ? 'ok' : 'error', result.shaderMessage);
     }
 
-    function updateSceneFileSource(value: string): void {
+    async function updateSceneFileSource(value: string): Promise<void> {
         if (!activeSceneBundle) {
             return;
         }
@@ -560,7 +566,11 @@
             files: { ...activeSceneBundle.files, [targetFileName]: value },
         });
 
-        const result = studio.updateSceneFile(targetSceneId, targetFileName, value);
+        status.setShaderStatus('compiling', 'Compiling...');
+        const result = await studio.updateSceneFile(targetSceneId, targetFileName, value);
+        if (result.superseded) {
+            return;
+        }
         applySceneRegistryResult(result);
         sceneEditorStatus = result.ok ? 'Live preview updated.' : 'Compile failed. Fix the scene and save again.';
     }
@@ -1031,7 +1041,7 @@
             );
 
             sceneDocs.applySaved(overlayBundledScene(savedBundle));
-            applySceneRegistryResult(studio.syncSceneBundles(sceneDocs.current().documents));
+            applySceneRegistryResult(await studio.syncSceneBundles(sceneDocs.current().documents));
             sceneEditorStatus = `Saved ${activeSceneFileName} to ${workspaceBackend.label}/scenes/${savedBundle.id}.`;
             status.setWorkspaceStatus(sceneEditorStatus);
         } catch (error) {
@@ -1053,7 +1063,7 @@
             return;
         }
 
-        updateSceneFileSource(persistedSource);
+        void updateSceneFileSource(persistedSource);
         sceneEditorStatus = `Reverted ${activeSceneFileName} to the last saved version.`;
         status.setWorkspaceStatus(sceneEditorStatus);
     }
@@ -1171,11 +1181,11 @@
             });
         }
 
-        applySceneRegistryResult(studio.syncSceneBundles(sceneDocs.current().documents));
+        applySceneRegistryResult(await studio.syncSceneBundles(sceneDocs.current().documents));
         editorDocumentMode = 'scene';
         workspace.selectTab('scene');
         revealEditor();
-        commitScene(nextSceneId);
+        await commitScene(nextSceneId);
         activeSceneFileName = SCENE_GLSL_FILE;
         sceneEditorStatus = workspaceBackend.writable
             ? `Created ${workspaceBackend.label}/scenes/${nextSceneId}/ with scene.glsl and scene.ts.`
@@ -1221,7 +1231,7 @@
             ...activeSceneBundle,
             files: { ...activeSceneBundle.files, [fileName]: initialSource },
         });
-        applySceneRegistryResult(studio.updateSceneFile(targetSceneId, fileName, initialSource));
+        applySceneRegistryResult(await studio.updateSceneFile(targetSceneId, fileName, initialSource));
         activeSceneFileName = fileName;
 
         if (workspaceBackend.writable) {
@@ -1353,7 +1363,7 @@
         if (!sceneEditorDirty) {
             const scenes = mergeWithBundledScenes(contents.scenes);
             if (sceneDocs.replaceAll(scenes)) {
-                applySceneRegistryResult(studio.syncSceneBundles(scenes));
+                void studio.syncSceneBundles(scenes).then(applySceneRegistryResult);
             }
         }
     }

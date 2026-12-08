@@ -1,6 +1,5 @@
-const int MAX_MARCH_STEPS = 512;
-const int MAX_REFINE_STEPS = 12;
-const int MAX_INTERIOR_STEPS = 128;
+// The interior march has no user-facing step budget.
+const int INTERIOR_MARCH_STEPS = 128;
 
 float mapRenderDistance(vec3 p) {
     float sceneD = mapScene(p);
@@ -24,11 +23,7 @@ float refineSurface(vec3 ro, vec3 rd, float tNear, float tFar) {
     float a = tNear;
     float b = tFar;
 
-    for (int i = 0; i < MAX_REFINE_STEPS; i++) {
-        if (i >= uRefineSteps) {
-            break;
-        }
-
+    for (int i = 0; i < uRefineSteps; i++) {
         float m = 0.5 * (a + b);
         float dm = mapRenderDistance(ro + rd * m);
         if (abs(dm) < uHitEpsilon) {
@@ -56,11 +51,7 @@ float raymarch(vec3 ro, vec3 rd, out vec3 p) {
         return 0.0;
     }
 
-    for (int i = 0; i < MAX_MARCH_STEPS; i++) {
-        if (i >= uMaxSteps) {
-            break;
-        }
-
+    for (int i = 0; i < uMaxSteps; i++) {
         p = ro + rd * t;
         float d = mapRenderDistance(p);
 
@@ -91,7 +82,7 @@ float marchInsideToExit(vec3 roInside, vec3 rdInside, out vec3 pExit) {
     float prevT = t;
     float prevD = mapRenderDistance(roInside + rdInside * t);
 
-    for (int i = 0; i < MAX_INTERIOR_STEPS; i++) {
+    for (int i = 0; i < INTERIOR_MARCH_STEPS; i++) {
         pExit = roInside + rdInside * t;
         float d = mapRenderDistance(pExit);
 

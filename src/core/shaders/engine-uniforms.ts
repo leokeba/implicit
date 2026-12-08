@@ -51,22 +51,18 @@ export const RENDERER_ENGINE_UNIFORMS: EngineUniform[] = [
 ];
 
 export const SLICER_ENGINE_UNIFORMS: EngineUniform[] = [
-    u('vec2', 'uTextureSize'),
     ...SCENE_DOMAIN_UNIFORMS,
     u('vec2', 'uSliceMin'),
     u('vec2', 'uSliceMax'),
     u('float', 'uSliceY'),
     u('float', 'uSliceYStep'),
     u('float', 'uSliceGridSize'),
-    u('float', 'uDistanceRange'),
     u('float', 'uIsoSnapEpsilon'),
 ];
 
-export const SCENE_FIELD_SAMPLER_ENGINE_UNIFORMS: EngineUniform[] = [
-    u('vec2', 'uTextureSize'),
+/** The point sampler evaluates the scene at arbitrary positions (transform feedback). */
+export const SCENE_POINT_SAMPLER_ENGINE_UNIFORMS: EngineUniform[] = [
     ...SCENE_DOMAIN_UNIFORMS,
-    u('float', 'uFieldMinValue'),
-    u('float', 'uFieldMaxValue'),
 ];
 
 export function buildEngineUniformBlock(uniforms: EngineUniform[]): string {

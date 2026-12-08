@@ -88,6 +88,8 @@ export interface SceneChangeResult {
     config: SceneConfigView;
     shaderMessage: string;
     workspaceStatus: string;
+    /** A later shader reload overtook this one; leave status to it. */
+    superseded?: boolean;
 }
 
 export interface SlicerSettingsUpdateResult {
@@ -101,6 +103,8 @@ export interface SceneRegistrySyncResult {
     sceneOptions: SceneOption[];
     config: SceneConfigView;
     shaderMessage: string;
+    /** A later shader reload overtook this one; leave status to it. */
+    superseded?: boolean;
 }
 
 export interface PresetChangeResult {

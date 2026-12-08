@@ -7,7 +7,7 @@ import {
     type ShaderSourceUpdates,
 } from './shader-pipeline';
 import { buildSceneControlValueMap } from './control-options';
-import { createProgram } from './gl/program';
+import { abandonProgram, createProgram, finishProgram, isProgramReady, startProgram } from './gl/program';
 import { UniformBinder } from './gl/uniforms';
 import { CameraController } from './renderer/camera-controller';
 import { ThemeClearColorSync } from './renderer/theme-clear-color';
@@ -29,7 +29,15 @@ export type {
 export interface ShaderReloadResult {
     ok: boolean;
     message: string;
+    /**
+     * A later reload started before this one finished compiling; its result
+     * was discarded and the caller should leave status to the later one.
+     */
+    superseded?: boolean;
 }
+
+/** How often a pending compile is polled; the old program keeps drawing meanwhile. */
+const COMPILE_POLL_INTERVAL_MS = 8;
 
 class Renderer {
     private gl: WebGL2RenderingContext | null;
@@ -55,6 +63,10 @@ class Renderer {
     private sceneControlValues: SceneControlValueMap;
     private camera: CameraController;
     private theme: ThemeClearColorSync;
+    /** KHR_parallel_shader_compile, when the browser offers it. */
+    private parallelCompile: object | null = null;
+    /** Bumped by every reload (and dispose) so stale compiles discard themselves. */
+    private reloadGeneration = 0;
 
     constructor() {
         this.gl = null;
@@ -129,6 +141,7 @@ class Renderer {
             throw new Error('WebGL2 is not available in this browser.');
         }
 
+        this.parallelCompile = this.gl.getExtension('KHR_parallel_shader_compile');
         this.program = createProgram(this.gl, getRendererVertexSource(), composeRendererFragmentSource());
         this.positionBuffer = this.gl.createBuffer();
         this.uniforms = new UniformBinder(this.gl, this.program);
@@ -162,6 +175,7 @@ class Renderer {
 
     /** Releases GL resources and every listener registered by init(). */
     public dispose(): void {
+        this.reloadGeneration += 1;
         this.camera.detach();
         this.theme.detach();
         if (this.reducedMotionQuery && this.handleReducedMotionChange) {
@@ -201,31 +215,57 @@ class Renderer {
         this.lastRenderTimeMs = 0;
     }
 
-    public hotReloadShaders(updates: ShaderSourceUpdates): ShaderReloadResult {
+    /**
+     * Recompiles the scene program without blocking: the driver compiles in
+     * parallel (KHR_parallel_shader_compile) while the previous program keeps
+     * drawing, and the swap happens once linking is done. A reload started
+     * while another is still compiling supersedes it, so typing in the scene
+     * editor never queues a backlog of compiles.
+     */
+    public async hotReloadShaders(updates: ShaderSourceUpdates): Promise<ShaderReloadResult> {
         applyShaderSourceUpdates(updates);
         this.needsRender = true;
 
-        if (!this.gl) {
+        const gl = this.gl;
+        if (!gl) {
             return {
                 ok: false,
                 message: 'Renderer not initialized',
             };
         }
 
+        const generation = ++this.reloadGeneration;
         try {
-            const nextProgram = createProgram(this.gl, getRendererVertexSource(), composeRendererFragmentSource());
+            const pending = startProgram(gl, getRendererVertexSource(), composeRendererFragmentSource());
+            while (!isProgramReady(gl, pending, this.parallelCompile)) {
+                await new Promise((resolve) => setTimeout(resolve, COMPILE_POLL_INTERVAL_MS));
+                if (generation !== this.reloadGeneration || this.gl !== gl) {
+                    abandonProgram(gl, pending);
+                    return { ok: false, message: 'Superseded by a newer shader reload.', superseded: true };
+                }
+            }
+
+            const nextProgram = finishProgram(gl, pending);
+            if (generation !== this.reloadGeneration || this.gl !== gl) {
+                gl.deleteProgram(nextProgram);
+                return { ok: false, message: 'Superseded by a newer shader reload.', superseded: true };
+            }
+
             const previousProgram = this.program;
             this.program = nextProgram;
-            this.uniforms = new UniformBinder(this.gl, nextProgram);
+            this.uniforms = new UniformBinder(gl, nextProgram);
             if (previousProgram) {
-                this.gl.deleteProgram(previousProgram);
+                gl.deleteProgram(previousProgram);
             }
-            console.info('[HMR] Shader program reloaded successfully.');
+            this.needsRender = true;
             return {
                 ok: true,
                 message: 'Updated',
             };
         } catch (error) {
+            if (generation !== this.reloadGeneration) {
+                return { ok: false, message: 'Superseded by a newer shader reload.', superseded: true };
+            }
             console.error('[HMR] Shader reload failed, keeping previous program.', error);
             return {
                 ok: false,

@@ -1,11 +1,11 @@
 import {
-    composeScenePointDistanceFragmentSource,
+    composeScenePointDistanceSources,
     composeSlicerFragmentSource,
-    getSceneFieldSamplerVertexSource,
     getSlicerProgramSignature,
     getSlicerVertexSource,
     type SceneControlDefinition,
     type SceneControlValueMap,
+    type ScenePointSamplerSources,
 } from './shader-pipeline';
 import { applyToolpathPipeline } from './toolpath-postprocess';
 import type { ResolvedPipelineStep } from './postprocess-registry';
@@ -156,8 +156,8 @@ export class Slicer {
     }
 
     /** Same injection for the arbitrary-point sampler; see the sampler's note. */
-    public setScenePointSamplerSourcesOverride(vertex: string, fragment: string, signature: string): void {
-        this.sampler.setScenePointSamplerSourcesOverride(vertex, fragment, signature);
+    public setScenePointSamplerSourcesOverride(sources: ScenePointSamplerSources): void {
+        this.sampler.setScenePointSamplerSourcesOverride(sources);
     }
 
     /** Times repeated slices through the production (async, worker-preferred) pipeline. */
@@ -335,9 +335,7 @@ export class Slicer {
                 vertexSource: getSlicerVertexSource(),
                 fragmentSource: composeSlicerFragmentSource(),
                 signature: getSlicerProgramSignature(),
-                pointVertexSource: getSceneFieldSamplerVertexSource(),
-                pointFragmentSource: composeScenePointDistanceFragmentSource(),
-                pointSignature: 'scene:distance',
+                pointSources: composeScenePointDistanceSources(),
                 controlDefinitions: this.sceneControlDefinitions,
                 controlValues: this.sceneControlValues,
             });
@@ -486,7 +484,7 @@ export class Slicer {
 
         // Pipelined: batch k+1's evaluation is issued before batch k is
         // consumed, so contour extraction overlaps the sampler instead of
-        // stalling on readback (WebGL2; WebGL1 degrades to serial).
+        // stalling on readback.
         let pending: { plan: SliceBatchPlan; batch: PendingFieldBatch } | null = null;
         for (const plan of job.batches) {
             const next = {

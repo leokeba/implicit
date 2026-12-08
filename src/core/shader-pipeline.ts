@@ -3,7 +3,7 @@ import { evaluateSceneManifest } from './scene-manifest';
 import {
     buildEngineUniformBlock,
     RENDERER_ENGINE_UNIFORMS,
-    SCENE_FIELD_SAMPLER_ENGINE_UNIFORMS,
+    SCENE_POINT_SAMPLER_ENGINE_UNIFORMS,
     SLICER_ENGINE_UNIFORMS,
 } from './shaders/engine-uniforms';
 import type {
@@ -17,8 +17,8 @@ import materialsSource from '../shaders/lib/materials.glsl?raw';
 import raymarchSource from '../shaders/lib/raymarch.glsl?raw';
 import rendererFragmentTemplateSource from '../shaders/renderer.frag.glsl?raw';
 import rendererVertexSource from '../shaders/renderer.vert.glsl?raw';
-import sceneFieldSampleFragmentTemplateSource from '../shaders/scene-field-sample.frag.glsl?raw';
-import sceneFieldSampleVertexSource from '../shaders/scene-field-sample.vert.glsl?raw';
+import scenePointSampleFragmentSource from '../shaders/scene-point-sample.frag.glsl?raw';
+import scenePointSampleVertexTemplateSource from '../shaders/scene-point-sample.vert.glsl?raw';
 import sdfPrimitivesSource from '../shaders/lib/sdf-primitives.glsl?raw';
 import slicerFragmentTemplateSource from '../shaders/slicer.frag.glsl?raw';
 import slicerVertexSource from '../shaders/slicer.vert.glsl?raw';
@@ -296,36 +296,76 @@ export function composeSlicerFragmentSource(): string {
     });
 }
 
-export function getSceneFieldSamplerVertexSource(): string {
-    return sceneFieldSampleVertexSource;
+/**
+ * A transform-feedback program that evaluates the scene at arbitrary points.
+ * `varyings` are captured interleaved, in order, per point; `components` is
+ * how many floats each one contributes.
+ */
+export interface ScenePointSamplerSources {
+    vertex: string;
+    fragment: string;
+    varyings: string[];
+    components: number[];
+    signature: string;
 }
 
-export function composeSceneFieldSamplerFragmentSource(field: SceneFieldDefinition, componentIndex: number): string {
-    return substituteTokens(sceneFieldSampleFragmentTemplateSource, {
-        __ENGINE_UNIFORMS_GLSL__: buildEngineUniformBlock(SCENE_FIELD_SAMPLER_ENGINE_UNIFORMS),
-        __SDF_PRIMITIVES_GLSL__: activeSources.sdfPrimitives,
-        __UTILS_GLSL__: activeSources.utils,
-        __SCENE_GLSL__: composeSceneGlsl(requireActiveEntry()),
-        __FIELD_COMPONENT_GLSL__: buildSceneFieldComponentSource(field, componentIndex),
-    });
+/** `mapScene` at arbitrary points, for surface marching (one float per point). */
+export function composeScenePointDistanceSources(): ScenePointSamplerSources {
+    return composeScenePointSampler('scene:distance', [{ type: 'float', expression: 'mapScene(p)' }]);
 }
 
 /**
- * The same point sampler, pointed at the scene's own distance function.
- *
- * Surface marching needs `mapScene` at arbitrary positions rather than on a
- * plane grid, and that is exactly what the scene-field sampler already does
- * for a named field - so it is reused verbatim with `mapScene` substituted
- * for the field body, rather than growing a second point-sampling path.
+ * Every manifest field at arbitrary points in one pass (postprocess inputs):
+ * a vecN field is captured as one vecN output, so a point costs one scene
+ * evaluation per field rather than one draw per component.
  */
-export function composeScenePointDistanceFragmentSource(): string {
-    return substituteTokens(sceneFieldSampleFragmentTemplateSource, {
-        __ENGINE_UNIFORMS_GLSL__: buildEngineUniformBlock(SCENE_FIELD_SAMPLER_ENGINE_UNIFORMS),
+export function composeSceneFieldSources(fields: SceneFieldDefinition[]): ScenePointSamplerSources {
+    return composeScenePointSampler(
+        `scene:fields:${fields.map((field) => `${field.key}:${field.fn}:${field.type}`).join(',')}`,
+        fields.map((field) => ({ type: field.type, expression: `${field.fn}(p)` })),
+    );
+}
+
+function composeScenePointSampler(
+    signature: string,
+    outputs: Array<{ type: SceneFieldDefinition['type']; expression: string }>,
+): ScenePointSamplerSources {
+    const varyings = outputs.map((_, index) => `vPointOutput${index}`);
+    const declarations = outputs.map((output, index) => `out ${output.type} ${varyings[index]};`);
+    const assignments = outputs.map((output, index) => `    ${varyings[index]} = ${output.expression};`);
+    const vertex = substituteTokens(scenePointSampleVertexTemplateSource, {
+        __ENGINE_UNIFORMS_GLSL__: buildEngineUniformBlock(SCENE_POINT_SAMPLER_ENGINE_UNIFORMS),
         __SDF_PRIMITIVES_GLSL__: activeSources.sdfPrimitives,
         __UTILS_GLSL__: activeSources.utils,
         __SCENE_GLSL__: composeSceneGlsl(requireActiveEntry()),
-        __FIELD_COMPONENT_GLSL__: 'float sampleSceneFieldComponent(vec3 p) { return mapScene(p); }',
+        __POINT_OUTPUTS_GLSL__: [
+            ...declarations,
+            '',
+            'void writePointOutputs(vec3 p) {',
+            ...assignments,
+            '}',
+        ].join('\n'),
     });
+    return {
+        vertex,
+        fragment: scenePointSampleFragmentSource,
+        varyings,
+        components: outputs.map((output) => fieldComponentCount(output.type)),
+        signature,
+    };
+}
+
+function fieldComponentCount(type: SceneFieldDefinition['type']): number {
+    switch (type) {
+        case 'vec2':
+            return 2;
+        case 'vec3':
+            return 3;
+        case 'vec4':
+            return 4;
+        default:
+            return 1;
+    }
 }
 
 export function getSlicerProgramSignature(): string {
@@ -421,22 +461,6 @@ function requireActiveEntry(): SceneEntry {
     return entry;
 }
 
-function buildSceneFieldComponentSource(field: SceneFieldDefinition, componentIndex: number): string {
-    const fnCall = `${field.fn}(p)`;
-    switch (field.type) {
-        case 'float':
-            return `float sampleSceneFieldComponent(vec3 p) { return ${fnCall}; }`;
-        case 'vec2':
-            return `float sampleSceneFieldComponent(vec3 p) { vec2 value = ${fnCall}; return ${componentSwizzle(componentIndex, 2)}; }`;
-        case 'vec3':
-            return `float sampleSceneFieldComponent(vec3 p) { vec3 value = ${fnCall}; return ${componentSwizzle(componentIndex, 3)}; }`;
-        case 'vec4':
-            return `float sampleSceneFieldComponent(vec3 p) { vec4 value = ${fnCall}; return ${componentSwizzle(componentIndex, 4)}; }`;
-        default:
-            return 'float sampleSceneFieldComponent(vec3 p) { return 0.0; }';
-    }
-}
-
 function buildModifierViewSource(field: SceneFieldDefinition | null): string {
     if (!field) {
         return [
@@ -480,22 +504,6 @@ function buildFieldScalarExpression(field: SceneFieldDefinition, argName: string
         case 'float':
         default:
             return `return ${fnCall};`;
-    }
-}
-
-function componentSwizzle(componentIndex: number, componentCount: number): string {
-    const clampedIndex = Math.max(0, Math.min(componentCount - 1, Math.floor(componentIndex)));
-    switch (clampedIndex) {
-        case 0:
-            return 'value.x';
-        case 1:
-            return 'value.y';
-        case 2:
-            return 'value.z';
-        case 3:
-            return 'value.w';
-        default:
-            return '0.0';
     }
 }
 

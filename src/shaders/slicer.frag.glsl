@@ -11,28 +11,37 @@ __UTILS_GLSL__
 
 __SCENE_GLSL__
 
-vec4 encodeSignedDistance(float distance, float distanceRange) {
-    float normalized = clamp((distance / max(distanceRange, 1e-6)) * 0.5 + 0.5, 0.0, 1.0);
-    float value = floor(normalized * 65535.0 + 0.5);
-    float hi = floor(value / 256.0);
-    float lo = mod(value, 256.0);
-    return vec4(hi / 255.0, lo / 255.0, normalized, 1.0);
-}
-
-void main() {
-    vec2 fragCoord = gl_FragCoord.xy - vec2(0.5);
-    float xT = fragCoord.x / max(uTextureSize.x - 1.0, 1.0);
-    float sliceGridSize = max(uSliceGridSize, 1.0);
-    float sliceIndex = floor(fragCoord.y / sliceGridSize);
-    float localSliceY = mod(fragCoord.y, sliceGridSize);
-    float zT = localSliceY / max(sliceGridSize - 1.0, 1.0);
+// One texel holds four consecutive grid columns of one row, as exact float32
+// distances, so the RGBA32F target reads back at 4 bytes per sample with no
+// quantization.
+// Rows of every slice in the batch are stacked vertically; columns past the
+// grid edge (when gridSize is not a multiple of 4) are padding and ignored.
+float sampleSliceDistance(float column, float z, float y, float gridSize) {
+    float xT = column / max(gridSize - 1.0, 1.0);
     float x = mix(uSliceMin.x, uSliceMax.x, xT);
-    float z = mix(uSliceMin.y, uSliceMax.y, zT);
-    float distance = mapScene(vec3(x, uSliceY + sliceIndex * uSliceYStep, z));
+    float distance = mapScene(vec3(x, y, z));
 
     if (uIsoSnapEpsilon > 0.0 && abs(distance) < uIsoSnapEpsilon) {
         distance = 0.0;
     }
+    return distance;
+}
 
-    fragColor = encodeSignedDistance(distance, uDistanceRange);
+void main() {
+    vec2 texel = floor(gl_FragCoord.xy);
+    float gridSize = max(uSliceGridSize, 1.0);
+    float sliceIndex = floor(texel.y / gridSize);
+    float row = texel.y - sliceIndex * gridSize;
+    float zT = row / max(gridSize - 1.0, 1.0);
+    float z = mix(uSliceMin.y, uSliceMax.y, zT);
+    float y = uSliceY + sliceIndex * uSliceYStep;
+
+    vec4 distances = vec4(0.0);
+    for (int k = 0; k < 4; k++) {
+        float column = texel.x * 4.0 + float(k);
+        if (column < gridSize) {
+            distances[k] = sampleSliceDistance(column, z, y, gridSize);
+        }
+    }
+    fragColor = distances;
 }

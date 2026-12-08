@@ -2,17 +2,17 @@ import { createProgram } from '../gl/program';
 import { UniformBinder } from '../gl/uniforms';
 import { buildSceneControlValueMap } from '../control-options';
 import {
-    composeSceneFieldSamplerFragmentSource,
-    composeScenePointDistanceFragmentSource,
+    composeSceneFieldSources,
+    composeScenePointDistanceSources,
     composeSlicerFragmentSource,
     getSceneFieldDefinitions,
-    getSceneFieldSamplerVertexSource,
     getSlicerProgramSignature,
     getSlicerVertexSource,
     type SceneControlDefinition,
     type SceneControlValueMap,
     type SceneFieldDefinition,
     type SceneFieldValue,
+    type ScenePointSamplerSources,
 } from '../shader-pipeline';
 import { clampInt, yieldToMainThread } from './math';
 import type { VaseSlicerSettings } from './config';
@@ -21,6 +21,10 @@ import type { FieldBatch, FieldBatchRequest, FieldSampler, PendingFieldBatch } f
 
 const SLICE_BATCH_SIZE = 16;
 const MAX_SLICE_GRID_SIZE = 2048;
+/** Grid columns packed into one RGBA32F texel by slicer.frag.glsl. */
+const COLUMNS_PER_TEXEL = 4;
+/** Points evaluated per transform-feedback draw. */
+const POINT_BATCH_SIZE = 65536;
 
 interface SlicerProgramSources {
     vertex: string;
@@ -38,6 +42,8 @@ interface GpuPendingBatch {
     sliceYStep: number;
     batchLayerCount: number;
     gridSize: number;
+    /** Texels per row: ceil(gridSize / COLUMNS_PER_TEXEL). */
+    texelWidth: number;
     distanceRange: number;
     byteLength: number;
     pbo: WebGLBuffer | null;
@@ -46,8 +52,10 @@ interface GpuPendingBatch {
 
 /**
  * Samples the scene's signed-distance field by rendering slice batches into
- * an offscreen framebuffer. Also hosts the toolpath scene-field sampler,
- * which shares the same GL context and render target.
+ * an offscreen RGBA32F framebuffer, four exact float distances per texel.
+ * Also hosts the arbitrary-point sampler (surface marching, postprocess
+ * fields), which evaluates the scene in a vertex shader and captures the
+ * results with transform feedback on the same GL context.
  */
 export class GpuFieldSampler implements FieldSampler {
     private gl: WebGL2RenderingContext | null = null;
@@ -58,7 +66,8 @@ export class GpuFieldSampler implements FieldSampler {
     private offscreenCanvas: HTMLCanvasElement | OffscreenCanvas;
     private programSignature = '';
     private readonly pointSamplerPrograms = new Map<string, { program: WebGLProgram; source: string }>();
-    private scenePointSourcesOverride: SlicerProgramSources | null = null;
+    private transformFeedback: WebGLTransformFeedback | null = null;
+    private scenePointSourcesOverride: ScenePointSamplerSources | null = null;
     private programSourcesOverride: SlicerProgramSources | null = null;
     private uniforms: UniformBinder | null = null;
     private positionLocation = -1;
@@ -81,19 +90,19 @@ export class GpuFieldSampler implements FieldSampler {
     }
 
     /**
-     * Inject pre-composed shader sources (worker mode). Outside a worker the
-     * sources come from the live scene registry on every ensure call.
-     */
-    /**
      * Injects pre-composed point-sampler sources, for the same reason the
      * grid program takes them: inside the sampling worker there is no live
      * scene registry, so composing there would silently evaluate whatever
      * scene the bundle happens to list first.
      */
-    public setScenePointSamplerSourcesOverride(vertex: string, fragment: string, signature: string): void {
-        this.scenePointSourcesOverride = { vertex, fragment, signature };
+    public setScenePointSamplerSourcesOverride(sources: ScenePointSamplerSources): void {
+        this.scenePointSourcesOverride = sources;
     }
 
+    /**
+     * Inject pre-composed shader sources (worker mode). Outside a worker the
+     * sources come from the live scene registry on every ensure call.
+     */
     public setProgramSourcesOverride(vertex: string, fragment: string, signature: string): void {
         this.programSourcesOverride = { vertex, fragment, signature };
     }
@@ -122,7 +131,7 @@ export class GpuFieldSampler implements FieldSampler {
 
     private issueDraw(settings: VaseSlicerSettings, request: FieldBatchRequest): GpuPendingBatch {
         const { bounds, gridSize, firstSampleY, sliceYStep, batchLayerCount } = request;
-        const width = gridSize;
+        const width = Math.ceil(gridSize / COLUMNS_PER_TEXEL);
         const height = gridSize * batchLayerCount;
         const distanceRange = Math.max(
             settings.hitEpsilon * 8.0,
@@ -157,7 +166,6 @@ export class GpuFieldSampler implements FieldSampler {
         gl.enableVertexAttribArray(this.positionLocation);
         gl.vertexAttribPointer(this.positionLocation, 2, gl.FLOAT, false, 0, 0);
 
-        uniforms.set2f('uTextureSize', width, height);
         uniforms.set1f('uFrameModulo', 0.0);
         uniforms.set1f('uFramePeriod', 120.0);
         uniforms.set1f('uMinY', settings.minY);
@@ -174,7 +182,6 @@ export class GpuFieldSampler implements FieldSampler {
         uniforms.set1f('uSliceY', firstSampleY);
         uniforms.set1f('uSliceYStep', sliceYStep);
         uniforms.set1f('uSliceGridSize', gridSize);
-        uniforms.set1f('uDistanceRange', distanceRange);
         uniforms.set1f('uIsoSnapEpsilon', settings.hitEpsilon * settings.sliceIsoSnapFactor);
 
         for (const control of this.sceneControlDefinitions) {
@@ -185,12 +192,13 @@ export class GpuFieldSampler implements FieldSampler {
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-        const byteLength = width * height * 4;
+        const byteLength = width * height * 4 * Float32Array.BYTES_PER_ELEMENT;
         const pendingBase = {
             firstSampleY,
             sliceYStep,
             batchLayerCount,
             gridSize,
+            texelWidth: width,
             distanceRange,
             byteLength,
         };
@@ -204,7 +212,7 @@ export class GpuFieldSampler implements FieldSampler {
         }
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
         gl.bufferData(gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ);
-        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, 0);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
         gl.flush();
@@ -248,15 +256,15 @@ export class GpuFieldSampler implements FieldSampler {
         if (!gl || !pending.pbo) {
             throw new Error('Slicer batch readback state is inconsistent.');
         }
-        const pixels = new Uint8Array(pending.byteLength);
+        const texels = new Float32Array(pending.byteLength / Float32Array.BYTES_PER_ELEMENT);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pending.pbo);
-        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, texels);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         this.disposePending(gl, pending);
 
         return decodeSliceBatchFields(
-            pixels,
-            pending.gridSize,
+            texels,
+            pending.texelWidth,
             pending.gridSize,
             pending.batchLayerCount,
             pending.distanceRange,
@@ -294,83 +302,43 @@ export class GpuFieldSampler implements FieldSampler {
         settings: VaseSlicerSettings,
         fieldDefinitions: SceneFieldDefinition[],
     ): Array<Record<string, SceneFieldValue>> {
-        const perPointFields = Array.from({ length: points.length }, () => ({} as Record<string, SceneFieldValue>));
-
-        for (const field of fieldDefinitions) {
-            const componentCount = getSceneFieldComponentCount(field);
-            const componentSamples = new Array<number[]>(componentCount);
-
-            for (let componentIndex = 0; componentIndex < componentCount; componentIndex++) {
-                componentSamples[componentIndex] = this.sampleSceneFieldComponent(points, settings, field, componentIndex);
-            }
-
-            for (let pointIndex = 0; pointIndex < points.length; pointIndex++) {
-                const components = componentSamples.map((samples) => samples[pointIndex] ?? 0);
-                perPointFields[pointIndex][field.key] = buildSceneFieldValue(field, components);
-            }
-        }
-
-        return perPointFields;
-    }
-
-    private sampleSceneFieldComponent(
-        points: ToolpathPoint[],
-        settings: VaseSlicerSettings,
-        field: SceneFieldDefinition,
-        componentIndex: number,
-    ): number[] {
-        const maxBatchSize = Math.max(1, this.getMaxTextureSize());
-        const samples = new Array<number>(points.length).fill(field.minValue);
-
-        for (let startIndex = 0; startIndex < points.length; startIndex += maxBatchSize) {
-            const batchCount = Math.min(maxBatchSize, points.length - startIndex);
-            const batchPoints = points.slice(startIndex, startIndex + batchCount);
-            const batchSamples = this.renderSceneFieldComponentBatch(batchPoints, settings, field, componentIndex);
-
-            for (let batchIndex = 0; batchIndex < batchCount; batchIndex++) {
-                samples[startIndex + batchIndex] = batchSamples[batchIndex] ?? field.minValue;
-            }
-        }
-
-        return samples;
-    }
-
-    private renderSceneFieldComponentBatch(
-        points: ToolpathPoint[],
-        settings: VaseSlicerSettings,
-        field: SceneFieldDefinition,
-        componentIndex: number,
-    ): number[] {
-        const packed = new Float32Array(points.length * 3);
+        const scenePoints = new Float32Array(points.length * 3);
         for (let index = 0; index < points.length; index++) {
             const point = worldPointToScenePoint(points[index], settings);
-            packed[index * 3] = point.x;
-            packed[index * 3 + 1] = point.y;
-            packed[index * 3 + 2] = point.z;
+            scenePoints[index * 3] = point.x;
+            scenePoints[index * 3 + 1] = point.y;
+            scenePoints[index * 3 + 2] = point.z;
         }
 
-        const decoded = this.renderScenePointBatch(
-            packed,
-            points.length,
-            settings,
-            {
-                vertex: getSceneFieldSamplerVertexSource(),
-                fragment: composeSceneFieldSamplerFragmentSource(field, componentIndex),
-                signature: `field:${field.key}:${componentIndex}`,
-            },
-            field.minValue,
-            field.maxValue,
-        );
-        return Array.from(decoded);
+        const sources = composeSceneFieldSources(fieldDefinitions);
+        const stride = sources.components.reduce((sum, count) => sum + count, 0);
+        const values = this.evaluateScenePoints(scenePoints, points.length, settings, sources);
+
+        // Values are clamped to each field's declared range, which is what
+        // postprocess scripts have always been given (the range used to be
+        // the encoding window); non-finite results fall back to the minimum.
+        return Array.from({ length: points.length }, (_, pointIndex) => {
+            const fields: Record<string, SceneFieldValue> = {};
+            let offset = pointIndex * stride;
+            fieldDefinitions.forEach((field, fieldIndex) => {
+                const count = sources.components[fieldIndex];
+                const components: number[] = [];
+                for (let component = 0; component < count; component++) {
+                    components.push(clampFieldValue(values[offset + component], field.minValue, field.maxValue));
+                }
+                offset += count;
+                fields[field.key] = buildSceneFieldValue(field, components);
+            });
+            return fields;
+        });
     }
 
     /**
      * Evaluates the scene's signed distance at arbitrary SDF-space points.
      *
-     * `distanceRange` sets the encoding window: values are packed to 16 bits
-     * across [-range, +range], so a range near the step size being taken
-     * gives sub-micron resolution where it matters and saturates far away,
-     * which is what surface marching wants.
+     * Results are exact floats clamped to [-range, +range]: surface marching
+     * passes a range near the step it is taking, so far-away samples cannot
+     * produce oversized Newton steps.
      */
     public sampleSceneDistances(
         scenePoints: Float32Array,
@@ -378,103 +346,57 @@ export class GpuFieldSampler implements FieldSampler {
         settings: VaseSlicerSettings,
         distanceRange: number,
     ): Float32Array {
-        const result = new Float32Array(pointCount);
-        if (pointCount === 0) {
-            return result;
-        }
-
-        const range = Math.max(1e-9, distanceRange);
-        const sources = this.scenePointSourcesOverride ?? {
-            vertex: getSceneFieldSamplerVertexSource(),
-            fragment: composeScenePointDistanceFragmentSource(),
-            signature: 'scene:distance',
-        };
-        const maxBatchSize = Math.max(1, this.getMaxTextureSize());
-
-        for (let start = 0; start < pointCount; start += maxBatchSize) {
-            const count = Math.min(maxBatchSize, pointCount - start);
-            const slice = scenePoints.subarray(start * 3, (start + count) * 3);
-            const decoded = this.renderScenePointBatch(
-                slice,
-                count,
-                settings,
-                sources,
-                -range,
-                range,
-            );
-            result.set(decoded, start);
-        }
-
-        return result;
-    }
-
-    private renderScenePointBatch(
-        scenePoints: Float32Array,
-        pointCount: number,
-        settings: VaseSlicerSettings,
-        sources: SlicerProgramSources,
-        minValue: number,
-        maxValue: number,
-    ): Float32Array {
         if (pointCount === 0) {
             return new Float32Array(0);
         }
 
-        const width = Math.min(pointCount, Math.max(1, this.getMaxTextureSize()));
-        const height = Math.max(1, Math.ceil(pointCount / width));
+        const range = Math.max(1e-9, distanceRange);
+        const sources = this.scenePointSourcesOverride ?? composeScenePointDistanceSources();
+        const distances = this.evaluateScenePoints(scenePoints, pointCount, settings, sources);
+        for (let index = 0; index < pointCount; index++) {
+            const value = distances[index];
+            distances[index] = Number.isFinite(value) ? Math.max(-range, Math.min(range, value)) : range;
+        }
+        return distances;
+    }
 
-        this.ensureRenderTarget(width, height);
-
-        if (!this.gl || !this.framebuffer || !this.renderTargetTexture) {
-            throw new Error('Failed to initialize GPU scene field sampling resources.');
+    /**
+     * Runs a point-sampler program over `pointCount` xyz points with
+     * transform feedback and returns its outputs interleaved per point.
+     */
+    private evaluateScenePoints(
+        scenePoints: Float32Array,
+        pointCount: number,
+        settings: VaseSlicerSettings,
+        sources: ScenePointSamplerSources,
+    ): Float32Array {
+        const stride = sources.components.reduce((sum, count) => sum + count, 0);
+        const result = new Float32Array(pointCount * stride);
+        if (pointCount === 0 || stride === 0) {
+            return result;
         }
 
-        const gl = this.gl;
+        const gl = this.getOrCreateGl();
         // Surface marching issues hundreds of small sequential batches, so
         // the program is cached rather than compiled and thrown away per call.
         const program = this.getOrCreatePointSamplerProgram(sources);
-
-        const pointBuffer = gl.createBuffer();
-        if (!pointBuffer) {
-            throw new Error('Failed to allocate scene field point buffer.');
+        const positionLocation = gl.getAttribLocation(program, 'aPointPosition');
+        if (positionLocation < 0) {
+            throw new Error(`Scene point sampler '${sources.signature}' is missing aPointPosition.`);
+        }
+        if (!this.transformFeedback) {
+            this.transformFeedback = gl.createTransformFeedback();
+        }
+        const inputBuffer = gl.createBuffer();
+        const outputBuffer = gl.createBuffer();
+        if (!this.transformFeedback || !inputBuffer || !outputBuffer) {
+            gl.deleteBuffer(inputBuffer);
+            gl.deleteBuffer(outputBuffer);
+            throw new Error('Failed to allocate scene point sampling buffers.');
         }
 
         try {
-            const packedPoints = new Float32Array(pointCount * 4);
-            for (let index = 0; index < pointCount; index++) {
-                const offset = index * 4;
-                packedPoints[offset] = scenePoints[index * 3];
-                packedPoints[offset + 1] = scenePoints[index * 3 + 1];
-                packedPoints[offset + 2] = scenePoints[index * 3 + 2];
-                packedPoints[offset + 3] = index;
-            }
-
-            gl.bindBuffer(gl.ARRAY_BUFFER, pointBuffer);
-            gl.bufferData(gl.ARRAY_BUFFER, packedPoints, gl.STATIC_DRAW);
-
-            gl.viewport(0, 0, width, height);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.renderTargetTexture, 0);
-
-            const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-            if (status !== gl.FRAMEBUFFER_COMPLETE) {
-                throw new Error('Scene field sampler framebuffer is incomplete.');
-            }
-
             gl.useProgram(program);
-
-            const pointPositionLocation = gl.getAttribLocation(program, 'aPointPosition');
-            const pointIndexLocation = gl.getAttribLocation(program, 'aPointIndex');
-            if (pointPositionLocation < 0 || pointIndexLocation < 0) {
-                throw new Error(`Scene point sampler '${sources.signature}' is missing required vertex attributes.`);
-            }
-
-            gl.enableVertexAttribArray(pointPositionLocation);
-            gl.vertexAttribPointer(pointPositionLocation, 3, gl.FLOAT, false, 16, 0);
-            gl.enableVertexAttribArray(pointIndexLocation);
-            gl.vertexAttribPointer(pointIndexLocation, 1, gl.FLOAT, false, 16, 12);
-
-            setProgramUniform2f(gl, program, 'uTextureSize', width, height);
             setProgramUniform1f(gl, program, 'uFrameModulo', 0.0);
             setProgramUniform1f(gl, program, 'uFramePeriod', 120.0);
             setProgramUniform1f(gl, program, 'uMinY', settings.minY);
@@ -486,41 +408,59 @@ export class GpuFieldSampler implements FieldSampler {
             setProgramUniform1f(gl, program, 'uLayerHeight', settings.layerHeight);
             setProgramUniform1f(gl, program, 'uLineWidth', settings.lineWidth);
             setProgramUniform1f(gl, program, 'uFirstLayerLineWidth', settings.firstLayerLineWidth);
-            setProgramUniform1f(gl, program, 'uFieldMinValue', minValue);
-            setProgramUniform1f(gl, program, 'uFieldMaxValue', maxValue);
             applySceneControlUniforms(gl, program, this.sceneControlDefinitions, this.sceneControlValues);
 
-            gl.clearColor(0, 0, 0, 0);
-            gl.clear(gl.COLOR_BUFFER_BIT);
-            gl.drawArrays(gl.POINTS, 0, pointCount);
+            gl.enable(gl.RASTERIZER_DISCARD);
+            for (let start = 0; start < pointCount; start += POINT_BATCH_SIZE) {
+                const count = Math.min(POINT_BATCH_SIZE, pointCount - start);
 
-            const pixels = new Uint8Array(width * height * 4);
-            gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+                gl.bindBuffer(gl.ARRAY_BUFFER, inputBuffer);
+                gl.bufferData(gl.ARRAY_BUFFER, scenePoints.subarray(start * 3, (start + count) * 3), gl.STREAM_DRAW);
+                gl.enableVertexAttribArray(positionLocation);
+                gl.vertexAttribPointer(positionLocation, 3, gl.FLOAT, false, 0, 0);
 
-            gl.disableVertexAttribArray(pointPositionLocation);
-            gl.disableVertexAttribArray(pointIndexLocation);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, outputBuffer);
+                gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, count * stride * Float32Array.BYTES_PER_ELEMENT, gl.STREAM_READ);
+                gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+
+                gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, this.transformFeedback);
+                gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, outputBuffer);
+                gl.beginTransformFeedback(gl.POINTS);
+                gl.drawArrays(gl.POINTS, 0, count);
+                gl.endTransformFeedback();
+                gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+                gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+
+                gl.bindBuffer(gl.COPY_READ_BUFFER, outputBuffer);
+                gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, result, start * stride, count * stride);
+                gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+            }
+        } finally {
+            gl.disable(gl.RASTERIZER_DISCARD);
+            gl.disableVertexAttribArray(positionLocation);
             gl.bindBuffer(gl.ARRAY_BUFFER, null);
             gl.useProgram(null);
-
-            return decodeSceneFieldComponentBatch(pixels, pointCount, minValue, maxValue);
-        } finally {
-            gl.deleteBuffer(pointBuffer);
+            gl.deleteBuffer(inputBuffer);
+            gl.deleteBuffer(outputBuffer);
         }
+
+        return result;
     }
 
-    private getOrCreatePointSamplerProgram(sources: SlicerProgramSources): WebGLProgram {
+    private getOrCreatePointSamplerProgram(sources: ScenePointSamplerSources): WebGLProgram {
         const gl = this.getOrCreateGl();
         const cached = this.pointSamplerPrograms.get(sources.signature);
-        if (cached && cached.source === sources.fragment) {
+        if (cached && cached.source === sources.vertex) {
             return cached.program;
         }
 
         if (cached) {
             gl.deleteProgram(cached.program);
         }
-        const program = createProgram(gl, sources.vertex, sources.fragment);
-        this.pointSamplerPrograms.set(sources.signature, { program, source: sources.fragment });
+        const program = createProgram(gl, sources.vertex, sources.fragment, {
+            transformFeedbackVaryings: sources.varyings,
+        });
+        this.pointSamplerPrograms.set(sources.signature, { program, source: sources.vertex });
         return program;
     }
 
@@ -546,14 +486,12 @@ export class GpuFieldSampler implements FieldSampler {
             return;
         }
 
-        this.offscreenCanvas.width = width;
-        this.offscreenCanvas.height = height;
         gl.bindTexture(gl.TEXTURE_2D, this.renderTargetTexture);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, null);
         this.renderTargetWidth = width;
         this.renderTargetHeight = height;
     }
@@ -616,6 +554,9 @@ export class GpuFieldSampler implements FieldSampler {
         if (!this.gl) {
             throw new Error('WebGL2 is not available for slicer generation.');
         }
+        if (!this.gl.getExtension('EXT_color_buffer_float')) {
+            throw new Error('Slicing needs float render targets (EXT_color_buffer_float), which this browser does not offer.');
+        }
 
         if (this.maxTextureSize <= 0) {
             this.maxTextureSize = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
@@ -635,8 +576,8 @@ export class GpuFieldSampler implements FieldSampler {
 }
 
 function decodeSliceBatchFields(
-    pixels: Uint8Array,
-    width: number,
+    texels: Float32Array,
+    texelWidth: number,
     gridSize: number,
     batchLayerCount: number,
     distanceRange: number,
@@ -644,15 +585,17 @@ function decodeSliceBatchFields(
     sliceYStep: number,
 ): FieldBatch[] {
     const results: FieldBatch[] = [];
-    const decodeScale = (2.0 * distanceRange) / 65535;
+    const rowStride = texelWidth * COLUMNS_PER_TEXEL;
     for (let batchIndex = 0; batchIndex < batchLayerCount; batchIndex++) {
         const field = new Float32Array(gridSize * gridSize);
-        let idx = batchIndex * gridSize * width * 4;
-        for (let out = 0; out < field.length; out++, idx += 4) {
-            const alpha = pixels[idx + 3];
-            field[out] = alpha < 1
-                ? distanceRange
-                : (((pixels[idx] * 256) + pixels[idx + 1]) * decodeScale) - distanceRange;
+        for (let row = 0; row < gridSize; row++) {
+            const rowStart = (batchIndex * gridSize + row) * rowStride;
+            for (let column = 0; column < gridSize; column++) {
+                const value = texels[rowStart + column];
+                field[row * gridSize + column] = Number.isFinite(value)
+                    ? Math.max(-distanceRange, Math.min(distanceRange, value))
+                    : distanceRange;
+            }
         }
         results.push({
             sampleY: firstSampleY + (sliceYStep * batchIndex),
@@ -663,18 +606,11 @@ function decodeSliceBatchFields(
     return results;
 }
 
-function getSceneFieldComponentCount(field: SceneFieldDefinition): number {
-    switch (field.type) {
-        case 'vec2':
-            return 2;
-        case 'vec3':
-            return 3;
-        case 'vec4':
-            return 4;
-        case 'float':
-        default:
-            return 1;
+function clampFieldValue(value: number, minValue: number, maxValue: number): number {
+    if (!Number.isFinite(value)) {
+        return minValue;
     }
+    return Math.max(minValue, Math.min(Math.max(minValue, maxValue), value));
 }
 
 function buildSceneFieldValue(field: SceneFieldDefinition, components: number[]): SceneFieldValue {
@@ -691,30 +627,6 @@ function buildSceneFieldValue(field: SceneFieldDefinition, components: number[])
     }
 }
 
-function decodeSceneFieldComponentBatch(
-    pixels: Uint8Array,
-    pointCount: number,
-    minValue: number,
-    maxValue: number,
-): Float32Array {
-    const decoded = new Float32Array(pointCount).fill(minValue);
-    const span = Math.max(1e-6, maxValue - minValue);
-
-    for (let index = 0; index < pointCount; index++) {
-        const pixelOffset = index * 4;
-        const alpha = pixels[pixelOffset + 3] ?? 0;
-        if (alpha < 1) {
-            continue;
-        }
-
-        const packed = ((pixels[pixelOffset] ?? 0) * 256) + (pixels[pixelOffset + 1] ?? 0);
-        const normalized = packed / 65535;
-        decoded[index] = minValue + (normalized * span);
-    }
-
-    return decoded;
-}
-
 function setProgramUniform1f(
     gl: WebGL2RenderingContext,
     program: WebGLProgram,
@@ -724,19 +636,6 @@ function setProgramUniform1f(
     const location = gl.getUniformLocation(program, name);
     if (location !== null) {
         gl.uniform1f(location, value);
-    }
-}
-
-function setProgramUniform2f(
-    gl: WebGL2RenderingContext,
-    program: WebGLProgram,
-    name: string,
-    x: number,
-    y: number,
-): void {
-    const location = gl.getUniformLocation(program, name);
-    if (location !== null) {
-        gl.uniform2f(location, x, y);
     }
 }
 
