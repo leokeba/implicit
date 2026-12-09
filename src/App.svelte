@@ -18,6 +18,7 @@
     } from './core/postprocess-registry';
     import { mergeWithBundledPrinterModels } from './core/printer-models';
     import { mergeWithBundledFilamentProfiles } from './core/filament-profiles';
+    import { mergeWithBundledStudies, StudyLibrary } from './core/study-library';
     import DocumentEditorPanel from './components/DocumentEditorPanel.svelte';
     import NameDialog from './components/NameDialog.svelte';
     import InspectorPanel from './components/InspectorPanel.svelte';
@@ -175,6 +176,9 @@
     let lightPane: 'light' | 'scene' = $state('light');
     let lightMode: typeof import('./components/optics/light-mode') | null = $state(null);
     let lightSession: LightSession | null = $state(null);
+    // Light studies (studies/<id>/study.ts), kept in sync with the workspace
+    // even while Light is closed so opening it needs no extra fetch.
+    const studyLibrary = new StudyLibrary();
     let toolpathPreview: ToolpathPreviewView | null = $state(null);
     const hasToolpath = $derived(toolpathPreview !== null);
     let nameDialog: {
@@ -1354,6 +1358,7 @@
      * unsaved edits, since a refresh would replace the working copy.
      */
     function applyWorkspaceContents(contents: WorkspaceContents): void {
+        studyLibrary.sync(mergeWithBundledStudies(contents.studies));
         studio.syncPresets(
             mergeWithBundledPrinterModels(contents.printerModels),
             mergeWithBundledFilamentProfiles(contents.filamentProfiles),
@@ -1550,6 +1555,7 @@
         lightPane = 'light';
         await tick();
         const session = new lightMode.LightSession({
+            studies: studyLibrary,
             geometryFeed: (form) => studio.getSceneGeometryFeed(form),
             camera: () => studio.getCameraState(),
             viewportElement: () => document.getElementById('preview'),

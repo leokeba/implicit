@@ -2,6 +2,7 @@ import { parseFilamentProfileJson, type FilamentProfile } from '../core/filament
 import { buildScriptDocument, type PostprocessScriptDocument } from '../core/postprocess-registry';
 import { parsePrinterModelJson, type PrinterModel } from '../core/printer-models';
 import type { SceneBundle } from '../core/shader-pipeline';
+import type { StudyBundle } from '../core/study-library';
 import {
     forgetStoredDirectoryHandle,
     PROJECT_ROOT_HANDLE_KEY,
@@ -17,6 +18,8 @@ import {
     SCENE_FILE_PATTERN,
     SCENE_ID_PATTERN,
     SCENES_DIR_NAME,
+    STUDIES_DIR_NAME,
+    STUDY_FILE_PATTERN,
     type WorkspaceBackend,
     type WorkspaceContents,
 } from './workspace-backend';
@@ -99,8 +102,8 @@ export async function restoreLocalFolderBackend(): Promise<LocalFolderRestoreRes
 
 /**
  * The workspace root must hold a scenes/ folder (the check that the right
- * folder was picked); postprocess-scripts/, printers/ and filaments/ are
- * optional and the scripts folder is created on the first save.
+ * folder was picked); postprocess-scripts/, printers/, filaments/ and
+ * studies/ are optional and the scripts folder is created on the first save.
  */
 async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promise<WorkspaceBackend> {
     const scenesDir = await requireScenesDirectory(root);
@@ -168,17 +171,41 @@ async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promis
         return bundles.sort((left, right) => left.id.localeCompare(right.id));
     }
 
+    async function listStudies(): Promise<StudyBundle[]> {
+        const studiesDir = await getSubdirectory(root, STUDIES_DIR_NAME, false);
+        if (!studiesDir) {
+            return [];
+        }
+        const bundles: StudyBundle[] = [];
+        for await (const [id, handle] of studiesDir.entries()) {
+            if (handle.kind !== 'directory' || !SCENE_ID_PATTERN.test(id)) {
+                continue;
+            }
+            const files: Record<string, string> = {};
+            for await (const [fileName, fileHandle] of (handle as FileSystemDirectoryHandle).entries()) {
+                if (fileHandle.kind === 'file' && STUDY_FILE_PATTERN.test(fileName)) {
+                    files[fileName] = await readFileText(`${STUDIES_DIR_NAME}/${id}/${fileName}`, fileHandle as FileSystemFileHandle);
+                }
+            }
+            if (Object.keys(files).length > 0) {
+                bundles.push({ id, files });
+            }
+        }
+        return bundles.sort((left, right) => left.id.localeCompare(right.id));
+    }
+
     return {
         kind: 'local-folder',
         writable: true,
         label: root.name,
 
         async listContents(): Promise<WorkspaceContents> {
-            const [scenes, scriptFiles, printerFiles, filamentFiles] = await Promise.all([
+            const [scenes, scriptFiles, printerFiles, filamentFiles, studies] = await Promise.all([
                 listScenes(),
                 readFilesIn(POSTPROCESS_DIR_NAME, POSTPROCESS_FILE_PATTERN),
                 readFilesIn(PRINTERS_DIR_NAME, PRESET_FILE_PATTERN),
                 readFilesIn(FILAMENTS_DIR_NAME, PRESET_FILE_PATTERN),
+                listStudies(),
             ]);
 
             return {
@@ -192,6 +219,7 @@ async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promis
                 filamentProfiles: filamentFiles
                     .map((file) => parseFilamentProfileJson(file.fileName, file.source))
                     .filter((profile): profile is FilamentProfile => profile !== null),
+                studies,
             };
         },
 

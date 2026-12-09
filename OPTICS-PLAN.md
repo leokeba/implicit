@@ -1,8 +1,8 @@
 # Optics Plan (Emergent)
 
-## Status (2026-12-08)
+## Status (2026-12-09)
 
-**First light (milestone L0) is in.** The Light workbench traces the active scene; section 5 lists what L0 covers and what it leaves to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
+**Studies are files (milestone L1).** The Light workbench traces the active scene (L0), and what it traces is now a committed `studies/<id>/study.ts`; section 5 lists what L0 and L1 cover and what they leave to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
 
 It started as a brief for a separate sister app (kept in the appendix). The plan departs from that brief in three ways:
 
@@ -385,7 +385,7 @@ Each item is useful to Implicit on its own:
    - **Units and bounds:** uniforms from resolved values; `unitsToMm` is `modelScale`; bounds from `minY`/`maxY`/`maxRadius`.
    - **Printed form:** a sheet at the iso-surface, clipped to `minY..maxY`, with the bottom included when solid bottom layers are configured, and `thicknessMm` set to the line width.
    - **Structure vs values:** reuses the pipeline's existing split between program changes and uniform-only changes.
-4. **Studies as a workspace kind:** `WorkspaceContents.studies`, the dev-server file API, the local-folder backend, merge over bundled, polling.
+4. ~~**Studies as a workspace kind:**~~ `WorkspaceContents.studies`, the dev-server file API, the local-folder backend, merge over bundled, polling: done in L1, 2026-12-09.
 5. **Workbench switch in the shell** (Slice / Light), with the light mode lazy-loaded. This leans on `REFACTOR-PLAN.md`'s App.svelte shrink; do the part of that shrink this needs first rather than growing `App.svelte`.
 
 Exit:
@@ -402,8 +402,8 @@ The Phase 1a spike, built inside the app instead of on a scratch page:
 - **Geometry contract** (`optics/geometry/contract.ts`) and the **scene feed** (`core/scene-geometry.ts`): follows the active scene, printed (shell) or solid, with `onModule` (recompile) vs `onValues` (uniforms only). The controller publishes it on every configuration resolution.
 - **Tracer** (`optics/tracer/light-tracer.ts`): trace, splat and fold as in section 4.9 (128 × 128 photons per batch, fence back-pressure instead of timing, folds every 250 ms), background compiles through `KHR_parallel_shader_compile`, and a viewport overlay drawn from the same context (receiver map in perspective, emitter glow).
 - **One body** (the followed scene), materials absorber, Lambert and mirror; **one emitter**, a straight filament or a small sphere, grey-body Planck spectrum with power from electrical watts and radiated share; **one plane sensor** with lx, error per bin, chromaticity and CCT; **bookkeeping** for six event kinds, which closes exactly.
-- **Study:** `optics/study/first-light.ts`, a fixed study with session-only parameters (reset badges, CSV export with a reproducibility header). Studies as files come in 1b.
-- **Validation:** V1 runs whenever the world is empty with a sphere source. Measured at 300 M photons: the whole map's mean deviation from the analytic E(r) is −0.016 σ, χ² per bin is 1.09, and every 20 mm ring is within 0.12 %. Throughput on this Mac: about 9 M photons/s in an empty world and about 3 M/s inside a scene.
+- **Study:** a fixed study in TS with session-only parameters (reset badges, CSV export with a reproducibility header). L1 replaced it with `src/studies/first-light/study.ts`.
+- **Validation:** V1 ran whenever the world was empty with a sphere source (L1 moved it into a study). Measured at 300 M photons: the whole map's mean deviation from the analytic E(r) is −0.016 σ, χ² per bin is 1.09, and every 20 mm ring is within 0.12 %. Throughput on this Mac: about 9 M photons/s in an empty world and about 3 M/s inside a scene.
 
 Known limits of L0:
 
@@ -411,6 +411,18 @@ Known limits of L0:
 - The overlay draws on top of the raymarched view, without depth.
 - Context loss stops the session; it does not rebuild.
 - The shell is a 3D reading: horizontal surfaces inside the print height would count as walls, though vase mode cannot print them anyway.
+
+### Milestone L1: Studies as files (done, 2026-12-09)
+
+What the workbench traces now comes from committed source, like a scene:
+
+- **`implicit/study`** (`optics/study/runtime.ts`, tsconfig path alias, type-checked by `check` and `check:workspace`): `defineStudy({ title, description, params, build, checks })` and the builders `followedScene`, `absorber`, `lambert`, `mirror`, `filament.straight`, `sphereSource`, `plane`, plus `analytic` helpers for the checks. `build({ params, scene })` is pure and returns one body, one emitter, one sensor and the trace settings; `normalizeStudyWorld` validates the result and reports out-of-range values as readable errors. `scene` gives the followed scene's title, bounds, centre and size in mm, so a study can place things relative to whatever is open.
+- **Studies are a workspace kind:** `studies/<id>/` with `study.ts` and optional `./sibling` modules, bundled from `src/studies/` and overlaid per file by the workspace folder, through both backends and the dev-server API (read-only for now), and polled like scenes. `core/study-library.ts` evaluates them with the shared folder-module evaluator in `core/script-host.ts` (also used by scene manifests now), and re-evaluates a study only when one of its file hashes changes. It hands optics a `StudyCatalog`, so `src/optics/` still knows nothing about manifests or the script host.
+- **The session runs any study** picked in the panel (the choice is remembered). Overrides are sparse and kept per study; a study reload drops overrides for parameters that no longer exist. **Copy overrides as code** puts the `params` snippet on the clipboard, ready to paste back into `study.ts`. A failing `build()`, a bad world or a module that fails to evaluate shows its message in the panel and clears the stale readout. The CSV header records the study id and its file hashes.
+- **Checks:** a study may declare `checks({ params, world, readout, emission })` returning expected vs measured values with a σ. The panel evaluates them at every fold and shows the deviation in σ (pass within 3σ). V1 moved from a hard-wired special case to `src/studies/validation-v1/study.ts`: centre illuminance against `Φ/(4πd²)` and flux on the receiver against the rectangle's solid angle. Both pass at 300 M photons (+1.8σ and +1.4σ).
+- **Throughput:** back-pressure now keeps up to three frames of trace work in flight, growing the per-frame batch count while the queue runs dry and shrinking it only when the queue is full. A single fence was the bottleneck: on ANGLE/Metal its status often arrives a frame late, and the old loop read that as a busy GPU, settling around two batches per frame. Measured on this Mac: about 13.5 M photons/s for V1 (was 2–9 M/s, depending on fence timing) and about 13.7 M/s with the default scene as a printed body (was 3 M/s), with the UI above 50 fps.
+
+Still open from 1b/1c: several bodies, emitters and sensors per world; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); the far-field sensor; a *Validate* action that runs every `validation-*` study in turn.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 

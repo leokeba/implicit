@@ -2,6 +2,7 @@ import { parseFilamentProfileJson, type FilamentProfile } from '../core/filament
 import { buildScriptDocument, type PostprocessScriptDocument } from '../core/postprocess-registry';
 import { parsePrinterModelJson, type PrinterModel } from '../core/printer-models';
 import type { SceneBundle, SceneFiles } from '../core/shader-pipeline';
+import type { StudyBundle } from '../core/study-library';
 import type { WorkspaceBackend, WorkspaceContents } from './workspace-backend';
 
 const WORKSPACE_ENDPOINT = '/__implicit_api/workspace';
@@ -19,6 +20,7 @@ interface WorkspaceApiResponse {
     postprocessScripts?: unknown;
     printers?: unknown;
     filaments?: unknown;
+    studies?: unknown;
 }
 
 /**
@@ -80,7 +82,12 @@ function normalizeWorkspace(payload: WorkspaceApiResponse): WorkspaceContents {
         .map((file) => parseFilamentProfileJson(file.fileName, file.source))
         .filter((profile): profile is FilamentProfile => profile !== null);
 
-    return { scenes, postprocessScripts, printerModels, filamentProfiles };
+    const studies = (Array.isArray(payload.studies) ? payload.studies : [])
+        .map(normalizeSceneBundle)
+        .filter((bundle): bundle is SceneBundle => bundle !== null)
+        .map((bundle): StudyBundle => ({ id: bundle.id, files: bundle.files }));
+
+    return { scenes, postprocessScripts, printerModels, filamentProfiles, studies };
 }
 
 function normalizeFiles(value: unknown): Array<{ fileName: string; source: string }> {

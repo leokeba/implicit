@@ -1,9 +1,10 @@
 /**
- * One light-workbench session: follows the active scene through the
- * geometry contract, resolves the study into a world, runs the tracer
- * progressively and publishes readouts. Any change to geometry or
- * parameters restarts accumulation; a structural geometry change also
- * recompiles the trace program in the background.
+ * One light-workbench session: runs the selected study (from a StudyCatalog)
+ * against the active scene (through the geometry contract), traces
+ * progressively and publishes readouts and the study's checks. Any change to
+ * the study source, its parameters or the geometry restarts accumulation; a
+ * structural geometry change also recompiles the trace program in the
+ * background.
  *
  * The state is a Svelte-compatible store (`subscribe`), but this module
  * does not depend on Svelte.
@@ -19,20 +20,17 @@ import type {
 } from './geometry/contract';
 import { SensorAccumulator } from './sensors/accumulator';
 import { renderFalseColour, type MapScale } from './sensors/false-colour';
-import { isotropicCentreLux, readSensor, type EmissionSummary, type SensorReadout } from './sensors/readout';
+import { readSensor, type EmissionSummary, type SensorReadout } from './sensors/readout';
 import { greyBodySpectrum } from './spectra/spectra';
-import {
-    buildFirstLightWorld,
-    firstLightBodyForm,
-    FIRST_LIGHT_PARAMS,
-    FIRST_LIGHT_TITLE,
-} from './study/first-light';
+import type { StudyCatalog, StudyEntry } from './study/catalog';
 import { clampStudyParam, resolveStudyParams, type StudyParamSpec, type StudyParamValues } from './study/params';
+import { normalizeStudyWorld, type StudySceneInfo } from './study/runtime';
 import { LightTracer, PHOTONS_PER_BATCH, type OverlayCamera, type TraceBody } from './tracer/light-tracer';
 import { composeTraceFragmentSource, traceProgramKey } from './world/compose';
 import type { BodyFormRequest, LightWorld } from './world/types';
 
 export interface LightSessionHost {
+    studies: StudyCatalog;
     geometryFeed(form: BodyFormRequest): GeometryFeed;
     camera(): OverlayCamera | null;
     /** The element the viewport canvases live in; the overlay canvas is added to it. */
@@ -41,19 +39,30 @@ export interface LightSessionHost {
 
 export type LightSessionStatus = 'starting' | 'compiling' | 'tracing' | 'paused' | 'done' | 'error';
 
-export interface ValidationCheck {
+/** A study check, judged: pass means within 3 σ. */
+export interface CheckResult {
     label: string;
-    expectedLux: number;
-    measuredLux: number;
-    sigmaLux: number;
+    unit: string;
+    expected: number;
+    measured: number;
+    sigma: number;
     /** (measured − expected) / σ. */
     deviationSigma: number;
+}
+
+export interface StudyOption {
+    id: string;
+    title: string;
+    error: string | null;
 }
 
 export interface LightSessionState {
     status: LightSessionStatus;
     message: string;
+    studies: StudyOption[];
+    studyId: string | null;
     studyTitle: string;
+    studyDescription: string;
     params: StudyParamValues;
     paramSpecs: StudyParamSpec[];
     overriddenKeys: string[];
@@ -64,7 +73,11 @@ export interface LightSessionState {
     photonBudget: number;
     photonsPerSecond: number;
     scale: MapScale;
-    validation: ValidationCheck | null;
+    checks: CheckResult[];
+    /** Set when the study's checks() threw; tracing goes on. */
+    checksError: string | null;
+    /** The receiver's axes and size, for labelling the map. */
+    sensor: { uAxis: Vec3; vAxis: Vec3; sizeMm: [number, number] } | null;
     /** Increments whenever `mapPixels()` changes. */
     mapVersion: number;
 }
@@ -76,11 +89,18 @@ const FOLD_INTERVAL_MS = 250;
 /** Keep float32 tallies far below 2^24 between folds. */
 const MAX_PHOTONS_PER_FOLD = 4_000_000;
 const MAX_BATCHES_PER_FRAME = 48;
+/** Submitted frames of trace work allowed in flight before backing off. */
+const MAX_FRAMES_IN_FLIGHT = 3;
+const DEFAULT_STUDY_ID = 'first-light';
+const STUDY_STORAGE_KEY = 'implicit.lightStudy.v1';
 
 export class LightSession {
     private readonly listeners = new Set<Listener>();
     private state: LightSessionState;
-    private overrides: StudyParamValues = {};
+    /** Sparse session overrides, per study id. */
+    private readonly overridesByStudy = new Map<string, StudyParamValues>();
+    private catalogUnsubscribe: (() => void) | null = null;
+    private study: StudyEntry | null = null;
 
     private tracer: LightTracer | null = null;
     private overlayCanvas: HTMLCanvasElement | null = null;
@@ -92,6 +112,7 @@ export class LightSession {
     private module: GeometryModule | null = null;
     /** Errors by source; any of them stops tracing until it clears. */
     private geometryError: string | null = null;
+    private studyError: string | null = null;
     private compileError: string | null = null;
     private fatalError: string | null = null;
 
@@ -116,9 +137,12 @@ export class LightSession {
         this.state = {
             status: 'starting',
             message: 'Starting the light tracer…',
-            studyTitle: FIRST_LIGHT_TITLE,
-            params: resolveStudyParams(FIRST_LIGHT_PARAMS, {}),
-            paramSpecs: FIRST_LIGHT_PARAMS,
+            studies: [],
+            studyId: null,
+            studyTitle: 'Light study',
+            studyDescription: '',
+            params: {},
+            paramSpecs: [],
             overriddenKeys: [],
             geometryTitle: null,
             geometryHash: null,
@@ -127,7 +151,9 @@ export class LightSession {
             photonBudget: 0,
             photonsPerSecond: 0,
             scale: 'linear',
-            validation: null,
+            checks: [],
+            checksError: null,
+            sensor: null,
             mapVersion: 0,
         };
     }
@@ -171,7 +197,9 @@ export class LightSession {
             this.fail('The GPU reset the light tracer (WebGL context lost). Switch to Slice and back to restart it.');
         });
 
-        this.rebuild();
+        // Studies first, so the geometry's first delivery builds the real study.
+        this.catalogUnsubscribe = this.host.studies.subscribe((entries) => this.onCatalog(entries));
+        this.subscribeGeometry('printed');
         this.frameHandle = requestAnimationFrame(this.frame);
     }
 
@@ -181,6 +209,8 @@ export class LightSession {
             cancelAnimationFrame(this.frameHandle);
             this.frameHandle = null;
         }
+        this.catalogUnsubscribe?.();
+        this.catalogUnsubscribe = null;
         this.subscription?.close();
         this.subscription = null;
         this.tracer?.dispose();
@@ -190,30 +220,97 @@ export class LightSession {
         this.listeners.clear();
     }
 
-    // --- Parameters ----------------------------------------------------------------
+    // --- Studies and parameters --------------------------------------------------
+
+    public selectStudy(id: string): void {
+        if (id === this.study?.id) {
+            return;
+        }
+        storeStudyId(id);
+        this.onCatalog(this.catalogEntries, id);
+    }
 
     public setParam(key: string, value: number): void {
-        const spec = FIRST_LIGHT_PARAMS.find((candidate) => candidate.key === key);
-        if (!spec) {
+        const spec = this.paramSpecs().find((candidate) => candidate.key === key);
+        const overrides = this.overrides();
+        if (!spec || !overrides) {
             return;
         }
         const clamped = clampStudyParam(spec, value);
         if (clamped === spec.defaultValue) {
-            delete this.overrides[key];
+            delete overrides[key];
         } else {
-            this.overrides[key] = clamped;
+            overrides[key] = clamped;
         }
         this.rebuild();
     }
 
     public resetParam(key: string): void {
-        delete this.overrides[key];
-        this.rebuild();
+        const overrides = this.overrides();
+        if (overrides) {
+            delete overrides[key];
+            this.rebuild();
+        }
     }
 
     public resetAllParams(): void {
-        this.overrides = {};
+        if (this.study) {
+            this.overridesByStudy.set(this.study.id, {});
+            this.rebuild();
+        }
+    }
+
+    /**
+     * The session's overrides as code to paste into the study's params, which
+     * is how an exploration becomes a committed study (OPTICS-PLAN.md 4.10).
+     */
+    public overridesAsCode(): string | null {
+        const overrides = this.overrides();
+        if (!this.study || !overrides || Object.keys(overrides).length === 0) {
+            return null;
+        }
+        const lines = Object.entries(overrides).map(([key, value]) => `    ${key}: { default: ${formatNumber(value)} },`);
+        return [`// studies/${this.study.id}/study.ts: new defaults for these params`, ...lines].join('\n');
+    }
+
+    private catalogEntries: StudyEntry[] = [];
+
+    private onCatalog(entries: StudyEntry[], requestedId?: string): void {
+        this.catalogEntries = entries;
+        const preferred = requestedId ?? this.study?.id ?? readStoredStudyId() ?? DEFAULT_STUDY_ID;
+        const entry = entries.find((candidate) => candidate.id === preferred)
+            ?? entries.find((candidate) => candidate.id === DEFAULT_STUDY_ID)
+            ?? entries[0]
+            ?? null;
+        this.study = entry;
+        if (entry && !this.overridesByStudy.has(entry.id)) {
+            this.overridesByStudy.set(entry.id, {});
+        }
+        // A changed source keeps overrides whose params still exist.
+        const overrides = this.overrides();
+        if (overrides && entry?.definition) {
+            const keys = new Set(entry.definition.params.map((spec) => spec.key));
+            for (const key of Object.keys(overrides)) {
+                if (!keys.has(key)) {
+                    delete overrides[key];
+                }
+            }
+        }
+        this.publish({
+            studies: entries.map((candidate) => ({ id: candidate.id, title: candidate.title, error: candidate.error })),
+            studyId: entry?.id ?? null,
+            studyTitle: entry?.title ?? 'No study',
+            studyDescription: entry?.definition?.description ?? '',
+        });
         this.rebuild();
+    }
+
+    private overrides(): StudyParamValues | null {
+        return this.study ? this.overridesByStudy.get(this.study.id) ?? null : null;
+    }
+
+    private paramSpecs(): StudyParamSpec[] {
+        return this.study?.definition?.params ?? [];
     }
 
     public setScale(scale: MapScale): void {
@@ -250,9 +347,10 @@ export class LightSession {
         const { sensor } = world;
         const lines = [
             '# implicit light study',
-            `# study = ${FIRST_LIGHT_TITLE}`,
+            `# study = ${this.study?.id ?? 'none'} (${this.state.studyTitle})`,
+            ...(this.study?.files ?? []).map((file) => `# study_file = studies/${this.study?.id}/${file.name} fnv1a:${file.hash}`),
             `# params = ${JSON.stringify(this.state.params)}`,
-            `# overrides = ${JSON.stringify(this.overrides)}`,
+            `# overrides = ${JSON.stringify(this.overrides() ?? {})}`,
             `# geometry = ${world.body && this.module ? `${this.module.id} ${this.module.hash} (${world.body.form})` : 'none'}`,
             `# geometry_uniforms = ${world.body && this.module ? JSON.stringify(this.module.uniforms) : '{}'}`,
             `# photons = ${readout.photons}`,
@@ -283,36 +381,56 @@ export class LightSession {
 
     // --- World ----------------------------------------------------------------------
 
-    /** Re-resolves params and the world; restarts accumulation. */
+    /** Re-runs the study's build(); restarts accumulation. */
     private rebuild(): void {
         if (this.disposed || !this.tracer) {
             return;
         }
-        const params = resolveStudyParams(FIRST_LIGHT_PARAMS, this.overrides);
-        const form = firstLightBodyForm(params) ?? 'printed';
-        if (form !== this.subscribedForm) {
-            // Even with no body, the feed gives the scale the viewport uses.
-            this.subscription?.close();
-            this.subscribedForm = form;
-            this.module = null;
-            this.subscription = this.host.geometryFeed(form).subscribe({
-                onModule: (module) => this.onModule(module),
-                onValues: (values) => this.onValues(values),
-                onError: (message) => {
-                    this.geometryError = message;
-                    this.publish({ status: 'error', message });
-                },
-            });
+        const definition = this.study?.definition ?? null;
+        if (!definition) {
+            this.studyError = this.study ? `Study '${this.study.id}': ${this.study.error ?? 'not loaded.'}` : 'No light studies were found.';
+            this.dropWorld();
+            this.publish({ status: 'error', message: this.studyError, paramSpecs: [], params: {}, overriddenKeys: [], checks: [] });
+            return;
+        }
+        const overrides = this.overrides() ?? {};
+        const params = resolveStudyParams(definition.params, overrides);
+        this.publish({ params, paramSpecs: definition.params, overriddenKeys: Object.keys(overrides) });
+        if (!this.module) {
+            // Waiting for the geometry feed; it delivers on subscribe.
+            return;
         }
 
-        const hasBody = firstLightBodyForm(params) !== null;
-        const boundsMm = this.module ? scaleBounds(this.module.bounds, this.module.unitsToMm) : null;
-        const world = buildFirstLightWorld(params, hasBody ? boundsMm : null);
+        const boundsMm = scaleBounds(this.module.bounds, this.module.unitsToMm);
+        const scene: StudySceneInfo = {
+            title: this.module.title,
+            boundsMm,
+            centerMm: [0, 1, 2].map((axis) => (boundsMm.min[axis] + boundsMm.max[axis]) / 2) as Vec3,
+            sizeMm: [0, 1, 2].map((axis) => boundsMm.max[axis] - boundsMm.min[axis]) as Vec3,
+        };
+        let world: LightWorld;
+        try {
+            world = normalizeStudyWorld(definition.build({ params: { ...params }, scene }));
+        } catch (error) {
+            this.studyError = `studies/${this.study?.id}: build() ${error instanceof Error ? error.message : String(error)}`;
+            this.dropWorld();
+            this.publish({ status: 'error', message: this.studyError, checks: [] });
+            return;
+        }
+        this.studyError = null;
+
+        // The printed and solid readings come from different feeds; switching
+        // re-delivers the module, which rebuilds again.
+        if (world.body && world.body.form !== this.subscribedForm) {
+            this.subscribeGeometry(world.body.form);
+            return;
+        }
+
         this.world = world;
-        this.body = world.body && this.module && boundsMm
+        this.body = world.body
             ? { uniforms: this.module.uniforms, unitsToMm: this.module.unitsToMm, boundsMm, form: this.module.form }
             : null;
-        this.updateWorldBounds(world, boundsMm);
+        this.updateWorldBounds(world, world.body ? boundsMm : null);
 
         const emitter = world.emitter;
         const spectrum = greyBodySpectrum(emitter.temperatureK);
@@ -328,22 +446,33 @@ export class LightSession {
         };
 
         const traceModule = world.body ? this.module : null;
-        if (!world.body || this.module) {
-            // A failed compile is retried with whatever source comes next.
-            this.compileError = null;
-            this.tracer.requestTraceProgram(traceProgramKey(traceModule), composeTraceFragmentSource(traceModule));
-        }
+        // A failed compile is retried with whatever source comes next.
+        this.compileError = null;
+        this.tracer.requestTraceProgram(traceProgramKey(traceModule), composeTraceFragmentSource(traceModule));
 
         this.tracer.setSensorBins(world.sensor.bins[0], world.sensor.bins[1]);
         this.publish({
-            params,
-            overriddenKeys: Object.keys(this.overrides),
-            geometryTitle: this.module?.title ?? null,
-            geometryHash: this.module?.hash ?? null,
+            geometryTitle: this.module.title,
+            geometryHash: this.module.hash,
             emission: this.emission,
             photonBudget: world.trace.photonBudget,
+            sensor: { uAxis: world.sensor.uAxis, vAxis: world.sensor.vAxis, sizeMm: world.sensor.sizeMm },
         });
         this.resetAccumulation();
+    }
+
+    private subscribeGeometry(form: BodyFormRequest): void {
+        this.subscription?.close();
+        this.subscribedForm = form;
+        this.module = null;
+        this.subscription = this.host.geometryFeed(form).subscribe({
+            onModule: (module) => this.onModule(module),
+            onValues: (values) => this.onValues(values),
+            onError: (message) => {
+                this.geometryError = message;
+                this.publish({ status: 'error', message });
+            },
+        });
     }
 
     private onModule(module: GeometryModule): void {
@@ -392,6 +521,17 @@ export class LightSession {
 
     // --- Accumulation -----------------------------------------------------------
 
+    /** Forgets the traced world so no stale readout outlives a broken study. */
+    private dropWorld(): void {
+        this.world = null;
+        this.emission = null;
+        this.accumulator = null;
+        this.pixels = null;
+        this.overlayKey = '';
+        this.tracer?.clearMap();
+        this.publish({ readout: null, sensor: null, emission: null, photonsPerSecond: 0, checksError: null, mapVersion: this.state.mapVersion + 1 });
+    }
+
     private resetAccumulation(): void {
         if (!this.world || !this.tracer) {
             return;
@@ -408,7 +548,8 @@ export class LightSession {
         this.overlayKey = '';
         this.publish({
             readout: null,
-            validation: null,
+            checks: [],
+            checksError: null,
             photonsPerSecond: 0,
             status: this.currentStatus(),
             message: this.statusMessage(),
@@ -417,7 +558,7 @@ export class LightSession {
     }
 
     private currentError(): string | null {
-        return this.fatalError ?? this.compileError ?? this.geometryError;
+        return this.fatalError ?? this.studyError ?? this.compileError ?? this.geometryError;
     }
 
     private currentStatus(): LightSessionStatus {
@@ -475,10 +616,17 @@ export class LightSession {
         }
 
         if (status === 'tracing' && this.accumulator) {
-            // Submit only when the GPU has drained last frame's work, so the
-            // queue never builds up and the UI stays responsive.
-            if (tracer.isGpuIdle()) {
-                this.batchesPerFrame = Math.min(MAX_BATCHES_PER_FRAME, this.batchesPerFrame + 1);
+            // Keep a short queue of submitted frames: grow the per-frame batch
+            // count while the queue runs dry, hold it while one extra frame is
+            // in flight, and back off once the queue is full, so the GPU stays
+            // busy without the UI falling behind.
+            const pending = tracer.pendingSubmissions();
+            if (pending >= MAX_FRAMES_IN_FLIGHT) {
+                this.batchesPerFrame = Math.max(1, Math.floor(this.batchesPerFrame * 0.75));
+            } else {
+                if (pending < MAX_FRAMES_IN_FLIGHT - 1) {
+                    this.batchesPerFrame = Math.min(MAX_BATCHES_PER_FRAME, Math.max(this.batchesPerFrame + 1, Math.ceil(this.batchesPerFrame * 1.25)));
+                }
                 const remaining = world.trace.photonBudget - this.accumulator.photons - this.photonsSinceFold;
                 const batches = Math.max(0, Math.min(this.batchesPerFrame, Math.ceil(remaining / PHOTONS_PER_BATCH)));
                 if (batches > 0) {
@@ -487,8 +635,6 @@ export class LightSession {
                     this.photonsSinceFold += batches * PHOTONS_PER_BATCH;
                     tracer.markSubmitted();
                 }
-            } else {
-                this.batchesPerFrame = Math.max(1, Math.floor(this.batchesPerFrame * 0.75));
             }
 
             const budgetReached = this.accumulator.photons + this.photonsSinceFold >= world.trace.photonBudget;
@@ -516,7 +662,7 @@ export class LightSession {
         this.publish({
             readout,
             photonsPerSecond: accumulator.photons / elapsedS,
-            validation: this.validate(readout, world),
+            ...this.runChecks(readout, world),
             status: this.currentStatus(),
             message: this.statusMessage(),
         });
@@ -534,25 +680,33 @@ export class LightSession {
         this.publish({ mapVersion: this.state.mapVersion + 1 });
     }
 
-    /** Validation V1: an isotropic sphere over a plane, with nothing else in the world. */
-    private validate(readout: SensorReadout, world: LightWorld): ValidationCheck | null {
-        if (world.body || world.emitter.kind !== 'sphere' || !this.emission || readout.centreLuxSigma <= 0) {
-            return null;
+    /** The study's own checks (validation studies), judged in units of σ. */
+    private runChecks(readout: SensorReadout, world: LightWorld): Pick<LightSessionState, 'checks' | 'checksError'> {
+        const checks = this.study?.definition?.checks;
+        if (!checks || !this.emission) {
+            return { checks: [], checksError: null };
         }
-        const center = world.emitter.center;
-        const distanceMm = Math.abs(
-            (world.sensor.center[0] - center[0]) * world.sensor.normal[0]
-            + (world.sensor.center[1] - center[1]) * world.sensor.normal[1]
-            + (world.sensor.center[2] - center[2]) * world.sensor.normal[2],
-        );
-        const expectedLux = isotropicCentreLux(this.emission.luminousLm, world.sensor, distanceMm);
-        return {
-            label: 'V1 inverse square, centre bins',
-            expectedLux,
-            measuredLux: readout.centreLux,
-            sigmaLux: readout.centreLuxSigma,
-            deviationSigma: (readout.centreLux - expectedLux) / readout.centreLuxSigma,
-        };
+        try {
+            const results = checks({ params: { ...this.state.params }, world, readout, emission: this.emission });
+            if (!Array.isArray(results)) {
+                return { checks: [], checksError: 'checks() must return an array.' };
+            }
+            return {
+                checks: results
+                    .filter((check) => check && Number.isFinite(check.expected) && Number.isFinite(check.measured) && check.sigma > 0)
+                    .map((check) => ({
+                        label: String(check.label),
+                        unit: String(check.unit ?? ''),
+                        expected: check.expected,
+                        measured: check.measured,
+                        sigma: check.sigma,
+                        deviationSigma: (check.measured - check.expected) / check.sigma,
+                    })),
+                checksError: null,
+            };
+        } catch (error) {
+            return { checks: [], checksError: `checks(): ${error instanceof Error ? error.message : String(error)}` };
+        }
     }
 
     // --- Overlay --------------------------------------------------------------------
@@ -593,4 +747,24 @@ function scaleBounds(bounds: GeometryBounds, scale: number): GeometryBounds {
         min: [bounds.min[0] * scale, bounds.min[1] * scale, bounds.min[2] * scale],
         max: [bounds.max[0] * scale, bounds.max[1] * scale, bounds.max[2] * scale],
     };
+}
+
+function formatNumber(value: number): string {
+    return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(10)));
+}
+
+function readStoredStudyId(): string | null {
+    try {
+        return localStorage.getItem(STUDY_STORAGE_KEY);
+    } catch {
+        return null;
+    }
+}
+
+function storeStudyId(id: string): void {
+    try {
+        localStorage.setItem(STUDY_STORAGE_KEY, id);
+    } catch {
+        // Storage can be unavailable (private mode); the choice is then per session.
+    }
 }

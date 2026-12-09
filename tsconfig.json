@@ -10,7 +10,8 @@
     "verbatimModuleSyntax": true,
     "types": ["vite/client", "node"],
     "paths": {
-      "implicit/scene": ["./src/scene-runtime/index.ts"]
+      "implicit/scene": ["./src/scene-runtime/index.ts"],
+      "implicit/study": ["./src/optics/study/runtime.ts"]
     },
     "forceConsistentCasingInFileNames": true,
     "outDir": "./dist",

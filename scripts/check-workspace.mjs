@@ -1,6 +1,6 @@
-// Type-checks the scene manifests and postprocess scripts of the workspace
-// folder (IMPLICIT_WORKSPACE, from the environment or .env.local) against this
-// repo's `implicit/scene` types. The workspace itself stays tool-free: a
+// Type-checks the scene manifests, postprocess scripts and light studies of
+// the workspace folder (IMPLICIT_WORKSPACE, from the environment or
+// .env.local) against this repo's `implicit/scene` and `implicit/study` types. The workspace itself stays tool-free: a
 // throwaway tsconfig under .tmp/ extends the repo's and pulls the workspace in.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -46,6 +46,7 @@ writeFileSync(configPath, JSON.stringify({
     include: [
         path.join(workspace, '**/*.ts'),
         path.join(repoRoot, 'src/scene-runtime/**/*.ts'),
+        path.join(repoRoot, 'src/optics/study/runtime.ts'),
     ],
     exclude: [path.join(workspace, 'node_modules')],
 }, null, 2));

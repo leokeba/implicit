@@ -52,7 +52,11 @@
     });
 
     const readout = $derived(view?.readout ?? null);
-    const axisLabels = $derived(view?.params.receiverSide === 2 ? { u: '+Z', v: '+Y' } : { u: '+X', v: '+Z' });
+    const axisLabels = $derived({
+        u: axisName(view?.sensor?.uAxis),
+        v: axisName(view?.sensor?.vAxis),
+    });
+    let copyStatus = $state('');
     const legendMin = $derived(view?.scale === 'log' && readout ? readout.maxLux / 10 ** LOG_DECADES : 0);
     const statusLabel = $derived.by(() => {
         switch (view?.status) {
@@ -134,9 +138,34 @@
         hover = { u, v, lux: current.lux[bin], error: current.relativeError[bin] };
     }
 
-    function hoverPositionMm(index: number, bins: number): string {
-        const size = view?.params.receiverSizeMm ?? 0;
+    function hoverPositionMm(index: number, bins: number, axis: 0 | 1): string {
+        const size = view?.sensor?.sizeMm[axis] ?? 0;
         return ((index + 0.5) * (size / bins) - size / 2).toFixed(1);
+    }
+
+    /** '+X', '−Z', … for an axis-aligned vector; 'u'/'v' style fallback otherwise. */
+    function axisName(axis: readonly number[] | undefined): string {
+        if (!axis) {
+            return '';
+        }
+        const index = [0, 1, 2].reduce((best, candidate) => (Math.abs(axis[candidate]) > Math.abs(axis[best]) ? candidate : best), 0);
+        if (Math.abs(axis[index]) < 0.999) {
+            return `(${axis.map((component) => component.toFixed(2)).join(', ')})`;
+        }
+        return `${axis[index] > 0 ? '+' : '−'}${'XYZ'[index]}`;
+    }
+
+    async function copyOverrides(): Promise<void> {
+        const code = session.overridesAsCode();
+        if (!code) {
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(code);
+            copyStatus = 'Copied: paste the defaults into the study file.';
+        } catch {
+            copyStatus = code;
+        }
     }
 
     function exportCsv(): void {
@@ -151,11 +180,20 @@
     {#if view}
         <header class="light-header">
             <div class="light-title">
-                <h2>{view.studyTitle}</h2>
-                <span class="light-subtitle">{view.geometryTitle ? `Following ${view.geometryTitle}` : 'No geometry yet'}</span>
+                <select id="light-study" class="light-study-picker" aria-label="Study" value={view.studyId ?? ''} onchange={(event) => session.selectStudy(event.currentTarget.value)}>
+                    {#each view.studies as study}
+                        <option value={study.id}>{study.title}{study.error ? ' (error)' : ''}</option>
+                    {/each}
+                </select>
+                <span class="light-subtitle">
+                    {view.studyId ? `studies/${view.studyId}/study.ts` : ''}{view.geometryTitle ? ` · following ${view.geometryTitle}` : ''}
+                </span>
             </div>
             <span class="light-status" data-status={view.status}>{statusLabel}</span>
         </header>
+        {#if view.studyDescription}
+            <p class="light-description">{view.studyDescription}</p>
+        {/if}
 
         {#if view.status === 'error'}
             <p class="light-error" role="alert">{view.message}</p>
@@ -196,9 +234,9 @@
             </div>
             <p class="group-caption light-hover">
                 {#if hover && readout}
-                    u {hoverPositionMm(hover.u, readout.binsU)} mm, v {hoverPositionMm(hover.v, readout.binsV)} mm: {formatLux(hover.lux)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
+                    u {hoverPositionMm(hover.u, readout.binsU, 0)} mm, v {hoverPositionMm(hover.v, readout.binsV, 1)} mm: {formatLux(hover.lux)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
                 {:else}
-                    Point at the map to read a bin. Bins: {view.params.receiverBins} × {view.params.receiverBins}, {view.params.receiverSizeMm} mm square.
+                    Point at the map to read a bin.{#if readout && view.sensor} Bins: {readout.binsU} × {readout.binsV} over {view.sensor.sizeMm[0]} × {view.sensor.sizeMm[1]} mm.{/if}
                 {/if}
             </p>
         </section>
@@ -238,15 +276,25 @@
             </article>
         </section>
 
-        {#if view.validation}
-            {@const check = view.validation}
+        {#if view.checks.length > 0 || view.checksError}
             <section class="inspector-group">
-                <h3>Validation</h3>
-                <p class="group-caption">
-                    {check.label}: expected {formatLux(check.expectedLux)}, measured {formatLux(check.measuredLux)} ± {formatLux(check.sigmaLux)}
-                    (<strong class:light-check-fail={Math.abs(check.deviationSigma) > 3}>{check.deviationSigma >= 0 ? '+' : ''}{check.deviationSigma.toFixed(2)} σ</strong>).
-                    Passes within 3 σ.
-                </p>
+                <h3>Checks</h3>
+                {#if view.checksError}
+                    <p class="light-error" role="alert">{view.checksError}</p>
+                {/if}
+                <table class="light-events">
+                    <tbody>
+                        {#each view.checks as check}
+                            {@const pass = Math.abs(check.deviationSigma) <= 3}
+                            <tr>
+                                <th scope="row">{check.label}</th>
+                                <td title={`expected ${check.expected.toPrecision(5)} ${check.unit}`}>{check.measured.toPrecision(4)} ± {check.sigma.toPrecision(2)} {check.unit}</td>
+                                <td><strong class:light-check-fail={!pass} class:light-check-pass={pass}>{check.deviationSigma >= 0 ? '+' : ''}{check.deviationSigma.toFixed(2)} σ</strong></td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+                <p class="group-caption">Each check states its analytic expectation in the study file; it passes within 3 σ.</p>
             </section>
         {/if}
 
@@ -325,13 +373,17 @@
         {/each}
 
         <p class="group-caption">
-            The study's parameters are session-only for now: studies as committed files come next. Scene
-            parameters (the Inspector tab above) apply here live.
+            The study file holds the defaults; changes here are session overrides. Copy them as code to commit an
+            exploration. Scene parameters (the Scene tab) apply here live.
         </p>
         {#if view.overriddenKeys.length > 0}
             <div class="action-row">
-                <button class="action-button action-button-secondary" type="button" onclick={() => session.resetAllParams()}>Reset all study parameters</button>
+                <button class="action-button action-button-secondary" type="button" onclick={copyOverrides}>Copy overrides as code</button>
+                <button class="action-button action-button-secondary" type="button" onclick={() => session.resetAllParams()}>Reset all</button>
             </div>
+            {#if copyStatus}
+                <pre class="light-copy-status">{copyStatus}</pre>
+            {/if}
         {/if}
     {/if}
 </aside>

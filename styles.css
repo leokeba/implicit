@@ -1530,7 +1530,6 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
 
 .light-subtitle {
   color: var(--ink-muted);
-  font-size: var(--text-sm);
 }
 
 .light-status {
@@ -1660,4 +1659,45 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
 
 .light-check-fail {
   color: var(--danger);
+}
+
+.light-check-pass {
+  color: var(--success);
+}
+
+.light-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.light-study-picker {
+  width: 100%;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.light-subtitle {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.light-description {
+  margin: 0;
+  padding: 0 14px 10px;
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+}
+
+.light-copy-status {
+  margin: 8px 14px 0;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  background: var(--input-bg);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
 }

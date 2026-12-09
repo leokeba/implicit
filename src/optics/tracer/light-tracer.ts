@@ -98,7 +98,8 @@ export class LightTracer {
     private readonly mapTexture: WebGLTexture;
     private hasMap = false;
 
-    private fence: WebGLSync | null = null;
+    /** One fence per submitted frame of work, oldest first. */
+    private readonly fences: WebGLSync[] = [];
 
     constructor(private readonly canvas: HTMLCanvasElement) {
         const gl = canvas.getContext('webgl2', {
@@ -388,25 +389,25 @@ export class LightTracer {
 
     /** Marks the end of this frame's GPU work. */
     public markSubmitted(): void {
-        if (this.fence) {
-            this.gl.deleteSync(this.fence);
+        const fence = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (fence) {
+            this.fences.push(fence);
         }
-        this.fence = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
         this.gl.flush();
     }
 
-    /** True when the GPU has finished everything up to the last mark. */
-    public isGpuIdle(): boolean {
-        if (!this.fence) {
-            return true;
+    /**
+     * Retires finished submissions and returns how many are still in flight.
+     * Fence status can reach the page a frame or two after the GPU is done
+     * (ANGLE on Metal especially), so callers should tolerate a short queue
+     * rather than treat one unsignalled fence as a saturated GPU.
+     */
+    public pendingSubmissions(): number {
+        const gl = this.gl;
+        while (this.fences.length > 0 && gl.getSyncParameter(this.fences[0], gl.SYNC_STATUS) === gl.SIGNALED) {
+            gl.deleteSync(this.fences.shift()!);
         }
-        const status = this.gl.getSyncParameter(this.fence, this.gl.SYNC_STATUS);
-        if (status === this.gl.SIGNALED) {
-            this.gl.deleteSync(this.fence);
-            this.fence = null;
-            return true;
-        }
-        return false;
+        return this.fences.length;
     }
 
     // --- Viewport overlay -------------------------------------------------------
@@ -512,9 +513,8 @@ export class LightTracer {
             abandonProgram(gl, this.pending.program);
             this.pending = null;
         }
-        if (this.fence) {
-            gl.deleteSync(this.fence);
-            this.fence = null;
+        for (const fence of this.fences.splice(0)) {
+            gl.deleteSync(fence);
         }
         if (this.traceProgram) {
             gl.deleteProgram(this.traceProgram);

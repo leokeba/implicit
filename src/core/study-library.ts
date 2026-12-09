@@ -1,0 +1,114 @@
+/**
+ * Light studies as source folders (`studies/<id>/study.ts`, OPTICS-PLAN.md
+ * section 4.10): the bundled ones from src/studies, laid under the
+ * workspace's, evaluated with the shared folder-module host and published to
+ * the light workbench as a StudyCatalog.
+ */
+
+import type { StudyCatalog, StudyEntry } from '../optics/study/catalog';
+import * as studyRuntime from '../optics/study/runtime';
+import { isStudyDefinition } from '../optics/study/runtime';
+import { evaluateFolderModule, hashString, isScriptFileName } from './script-host';
+
+export interface StudyBundle {
+    id: string;
+    files: Record<string, string>;
+}
+
+const STUDY_ENTRY_FILES = ['study.ts', 'study.js'];
+const STUDY_RUNTIMES = { 'implicit/study': studyRuntime };
+
+const bundledStudyModules = import.meta.glob('../studies/*/*', {
+    eager: true,
+    query: '?raw',
+    import: 'default',
+}) as Record<string, string>;
+
+const bundledStudies: StudyBundle[] = collectBundles(bundledStudyModules);
+
+/** Workspace studies over the bundled ones; the same id overlays file by file. */
+export function mergeWithBundledStudies(workspace: StudyBundle[]): StudyBundle[] {
+    const merged = new Map(bundledStudies.map((bundle) => [bundle.id, { id: bundle.id, files: { ...bundle.files } }]));
+    for (const bundle of workspace) {
+        const base = merged.get(bundle.id);
+        merged.set(bundle.id, { id: bundle.id, files: { ...(base?.files ?? {}), ...bundle.files } });
+    }
+    return [...merged.values()].sort((left, right) => left.id.localeCompare(right.id));
+}
+
+export class StudyLibrary implements StudyCatalog {
+    private readonly listeners = new Set<(entries: StudyEntry[]) => void>();
+    private entries: StudyEntry[] = [];
+    private signature = '';
+
+    constructor() {
+        this.sync(bundledStudies);
+    }
+
+    /** Re-evaluates when any source changed; returns true if the catalog changed. */
+    public sync(bundles: StudyBundle[]): boolean {
+        const signature = bundles
+            .map((bundle) => `${bundle.id}:${Object.entries(bundle.files).sort(([a], [b]) => a.localeCompare(b)).map(([name, source]) => `${name}=${hashString(source)}`).join(',')}`)
+            .join(';');
+        if (signature === this.signature) {
+            return false;
+        }
+        this.signature = signature;
+        this.entries = bundles.map(evaluateStudyBundle);
+        for (const listener of this.listeners) {
+            listener(this.entries);
+        }
+        return true;
+    }
+
+    public subscribe(listener: (entries: StudyEntry[]) => void): () => void {
+        this.listeners.add(listener);
+        listener(this.entries);
+        return () => {
+            this.listeners.delete(listener);
+        };
+    }
+}
+
+function evaluateStudyBundle(bundle: StudyBundle): StudyEntry {
+    const files = Object.entries(bundle.files)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([name, source]) => ({ name, hash: hashString(source) }));
+    const entryFile = STUDY_ENTRY_FILES.find((name) => typeof bundle.files[name] === 'string');
+    if (!entryFile) {
+        return { id: bundle.id, title: bundle.id, definition: null, error: `'studies/${bundle.id}' has no study.ts.`, files };
+    }
+    try {
+        const exports = evaluateFolderModule({
+            folderLabel: `studies/${bundle.id}`,
+            fileName: entryFile,
+            files: bundle.files,
+            runtimes: STUDY_RUNTIMES,
+        });
+        const definition = exports.default;
+        if (!isStudyDefinition(definition)) {
+            return { id: bundle.id, title: bundle.id, definition: null, error: `'studies/${bundle.id}/${entryFile}' must default-export defineStudy({...}).`, files };
+        }
+        return { id: bundle.id, title: definition.title, definition, error: null, files };
+    } catch (error) {
+        return { id: bundle.id, title: bundle.id, definition: null, error: error instanceof Error ? error.message : String(error), files };
+    }
+}
+
+function collectBundles(modules: Record<string, string>): StudyBundle[] {
+    const byId = new Map<string, Record<string, string>>();
+    for (const [modulePath, source] of Object.entries(modules)) {
+        const segments = modulePath.split('/');
+        const fileName = segments.pop() ?? '';
+        const id = segments.pop() ?? '';
+        if (!id || !fileName || !isScriptFileName(fileName)) {
+            continue;
+        }
+        const files = byId.get(id) ?? {};
+        files[fileName] = source;
+        byId.set(id, files);
+    }
+    return [...byId.entries()]
+        .map(([id, files]) => ({ id, files }))
+        .sort((left, right) => left.id.localeCompare(right.id));
+}

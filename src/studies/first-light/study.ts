@@ -1,0 +1,91 @@
+import { absorber, defineStudy, filament, followedScene, lambert, mirror, plane, sphereSource, type Vec3 } from 'implicit/study';
+
+// The brief's light-trap benchmark with the scene workbench supplying the
+// enclosure: one grey-body source inside (or near) the followed scene, one
+// receiver plane at a distance from the source.
+export default defineStudy({
+    title: 'First light',
+    description: 'A filament or small sphere placed relative to the open scene, and one receiver plane.',
+
+    params: {
+        bodyForm: { default: 0, options: ['Printed wall', 'Solid', 'Nothing'], label: 'Scene as', section: 'Body', description: 'Printed wall: the vase-mode bead around the surface, clipped to the print height, plus solid bottom layers if any.' },
+        material: { default: 0, options: ['Absorber', 'Diffuse (Lambert)', 'Mirror'], label: 'Material', section: 'Body' },
+        reflectance: { default: 0.8, min: 0, max: 1, step: 0.01, label: 'Reflectance', section: 'Body', description: 'Used by the diffuse and mirror materials.' },
+
+        sourceKind: { default: 0, options: ['Straight filament', 'Small sphere'], label: 'Source', section: 'Source' },
+        sourceX: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset X', section: 'Source', description: 'From the centre of the scene bounds.' },
+        sourceY: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset Y', section: 'Source' },
+        sourceZ: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset Z', section: 'Source' },
+        filamentAxis: { default: 0, options: ['Vertical', 'Horizontal'], label: 'Filament axis', section: 'Source' },
+        filamentLengthMm: { default: 12, min: 0.5, max: 100, step: 0.5, unit: 'mm', label: 'Filament length', section: 'Source' },
+        wireDiameterMm: { default: 0.08, min: 0.01, max: 3, step: 0.01, unit: 'mm', label: 'Wire Ø', section: 'Source' },
+        sphereRadiusMm: { default: 1, min: 0.05, max: 50, step: 0.05, unit: 'mm', label: 'Sphere radius', section: 'Source' },
+        temperatureK: { default: 2700, min: 1500, max: 3600, step: 50, unit: 'K', label: 'Temperature', section: 'Source' },
+        electricalW: { default: 25, min: 0.1, max: 500, step: 0.5, unit: 'W', label: 'Electrical power', section: 'Source' },
+        radiatedFraction: { default: 0.9, min: 0.01, max: 1, step: 0.01, label: 'Radiated share', section: 'Source', description: 'Share of the electrical power radiated (all wavelengths); the rest is conducted away.' },
+
+        receiverSide: { default: 0, options: ['Below', 'Above', 'Beside (+X)'], label: 'Receiver', section: 'Receiver' },
+        receiverDistanceMm: { default: 150, min: 5, max: 3000, step: 1, unit: 'mm', label: 'Distance', section: 'Receiver', description: 'From the source to the receiver plane.' },
+        receiverSizeMm: { default: 400, min: 10, max: 6000, step: 10, unit: 'mm', label: 'Size', section: 'Receiver' },
+        receiverBins: { default: 128, min: 16, max: 512, step: 16, label: 'Bins', section: 'Receiver', description: 'Bins per side. More bins: finer map, more noise per bin.' },
+
+        maxBounces: { default: 8, min: 1, max: 64, step: 1, label: 'Max bounces', section: 'Trace' },
+        photonBudgetM: { default: 100, min: 1, max: 5000, step: 1, unit: 'M', label: 'Photon budget', section: 'Trace' },
+        seed: { default: 1, min: 0, max: 100000, step: 1, label: 'Seed', section: 'Trace' },
+        lipschitz: { default: 1, min: 1, max: 8, step: 0.1, label: 'Lipschitz bound', section: 'Trace', description: 'Raise for scenes whose field overestimates distance (warps, smooth unions, noise); steps shrink by the same factor.' },
+    },
+
+    build({ params, scene }) {
+        const source: Vec3 = [
+            scene.centerMm[0] + params.sourceX,
+            scene.centerMm[1] + params.sourceY,
+            scene.centerMm[2] + params.sourceZ,
+        ];
+        const power = {
+            temperatureK: params.temperatureK,
+            electricalW: params.electricalW,
+            radiatedFraction: params.radiatedFraction,
+        };
+
+        const half = params.filamentLengthMm / 2;
+        const axis: Vec3 = params.filamentAxis === 1 ? [1, 0, 0] : [0, 1, 0];
+        const emitter = params.sourceKind === 1
+            ? sphereSource({ center: source, radiusMm: params.sphereRadiusMm, ...power })
+            : filament.straight({
+                from: [source[0] - axis[0] * half, source[1] - axis[1] * half, source[2] - axis[2] * half],
+                to: [source[0] + axis[0] * half, source[1] + axis[1] * half, source[2] + axis[2] * half],
+                wireDiameterMm: params.wireDiameterMm,
+                ...power,
+            });
+
+        const d = params.receiverDistanceMm;
+        const [center, normal]: [Vec3, Vec3] = params.receiverSide === 1
+            ? [[source[0], source[1] + d, source[2]], [0, -1, 0]]
+            : params.receiverSide === 2
+                ? [[source[0] + d, source[1], source[2]], [-1, 0, 0]]
+                : [[source[0], source[1] - d, source[2]], [0, 1, 0]];
+
+        const material = params.material === 1
+            ? lambert({ reflectance: params.reflectance })
+            : params.material === 2
+                ? mirror({ reflectance: params.reflectance })
+                : absorber();
+
+        return {
+            body: params.bodyForm === 2 ? null : followedScene({ form: params.bodyForm === 1 ? 'solid' : 'printed', material }),
+            emitter,
+            sensor: plane({
+                center,
+                normal,
+                sizeMm: [params.receiverSizeMm, params.receiverSizeMm],
+                bins: [params.receiverBins, params.receiverBins],
+            }),
+            trace: {
+                maxBounces: params.maxBounces,
+                photonBudget: params.photonBudgetM * 1e6,
+                seed: params.seed,
+                lipschitz: params.lipschitz,
+            },
+        };
+    },
+});

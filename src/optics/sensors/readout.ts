@@ -44,6 +44,8 @@ export interface SensorReadout {
     centreLuxSigma: number;
     /** Luminous and in-band radiant flux reaching the sensor. */
     sensorLm: number;
+    /** Standard error of `sensorLm`. */
+    sensorLmSigma: number;
     sensorW: number;
     /** Median relative error over the bins above 10 % of the maximum. */
     medianRelativeError: number | null;
@@ -72,7 +74,9 @@ export function readSensor(
     let sumX = 0;
     let sumZ = 0;
     let sumCount = 0;
+    let sumY2 = 0;
     for (let bin = 0; bin < bins; bin++) {
+        sumY2 += accumulator.tallySquared[bin];
         const y = accumulator.tally[bin * 4 + 1];
         sumX += accumulator.tally[bin * 4];
         sumY += y;
@@ -132,6 +136,7 @@ export function readSensor(
         centreLux: (centreY * luxPerY) / centreBins.length,
         centreLuxSigma: (Math.sqrt(centreVariance) * luxPerY) / centreBins.length,
         sensorLm: LUMENS_PER_WATT_AT_PEAK * wattsPerPhoton * sumY,
+        sensorLmSigma: LUMENS_PER_WATT_AT_PEAK * wattsPerPhoton * binStandardError(sumY, sumY2, photons),
         sensorW: wattsPerPhoton * sumCount,
         medianRelativeError: brightErrors.length > 0 ? brightErrors[Math.floor(brightErrors.length / 2)] : null,
         chromaticity: xy,

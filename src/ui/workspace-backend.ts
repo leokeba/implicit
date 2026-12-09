@@ -2,13 +2,14 @@ import type { FilamentProfile } from '../core/filament-profiles';
 import type { PostprocessScriptDocument } from '../core/postprocess-registry';
 import type { PrinterModel } from '../core/printer-models';
 import type { SceneBundle } from '../core/shader-pipeline';
+import type { StudyBundle } from '../core/study-library';
 
 export type WorkspaceBackendKind = 'dev-server' | 'local-folder' | 'bundled';
 
 /**
  * Everything a workspace folder contributes. A workspace has the same layout
- * as this repo's src/: scenes/<id>/, postprocess-scripts/, printers/ and
- * filaments/. Its contents are laid over the bundled defaults (the public
+ * as this repo's src/: scenes/<id>/, postprocess-scripts/, printers/,
+ * filaments/ and studies/<id>/. Its contents are laid over the bundled defaults (the public
  * repo's own src/), so a private folder only needs to hold what is not
  * already shipped.
  */
@@ -17,6 +18,8 @@ export interface WorkspaceContents {
     postprocessScripts: PostprocessScriptDocument[];
     printerModels: PrinterModel[];
     filamentProfiles: FilamentProfile[];
+    /** Light studies, edited outside the app and picked up by polling. */
+    studies: StudyBundle[];
 }
 
 /**
@@ -47,6 +50,8 @@ export const SCENES_DIR_NAME = 'scenes';
 export const POSTPROCESS_DIR_NAME = 'postprocess-scripts';
 export const PRINTERS_DIR_NAME = 'printers';
 export const FILAMENTS_DIR_NAME = 'filaments';
+export const STUDIES_DIR_NAME = 'studies';
+export const STUDY_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.(ts|js)$/i;
 
 export const bundledWorkspaceBackend: WorkspaceBackend = {
     kind: 'bundled',

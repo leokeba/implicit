@@ -12,6 +12,7 @@ const SCENE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/i;
 const SCENE_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.(glsl|ts|js)$/i;
 const POSTPROCESS_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.(js|ts)$/i;
 const PRESET_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.json$/i;
+const STUDY_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.(ts|js)$/i;
 const codeMirrorPackages = [
   'svelte-codemirror-editor',
   'codemirror',
@@ -22,7 +23,7 @@ const codeMirrorPackages = [
   '@codemirror/theme-one-dark',
 ];
 
-interface SceneApiBundle {
+interface FolderApiBundle {
   id: string;
   files: Record<string, string>;
 }
@@ -34,7 +35,8 @@ interface WorkspaceApiFile {
 
 /**
  * The folder the in-app editors read and write: scenes/, postprocess-scripts/,
- * printers/ and filaments/ under one root. IMPLICIT_WORKSPACE (env or
+ * printers/, filaments/ and studies/ under one root (studies are read-only
+ * here: they are edited outside the app). IMPLICIT_WORKSPACE (env or
  * .env.local) points it at a private designs checkout; unset, it is this
  * repo's src/, i.e. the bundled defaults themselves.
  */
@@ -84,6 +86,7 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
   const postprocessDirectory = path.join(workspace.dir, 'postprocess-scripts');
   const printersDirectory = path.join(workspace.dir, 'printers');
   const filamentsDirectory = path.join(workspace.dir, 'filaments');
+  const studiesDirectory = path.join(workspace.dir, 'studies');
 
   return async (req, res, next) => {
     const requestUrl = req.url;
@@ -103,13 +106,14 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
 
     try {
       if (isWorkspaceRequest && req.method === 'GET') {
-        const [scenes, postprocessScripts, printers, filaments] = await Promise.all([
-          readAllSceneBundles(scenesDirectory),
+        const [scenes, postprocessScripts, printers, filaments, studies] = await Promise.all([
+          readFolderBundles(scenesDirectory, SCENE_FILE_PATTERN),
           readFilesIn(postprocessDirectory, POSTPROCESS_FILE_PATTERN),
           readFilesIn(printersDirectory, PRESET_FILE_PATTERN),
           readFilesIn(filamentsDirectory, PRESET_FILE_PATTERN),
+          readFolderBundles(studiesDirectory, STUDY_FILE_PATTERN),
         ]);
-        sendJson(res, 200, { label: workspace.label, scenes, postprocessScripts, printers, filaments });
+        sendJson(res, 200, { label: workspace.label, scenes, postprocessScripts, printers, filaments, studies });
         return;
       }
 
@@ -133,7 +137,7 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
         const sceneDirectory = path.join(scenesDirectory, sceneId);
         await fs.mkdir(sceneDirectory, { recursive: true });
         await fs.writeFile(path.join(sceneDirectory, fileName), source, 'utf8');
-        sendJson(res, 200, { scene: await readSceneBundle(scenesDirectory, sceneId) });
+        sendJson(res, 200, { scene: await readFolderBundle(scenesDirectory, sceneId, SCENE_FILE_PATTERN) });
         return;
       }
 
@@ -165,12 +169,13 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
   };
 }
 
-async function readAllSceneBundles(scenesDirectory: string): Promise<SceneApiBundle[]> {
-  const entries = await readDirectoryOrEmpty(scenesDirectory);
+/** Every non-empty <id>/ folder under `directory` (scenes, studies). */
+async function readFolderBundles(directory: string, pattern: RegExp): Promise<FolderApiBundle[]> {
+  const entries = await readDirectoryOrEmpty(directory);
   const bundles = await Promise.all(
     entries
       .filter((entry) => entry.isDirectory() && isSafeSceneId(entry.name))
-      .map((entry) => readSceneBundle(scenesDirectory, entry.name))
+      .map((entry) => readFolderBundle(directory, entry.name, pattern))
   );
 
   return bundles
@@ -178,13 +183,12 @@ async function readAllSceneBundles(scenesDirectory: string): Promise<SceneApiBun
     .sort((left, right) => left.id.localeCompare(right.id));
 }
 
-async function readSceneBundle(scenesDirectory: string, sceneId: string): Promise<SceneApiBundle> {
-  const sceneDirectory = path.join(scenesDirectory, sceneId);
+async function readFolderBundle(directory: string, id: string, pattern: RegExp): Promise<FolderApiBundle> {
   const files: Record<string, string> = {};
-  for (const file of await readFilesIn(sceneDirectory, SCENE_FILE_PATTERN)) {
+  for (const file of await readFilesIn(path.join(directory, id), pattern)) {
     files[file.fileName] = file.source;
   }
-  return { id: sceneId, files };
+  return { id, files };
 }
 
 /** Text files matching `pattern` directly inside `directory`; [] when it does not exist. */
