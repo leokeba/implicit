@@ -2,23 +2,17 @@
  * Turns photon tallies into physical quantities (OPTICS-PLAN.md section
  * 4.8). Every photon leaves the source with weight 1 and represents
  * Φ / N watts at its wavelength, Φ being the source's in-band flux and N
- * the photons emitted so far, so a bin's illuminance is
- * 683 · (Φ / N) · Σȳ(λ) / A.
+ * the photons emitted so far, so a plane bin's illuminance is
+ * 683 · (Φ / N) · Σȳ(λ) / A and a far-field bin's intensity is
+ * 683 · (Φ / N) · Σȳ(λ) / ΔΩ.
  */
 
 import { chromaticity, correlatedColourTemperature, LUMENS_PER_WATT_AT_PEAK } from '../spectra/spectra';
 import { EVENT_KINDS, type EventKindKey } from '../tracer/events';
-import type { PlaneSensorSpec } from '../world/types';
-import type { SensorAccumulator } from './accumulator';
-
-export interface EmissionSummary {
-    /** Radiant flux inside the band, W. */
-    inBandW: number;
-    /** Luminous flux, lm. */
-    luminousLm: number;
-    /** Share of the radiated power inside the band. */
-    inBandFraction: number;
-}
+import type { EmissionSummary } from '../world/emission';
+import type { FarFieldSensorSpec, LightWorld, PlaneSensorSpec } from '../world/types';
+import type { TallyAccumulator } from './accumulator';
+import type { AtlasSlot } from './atlas';
 
 export interface EventShare {
     key: EventKindKey;
@@ -28,8 +22,36 @@ export interface EventShare {
     lumens: number;
 }
 
-export interface SensorReadout {
+export interface WorldReadout {
     photons: number;
+    events: EventShare[];
+    /** True when every emitted photon is accounted for by exactly one event. */
+    bookkeepingCloses: boolean;
+    /**
+     * Luminous flux of every traced photon, whatever became of it, with its
+     * standard error: the emitted flux, re-measured from the sampled
+     * wavelengths (validation V5).
+     */
+    tracedLm: number;
+    tracedLmSigma: number;
+    /** One per sensor, in the world's order. */
+    sensors: SensorReadout[];
+}
+
+export type SensorReadout = PlaneReadout | FarFieldReadout;
+
+interface SensorTotals {
+    /** Luminous and in-band radiant flux reaching the sensor, with the standard error of the former. */
+    lumens: number;
+    lumensSigma: number;
+    watts: number;
+    chromaticity: { x: number; y: number } | null;
+    cct: number | null;
+}
+
+export interface PlaneReadout extends SensorTotals {
+    kind: 'plane';
+    id: string;
     binsU: number;
     binsV: number;
     /** Illuminance per bin, lx; row-major, v rows of u bins. */
@@ -42,26 +64,111 @@ export interface SensorReadout {
     /** Mean of the bins around the sensor centre, with its standard error. */
     centreLux: number;
     centreLuxSigma: number;
-    /** Luminous and in-band radiant flux reaching the sensor. */
-    sensorLm: number;
-    /** Standard error of `sensorLm`. */
-    sensorLmSigma: number;
-    sensorW: number;
     /** Median relative error over the bins above 10 % of the maximum. */
     medianRelativeError: number | null;
-    chromaticity: { x: number; y: number } | null;
-    cct: number | null;
-    events: EventShare[];
-    /** True when every emitted photon is accounted for by exactly one event. */
-    bookkeepingCloses: boolean;
 }
 
-export function readSensor(
-    accumulator: SensorAccumulator,
-    sensor: PlaneSensorSpec,
-    emission: EmissionSummary,
-): SensorReadout {
-    const { binsU, binsV, photons } = accumulator;
+export interface FarFieldReadout extends SensorTotals {
+    kind: 'farField';
+    id: string;
+    gammaBins: number;
+    cBins: number;
+    gammaStepDeg: number;
+    cStepDeg: number;
+    /** Luminous intensity per bin, cd; row-major, γ rows of C bins. */
+    candela: Float64Array;
+    /** Relative standard error of each bin (Infinity when empty). */
+    relativeError: Float64Array;
+    maxCd: number;
+    /** Intensity averaged over C, per γ row: the rotationally averaged distribution. */
+    meanCandela: Float64Array;
+    /** Per γ row: lumens and (683 Φ/N)² ΣY², for band sums with errors (farFieldBand). */
+    rowLumens: Float64Array;
+    rowLumensSquared: Float64Array;
+    photons: number;
+}
+
+export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emission: EmissionSummary): WorldReadout {
+    const { photons } = accumulator;
+    const lumensPerY = photons > 0 ? (LUMENS_PER_WATT_AT_PEAK * emission.inBandW) / photons : 0;
+
+    const events: EventShare[] = EVENT_KINDS.map((kind, slot) => {
+        const count = accumulator.events[slot * 3];
+        return {
+            key: kind.key,
+            label: kind.label,
+            photons: count,
+            fraction: photons > 0 ? count / photons : 0,
+            lumens: lumensPerY * accumulator.events[slot * 3 + 1],
+        };
+    });
+    const accounted = events.reduce((total, share) => total + share.photons, 0);
+    let sumY = 0;
+    let sumY2 = 0;
+    for (let slot = 0; slot < EVENT_KINDS.length; slot++) {
+        sumY += accumulator.events[slot * 3 + 1];
+        sumY2 += accumulator.events[slot * 3 + 2];
+    }
+
+    return {
+        photons,
+        events,
+        bookkeepingCloses: photons > 0 && accounted === photons,
+        tracedLm: lumensPerY * sumY,
+        tracedLmSigma: lumensPerY * standardError(sumY, sumY2, photons),
+        sensors: world.sensors.map((sensor, index) => {
+            const slot = accumulator.layout.slots[index];
+            return sensor.kind === 'plane'
+                ? readPlane(accumulator, slot, sensor, emission)
+                : readFarField(accumulator, slot, sensor, emission);
+        }),
+    };
+}
+
+/** The slot's bins as (ΣX, ΣY, ΣZ, count) and ΣY² per bin, row-major. */
+function sliceSlot(accumulator: TallyAccumulator, slot: AtlasSlot): { tally: Float64Array; squared: Float64Array } {
+    const bins = slot.width * slot.height;
+    const tally = new Float64Array(bins * 4);
+    const squared = new Float64Array(bins);
+    const atlasWidth = accumulator.layout.width;
+    for (let row = 0; row < slot.height; row++) {
+        const source = (slot.y + row) * atlasWidth + slot.x;
+        tally.set(accumulator.tally.subarray(source * 4, (source + slot.width) * 4), row * slot.width * 4);
+        squared.set(accumulator.tallySquared.subarray(source, source + slot.width), row * slot.width);
+    }
+    return { tally, squared };
+}
+
+function sensorTotals(tally: Float64Array, squared: Float64Array, photons: number, emission: EmissionSummary): SensorTotals & { sumY: number } {
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+    let count = 0;
+    let sumY2 = 0;
+    for (let bin = 0; bin < squared.length; bin++) {
+        sumX += tally[bin * 4];
+        sumY += tally[bin * 4 + 1];
+        sumZ += tally[bin * 4 + 2];
+        count += tally[bin * 4 + 3];
+        sumY2 += squared[bin];
+    }
+    const wattsPerPhoton = photons > 0 ? emission.inBandW / photons : 0;
+    const xy = chromaticity(sumX, sumY, sumZ);
+    return {
+        sumY,
+        lumens: LUMENS_PER_WATT_AT_PEAK * wattsPerPhoton * sumY,
+        lumensSigma: LUMENS_PER_WATT_AT_PEAK * wattsPerPhoton * standardError(sumY, sumY2, photons),
+        watts: wattsPerPhoton * count,
+        chromaticity: xy,
+        cct: xy ? correlatedColourTemperature(xy.x, xy.y) : null,
+    };
+}
+
+function readPlane(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: PlaneSensorSpec, emission: EmissionSummary): PlaneReadout {
+    const { photons } = accumulator;
+    const { tally, squared } = sliceSlot(accumulator, slot);
+    const binsU = slot.width;
+    const binsV = slot.height;
     const bins = binsU * binsV;
     const binAreaM2 = (sensor.sizeMm[0] / binsU) * (sensor.sizeMm[1] / binsV) * 1e-6;
     const wattsPerPhoton = photons > 0 ? emission.inBandW / photons : 0;
@@ -70,36 +177,20 @@ export function readSensor(
     const lux = new Float64Array(bins);
     const relativeError = new Float64Array(bins);
     let maxLux = 0;
-    let sumY = 0;
-    let sumX = 0;
-    let sumZ = 0;
-    let sumCount = 0;
-    let sumY2 = 0;
     for (let bin = 0; bin < bins; bin++) {
-        sumY2 += accumulator.tallySquared[bin];
-        const y = accumulator.tally[bin * 4 + 1];
-        sumX += accumulator.tally[bin * 4];
-        sumY += y;
-        sumZ += accumulator.tally[bin * 4 + 2];
-        sumCount += accumulator.tally[bin * 4 + 3];
+        const y = tally[bin * 4 + 1];
         lux[bin] = y * luxPerY;
-        relativeError[bin] = y > 0 ? binStandardError(y, accumulator.tallySquared[bin], photons) / y : Infinity;
+        relativeError[bin] = y > 0 ? standardError(y, squared[bin], photons) / y : Infinity;
         maxLux = Math.max(maxLux, lux[bin]);
     }
 
-    // The 2 × 2 (even) or 1 × 1 (odd) bins straddling the centre.
-    const centreBins: number[] = [];
-    for (const u of centreIndices(binsU)) {
-        for (const v of centreIndices(binsV)) {
-            centreBins.push(v * binsU + u);
-        }
-    }
+    const centreBins = centreBinIndices(binsU, binsV);
     let centreY = 0;
     let centreVariance = 0;
     for (const bin of centreBins) {
-        const y = accumulator.tally[bin * 4 + 1];
+        const y = tally[bin * 4 + 1];
         centreY += y;
-        const sigma = binStandardError(y, accumulator.tallySquared[bin], photons);
+        const sigma = standardError(y, squared[bin], photons);
         centreVariance += sigma * sigma;
     }
 
@@ -111,21 +202,10 @@ export function readSensor(
     }
     brightErrors.sort((a, b) => a - b);
 
-    const events: EventShare[] = EVENT_KINDS.map((kind, slot) => {
-        const count = accumulator.events[slot * 2];
-        return {
-            key: kind.key,
-            label: kind.label,
-            photons: count,
-            fraction: photons > 0 ? count / photons : 0,
-            lumens: LUMENS_PER_WATT_AT_PEAK * wattsPerPhoton * accumulator.events[slot * 2 + 1],
-        };
-    });
-    const accounted = events.reduce((total, share) => total + share.photons, 0);
-
-    const xy = chromaticity(sumX, sumY, sumZ);
+    const { sumY, ...totals } = sensorTotals(tally, squared, photons, emission);
     return {
-        photons,
+        kind: 'plane',
+        id: sensor.id,
         binsU,
         binsV,
         lux,
@@ -135,22 +215,105 @@ export function readSensor(
         meanLux: bins > 0 ? (sumY * luxPerY) / bins : 0,
         centreLux: (centreY * luxPerY) / centreBins.length,
         centreLuxSigma: (Math.sqrt(centreVariance) * luxPerY) / centreBins.length,
-        sensorLm: LUMENS_PER_WATT_AT_PEAK * wattsPerPhoton * sumY,
-        sensorLmSigma: LUMENS_PER_WATT_AT_PEAK * wattsPerPhoton * binStandardError(sumY, sumY2, photons),
-        sensorW: wattsPerPhoton * sumCount,
         medianRelativeError: brightErrors.length > 0 ? brightErrors[Math.floor(brightErrors.length / 2)] : null,
-        chromaticity: xy,
-        cct: xy ? correlatedColourTemperature(xy.x, xy.y) : null,
-        events,
-        bookkeepingCloses: photons > 0 && accounted === photons,
+        ...totals,
+    };
+}
+
+function readFarField(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: FarFieldSensorSpec, emission: EmissionSummary): FarFieldReadout {
+    const { photons } = accumulator;
+    const { tally, squared } = sliceSlot(accumulator, slot);
+    const { gammaBins, cBins } = sensor;
+    const gammaStep = Math.PI / gammaBins;
+    const cStep = (2 * Math.PI) / cBins;
+    const lumensPerY = photons > 0 ? (LUMENS_PER_WATT_AT_PEAK * emission.inBandW) / photons : 0;
+
+    const candela = new Float64Array(gammaBins * cBins);
+    const relativeError = new Float64Array(gammaBins * cBins);
+    const meanCandela = new Float64Array(gammaBins);
+    const rowLumens = new Float64Array(gammaBins);
+    const rowLumensSquared = new Float64Array(gammaBins);
+    let maxCd = 0;
+    for (let row = 0; row < gammaBins; row++) {
+        const binSolidAngle = cStep * (Math.cos(row * gammaStep) - Math.cos((row + 1) * gammaStep));
+        let rowY = 0;
+        let rowY2 = 0;
+        for (let column = 0; column < cBins; column++) {
+            const bin = row * cBins + column;
+            const y = tally[bin * 4 + 1];
+            candela[bin] = (lumensPerY * y) / binSolidAngle;
+            relativeError[bin] = y > 0 ? standardError(y, squared[bin], photons) / y : Infinity;
+            maxCd = Math.max(maxCd, candela[bin]);
+            rowY += y;
+            rowY2 += squared[bin];
+        }
+        rowLumens[row] = lumensPerY * rowY;
+        rowLumensSquared[row] = lumensPerY * lumensPerY * rowY2;
+        meanCandela[row] = rowLumens[row] / (binSolidAngle * cBins);
+    }
+
+    const { sumY: _sumY, ...totals } = sensorTotals(tally, squared, photons, emission);
+    return {
+        kind: 'farField',
+        id: sensor.id,
+        gammaBins,
+        cBins,
+        gammaStepDeg: 180 / gammaBins,
+        cStepDeg: 360 / cBins,
+        candela,
+        relativeError,
+        maxCd,
+        meanCandela,
+        rowLumens,
+        rowLumensSquared,
+        photons,
+        ...totals,
+    };
+}
+
+/** Mean intensity over a band of γ rows, all C, with its standard error. */
+export interface FarFieldBand {
+    /** The band actually measured: the whole rows inside the requested one. */
+    gamma0Deg: number;
+    gamma1Deg: number;
+    lumens: number;
+    lumensSigma: number;
+    candela: number;
+    candelaSigma: number;
+}
+
+/** Sums the γ rows lying wholly inside [gamma0Deg, gamma1Deg]. */
+export function farFieldBand(readout: FarFieldReadout, gamma0Deg: number, gamma1Deg: number): FarFieldBand {
+    const first = Math.max(0, Math.ceil(gamma0Deg / readout.gammaStepDeg - 1e-9));
+    const last = Math.min(readout.gammaBins, Math.floor(gamma1Deg / readout.gammaStepDeg + 1e-9));
+    if (last <= first) {
+        throw new Error(`The band ${gamma0Deg}°–${gamma1Deg}° holds no whole ${readout.gammaStepDeg}° row of '${readout.id}'.`);
+    }
+    let lumens = 0;
+    let lumensSquared = 0;
+    for (let row = first; row < last; row++) {
+        lumens += readout.rowLumens[row];
+        lumensSquared += readout.rowLumensSquared[row];
+    }
+    const g0 = (first * readout.gammaStepDeg * Math.PI) / 180;
+    const g1 = (last * readout.gammaStepDeg * Math.PI) / 180;
+    const solidAngle = 2 * Math.PI * (Math.cos(g0) - Math.cos(g1));
+    const lumensSigma = readout.photons > 0 ? Math.sqrt(Math.max(0, lumensSquared - (lumens * lumens) / readout.photons)) : 0;
+    return {
+        gamma0Deg: first * readout.gammaStepDeg,
+        gamma1Deg: last * readout.gammaStepDeg,
+        lumens,
+        lumensSigma,
+        candela: lumens / solidAngle,
+        candelaSigma: lumensSigma / solidAngle,
     };
 }
 
 /**
- * Standard error of a bin's Σȳ as an estimate over N photons, each
- * contributing ȳ or 0: sqrt(ΣY² − (ΣY)²/N).
+ * Standard error of a sum of per-photon contributions estimated over N
+ * photons, each contributing ȳ or 0: sqrt(ΣY² − (ΣY)²/N).
  */
-function binStandardError(sumY: number, sumY2: number, photons: number): number {
+function standardError(sumY: number, sumY2: number, photons: number): number {
     if (photons <= 0) {
         return 0;
     }
@@ -161,26 +324,35 @@ function centreIndices(count: number): number[] {
     return count % 2 === 0 ? [count / 2 - 1, count / 2] : [(count - 1) / 2];
 }
 
+/** The 2 × 2 (even) or 1 × 1 (odd) bins straddling the centre. */
+function centreBinIndices(binsU: number, binsV: number): number[] {
+    const bins: number[] = [];
+    for (const u of centreIndices(binsU)) {
+        for (const v of centreIndices(binsV)) {
+            bins.push(v * binsU + u);
+        }
+    }
+    return bins;
+}
+
 /**
- * Illuminance on a plane at distance d from a small isotropic source,
- * at radial offset r (validation V1): E = Φv d / (4π (d² + r²)^{3/2}).
- * Averaged over the bins the readout calls "centre".
+ * The average over the readout's centre bins of an illuminance that depends
+ * on the distance r (mm) from the plane's centre, each bin sampled 4 × 4 for
+ * the curvature of E(r): the analytic counterpart of `centreLux`.
  */
-export function isotropicCentreLux(luminousLm: number, sensor: PlaneSensorSpec, distanceMm: number): number {
+export function planeCentreAverage(sensor: PlaneSensorSpec, illuminance: (rMm: number) => number): number {
     const [binsU, binsV] = sensor.bins;
     const binU = sensor.sizeMm[0] / binsU;
     const binV = sensor.sizeMm[1] / binsV;
-    const d = distanceMm * 1e-3;
     let total = 0;
     let count = 0;
     for (const u of centreIndices(binsU)) {
         for (const v of centreIndices(binsV)) {
-            // Midpoint of the bin, sampled 4 × 4 for the curvature of E(r).
             for (let su = 0; su < 4; su++) {
                 for (let sv = 0; sv < 4; sv++) {
-                    const x = ((u + (su + 0.5) / 4) * binU - sensor.sizeMm[0] / 2) * 1e-3;
-                    const y = ((v + (sv + 0.5) / 4) * binV - sensor.sizeMm[1] / 2) * 1e-3;
-                    total += (luminousLm * d) / (4 * Math.PI * (d * d + x * x + y * y) ** 1.5);
+                    const x = (u + (su + 0.5) / 4) * binU - sensor.sizeMm[0] / 2;
+                    const y = (v + (sv + 0.5) / 4) * binV - sensor.sizeMm[1] / 2;
+                    total += illuminance(Math.hypot(x, y));
                     count += 1;
                 }
             }

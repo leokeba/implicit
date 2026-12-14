@@ -1,4 +1,4 @@
-import { analytic, defineStudy, plane, sphereSource } from 'implicit/study';
+import { analytic, defineStudy, plane, planck, planeReadout, planeSensor, sphereSource } from 'implicit/study';
 
 // Validation V1 (OPTICS-PLAN.md section 6): a small isotropic source over an
 // absorbing plane, nothing else in the world. Run it after any change under
@@ -22,35 +22,37 @@ export default defineStudy({
             emitter: sphereSource({
                 center: [0, 0, 0],
                 radiusMm: 1,
-                temperatureK: params.temperatureK,
-                electricalW: 25,
-                radiatedFraction: 0.9,
+                spectrum: planck(params.temperatureK),
+                power: { electricalW: 25, radiatedFraction: 0.9 },
             }),
-            sensor: plane({
-                center: [0, -params.distanceMm, 0],
-                normal: [0, 1, 0],
-                sizeMm: [params.sizeMm, params.sizeMm],
-                bins: [params.bins, params.bins],
-            }),
+            sensors: [
+                plane({
+                    center: [0, -params.distanceMm, 0],
+                    normal: [0, 1, 0],
+                    sizeMm: [params.sizeMm, params.sizeMm],
+                    bins: [params.bins, params.bins],
+                }),
+            ],
             trace: { photonBudget: params.photonBudgetM * 1e6, seed: params.seed },
         };
     },
 
     checks({ params, world, readout, emission }) {
+        const receiver = planeReadout(readout, 'receiver');
         const fraction = analytic.isotropicRectangleFraction(params.sizeMm, params.sizeMm, params.distanceMm);
         return [
             {
                 label: 'Centre illuminance',
-                expected: analytic.isotropicCentreLux(emission.luminousLm, world.sensor, params.distanceMm),
-                measured: readout.centreLux,
-                sigma: readout.centreLuxSigma,
+                expected: analytic.isotropicCentreLux(emission.luminousLm, planeSensor(world, 'receiver'), params.distanceMm),
+                measured: receiver.centreLux,
+                sigma: receiver.centreLuxSigma,
                 unit: 'lx',
             },
             {
                 label: 'Flux on the receiver',
                 expected: emission.luminousLm * fraction,
-                measured: readout.sensorLm,
-                sigma: readout.sensorLmSigma,
+                measured: receiver.lumens,
+                sigma: receiver.lumensSigma,
                 unit: 'lm',
             },
         ];

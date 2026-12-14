@@ -6,11 +6,14 @@ precision highp sampler2D;
 // Trace pass (OPTICS-PLAN.md section 4.9): one fragment is one photon. It
 // leaves the emitter with one wavelength, bounces off the body up to
 // uOptMaxBounces times and ends in exactly one terminal event, written as
-// (sensor u, sensor v, event kind, wavelength in nm).
+// (sensor u, sensor v, event code, wavelength in nm). The code packs the
+// event kind and the sensor: kind + 16 · (sensor index + 1), 0 for none.
 //
 // Everything is in millimetres, y up. The body is the followed geometry
-// module, sphere-traced; the emitter, the sensor and the world boundary are
-// intersected analytically.
+// module, sphere-traced; the emitter, the sensor planes and the world
+// boundary are intersected analytically. A photon crossing the boundary
+// lands on the far-field sensor, when the world has one, binned by its
+// direction in C-γ: u = C / 360° from +X towards +Z, v = γ / 180° from −Y.
 
 __GEOMETRY_GLSL__
 
@@ -27,6 +30,8 @@ const float OPT_INF = 1e30;
 const int OPT_MAX_STEPS = 768;
 const float OPT_HIT_EPS = 0.002;   // mm
 const float OPT_RAY_EPS = 1e-4;    // mm, minimum analytic hit distance
+const float OPT_SENSOR_STRIDE = 16.0;
+#define OPT_MAX_PLANES 4
 
 uniform int uOptSeed;
 uniform int uOptBatch;
@@ -36,16 +41,20 @@ uniform sampler2D uOptSpectrumCdf;    // BAND_BINS + 1 texels, R32F
 uniform float uOptBandMinNm;
 uniform int uOptBandBins;
 
-uniform int uOptEmitterKind;          // 0 tube, 1 sphere
-uniform vec3 uOptEmitterA;            // tube start, or sphere centre
+uniform int uOptEmitterKind;          // 0 tube, 1 sphere, 2 disc
+uniform vec3 uOptEmitterA;            // tube start, or sphere / disc centre
 uniform vec3 uOptEmitterB;            // tube end
+uniform vec3 uOptEmitterNormal;       // disc front
 uniform float uOptEmitterRadius;
 
-uniform vec3 uOptSensorCenter;
-uniform vec3 uOptSensorNormal;
-uniform vec3 uOptSensorU;
-uniform vec3 uOptSensorV;
-uniform vec2 uOptSensorHalfSize;
+uniform int uOptPlaneCount;
+uniform int uOptPlaneSensor[OPT_MAX_PLANES];  // index in the world's sensors
+uniform vec3 uOptPlaneCenter[OPT_MAX_PLANES];
+uniform vec3 uOptPlaneNormal[OPT_MAX_PLANES];
+uniform vec3 uOptPlaneU[OPT_MAX_PLANES];
+uniform vec3 uOptPlaneV[OPT_MAX_PLANES];
+uniform vec2 uOptPlaneHalfSize[OPT_MAX_PLANES];
+uniform int uOptFarFieldSensor;               // index in the world's sensors, -1 for none
 
 uniform float uOptBodyScale;          // module units to mm
 uniform vec3 uOptBodyMin;             // mm
@@ -133,6 +142,17 @@ void optEmit(out vec3 origin, out vec3 direction) {
         direction = optCosineDirection(n);
         return;
     }
+    if (uOptEmitterKind == 2) {
+        // Area-uniform on the disc, Lambertian about its front normal.
+        vec3 t;
+        vec3 b;
+        optBasis(uOptEmitterNormal, t, b);
+        float r = uOptEmitterRadius * sqrt(optRandom());
+        float phi = 2.0 * OPT_PI * optRandom();
+        origin = uOptEmitterA + (t * cos(phi) + b * sin(phi)) * r;
+        direction = optCosineDirection(uOptEmitterNormal);
+        return;
+    }
     // Tube side, area-uniform; the end caps are negligible for a wire.
     vec3 axis = uOptEmitterB - uOptEmitterA;
     vec3 w = normalize(axis);
@@ -148,25 +168,58 @@ void optEmit(out vec3 origin, out vec3 direction) {
 
 // --- Analytic intersections --------------------------------------------------
 
-float optSensorHit(vec3 ro, vec3 rd, out vec2 uv) {
-    float denom = dot(rd, uOptSensorNormal);
-    if (abs(denom) < 1e-9) {
-        return OPT_INF;
+// The nearest sensor plane hit; `sensor` is its index in the world's sensors.
+float optSensorHit(vec3 ro, vec3 rd, out vec2 uv, out int sensor) {
+    float best = OPT_INF;
+    sensor = -1;
+    uv = vec2(0.0);
+    for (int i = 0; i < OPT_MAX_PLANES; i++) {
+        if (i >= uOptPlaneCount) {
+            break;
+        }
+        float denom = dot(rd, uOptPlaneNormal[i]);
+        if (abs(denom) < 1e-9) {
+            continue;
+        }
+        float t = dot(uOptPlaneCenter[i] - ro, uOptPlaneNormal[i]) / denom;
+        if (t <= OPT_RAY_EPS || t >= best) {
+            continue;
+        }
+        vec3 local = ro + rd * t - uOptPlaneCenter[i];
+        vec2 q = vec2(dot(local, uOptPlaneU[i]), dot(local, uOptPlaneV[i])) / uOptPlaneHalfSize[i];
+        if (abs(q.x) > 1.0 || abs(q.y) > 1.0) {
+            continue;
+        }
+        best = t;
+        uv = q * 0.5 + 0.5;
+        sensor = uOptPlaneSensor[i];
     }
-    float t = dot(uOptSensorCenter - ro, uOptSensorNormal) / denom;
-    if (t <= OPT_RAY_EPS) {
-        return OPT_INF;
-    }
-    vec3 local = ro + rd * t - uOptSensorCenter;
-    vec2 q = vec2(dot(local, uOptSensorU), dot(local, uOptSensorV)) / uOptSensorHalfSize;
-    if (abs(q.x) > 1.0 || abs(q.y) > 1.0) {
-        return OPT_INF;
-    }
-    uv = q * 0.5 + 0.5;
-    return t;
+    return best;
+}
+
+/** C-γ coordinates of a direction, both as fractions of their full range. */
+vec2 optFarFieldUv(vec3 rd) {
+    float gamma = acos(clamp(-rd.y, -1.0, 1.0));
+    float c = atan(rd.z, rd.x);
+    c = c < 0.0 ? c + 2.0 * OPT_PI : c;
+    return vec2(c / (2.0 * OPT_PI), gamma / OPT_PI);
+}
+
+float optEventCode(float kind, int sensor) {
+    return kind + OPT_SENSOR_STRIDE * float(sensor + 1);
 }
 
 float optEmitterHit(vec3 ro, vec3 rd) {
+    if (uOptEmitterKind == 2) {
+        // The disc is opaque from both sides.
+        float denom = dot(rd, uOptEmitterNormal);
+        if (abs(denom) < 1e-9) {
+            return OPT_INF;
+        }
+        float t = dot(uOptEmitterA - ro, uOptEmitterNormal) / denom;
+        vec3 local = ro + rd * t - uOptEmitterA;
+        return t > OPT_RAY_EPS && dot(local, local) <= uOptEmitterRadius * uOptEmitterRadius ? t : OPT_INF;
+    }
     if (uOptEmitterKind == 1) {
         vec3 oc = ro - uOptEmitterA;
         float b = dot(oc, rd);
@@ -308,23 +361,24 @@ void main() {
     optEmit(ro, rd);
 
     for (int bounce = 0; bounce <= uOptMaxBounces; bounce++) {
-        vec2 uv = vec2(0.0);
-        float tSensor = optSensorHit(ro, rd, uv);
+        vec2 uv;
+        int sensor;
+        float tSensor = optSensorHit(ro, rd, uv, sensor);
         // A photon leaving the emitter cannot re-hit it straight away (the
-        // tube and the sphere are convex); later segments can.
+        // tube, the sphere and the disc are convex); later segments can.
         float tEmitter = bounce == 0 ? OPT_INF : optEmitterHit(ro, rd);
         float tWorld = optWorldExit(ro, rd);
         float tLimit = min(min(tSensor, tEmitter), tWorld);
 
         float tBody = optTraceBody(ro, rd, tLimit);
         if (tBody < 0.0) {
-            outEvent = vec4(0.0, 0.0, OPT_EVENT_LOST, lambda);
+            outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_LOST, -1), lambda);
             return;
         }
         if (tBody < tLimit) {
             vec3 p = ro + rd * tBody;
             if (uOptMaterial == 0 || optRandom() >= uOptReflectance) {
-                outEvent = vec4(0.0, 0.0, OPT_EVENT_BODY, lambda);
+                outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_BODY, -1), lambda);
                 return;
             }
             vec3 n = optBodyNormal(p);
@@ -334,15 +388,15 @@ void main() {
             continue;
         }
         if (tSensor <= tLimit && tSensor < OPT_INF) {
-            outEvent = vec4(uv, OPT_EVENT_SENSOR, lambda);
+            outEvent = vec4(uv, optEventCode(OPT_EVENT_SENSOR, sensor), lambda);
             return;
         }
         if (tEmitter <= tLimit && tEmitter < OPT_INF) {
-            outEvent = vec4(0.0, 0.0, OPT_EVENT_EMITTER, lambda);
+            outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_EMITTER, -1), lambda);
             return;
         }
-        outEvent = vec4(0.0, 0.0, OPT_EVENT_ESCAPED, lambda);
+        outEvent = vec4(optFarFieldUv(rd), optEventCode(OPT_EVENT_ESCAPED, uOptFarFieldSensor), lambda);
         return;
     }
-    outEvent = vec4(0.0, 0.0, OPT_EVENT_BOUNCES, lambda);
+    outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_BOUNCES, -1), lambda);
 }

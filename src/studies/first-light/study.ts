@@ -1,18 +1,18 @@
-import { absorber, defineStudy, filament, followedScene, lambert, mirror, plane, sphereSource, type Vec3 } from 'implicit/study';
+import { absorber, defineStudy, farField, filament, followedScene, lambert, led, mirror, plane, planck, sphereSource, type Vec3 } from 'implicit/study';
 
 // The brief's light-trap benchmark with the scene workbench supplying the
-// enclosure: one grey-body source inside (or near) the followed scene, one
-// receiver plane at a distance from the source.
+// enclosure: one source inside (or near) the followed scene, one receiver
+// plane at a distance from the source, and the far field around it all.
 export default defineStudy({
     title: 'First light',
-    description: 'A filament or small sphere placed relative to the open scene, and one receiver plane.',
+    description: 'A filament, small sphere or LED die placed relative to the open scene, one receiver plane, and the far-field intensity distribution.',
 
     params: {
         bodyForm: { default: 0, options: ['Printed wall', 'Solid', 'Nothing'], label: 'Scene as', section: 'Body', description: 'Printed wall: the vase-mode bead around the surface, clipped to the print height, plus solid bottom layers if any.' },
         material: { default: 0, options: ['Absorber', 'Diffuse (Lambert)', 'Mirror'], label: 'Material', section: 'Body' },
         reflectance: { default: 0.8, min: 0, max: 1, step: 0.01, label: 'Reflectance', section: 'Body', description: 'Used by the diffuse and mirror materials.' },
 
-        sourceKind: { default: 0, options: ['Straight filament', 'Small sphere'], label: 'Source', section: 'Source' },
+        sourceKind: { default: 0, options: ['Straight filament', 'Small sphere', 'LED die'], label: 'Source', section: 'Source' },
         sourceX: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset X', section: 'Source', description: 'From the centre of the scene bounds.' },
         sourceY: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset Y', section: 'Source' },
         sourceZ: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset Z', section: 'Source' },
@@ -23,6 +23,10 @@ export default defineStudy({
         temperatureK: { default: 2700, min: 1500, max: 3600, step: 50, unit: 'K', label: 'Temperature', section: 'Source' },
         electricalW: { default: 25, min: 0.1, max: 500, step: 0.5, unit: 'W', label: 'Electrical power', section: 'Source' },
         radiatedFraction: { default: 0.9, min: 0.01, max: 1, step: 0.01, label: 'Radiated share', section: 'Source', description: 'Share of the electrical power radiated (all wavelengths); the rest is conducted away.' },
+        ledFacing: { default: 0, options: ['Down', 'Up', 'Sideways (+X)'], label: 'LED faces', section: 'LED' },
+        ledDiameterMm: { default: 2, min: 0.2, max: 30, step: 0.1, unit: 'mm', label: 'Die Ø', section: 'LED' },
+        ledCct: { default: 2700, min: 2200, max: 6500, step: 100, unit: 'K', label: 'CCT', section: 'LED' },
+        ledLumens: { default: 800, min: 1, max: 20000, step: 10, unit: 'lm', label: 'Luminous flux', section: 'LED' },
 
         receiverSide: { default: 0, options: ['Below', 'Above', 'Beside (+X)'], label: 'Receiver', section: 'Receiver' },
         receiverDistanceMm: { default: 150, min: 5, max: 3000, step: 1, unit: 'mm', label: 'Distance', section: 'Receiver', description: 'From the source to the receiver plane.' },
@@ -41,22 +45,22 @@ export default defineStudy({
             scene.centerMm[1] + params.sourceY,
             scene.centerMm[2] + params.sourceZ,
         ];
-        const power = {
-            temperatureK: params.temperatureK,
-            electricalW: params.electricalW,
-            radiatedFraction: params.radiatedFraction,
-        };
+        const power = { electricalW: params.electricalW, radiatedFraction: params.radiatedFraction };
 
         const half = params.filamentLengthMm / 2;
         const axis: Vec3 = params.filamentAxis === 1 ? [1, 0, 0] : [0, 1, 0];
-        const emitter = params.sourceKind === 1
-            ? sphereSource({ center: source, radiusMm: params.sphereRadiusMm, ...power })
-            : filament.straight({
-                from: [source[0] - axis[0] * half, source[1] - axis[1] * half, source[2] - axis[2] * half],
-                to: [source[0] + axis[0] * half, source[1] + axis[1] * half, source[2] + axis[2] * half],
-                wireDiameterMm: params.wireDiameterMm,
-                ...power,
-            });
+        const facing: Vec3 = params.ledFacing === 1 ? [0, 1, 0] : params.ledFacing === 2 ? [1, 0, 0] : [0, -1, 0];
+        const emitter = params.sourceKind === 2
+            ? led.die({ center: source, normal: facing, diameterMm: params.ledDiameterMm, cct: params.ledCct, power: { luminousLm: params.ledLumens } })
+            : params.sourceKind === 1
+                ? sphereSource({ center: source, radiusMm: params.sphereRadiusMm, spectrum: planck(params.temperatureK), power })
+                : filament.straight({
+                    from: [source[0] - axis[0] * half, source[1] - axis[1] * half, source[2] - axis[2] * half],
+                    to: [source[0] + axis[0] * half, source[1] + axis[1] * half, source[2] + axis[2] * half],
+                    wireDiameterMm: params.wireDiameterMm,
+                    temperatureK: params.temperatureK,
+                    power,
+                });
 
         const d = params.receiverDistanceMm;
         const [center, normal]: [Vec3, Vec3] = params.receiverSide === 1
@@ -74,12 +78,15 @@ export default defineStudy({
         return {
             body: params.bodyForm === 2 ? null : followedScene({ form: params.bodyForm === 1 ? 'solid' : 'printed', material }),
             emitter,
-            sensor: plane({
-                center,
-                normal,
-                sizeMm: [params.receiverSizeMm, params.receiverSizeMm],
-                bins: [params.receiverBins, params.receiverBins],
-            }),
+            sensors: [
+                plane({
+                    center,
+                    normal,
+                    sizeMm: [params.receiverSizeMm, params.receiverSizeMm],
+                    bins: [params.receiverBins, params.receiverBins],
+                }),
+                farField(),
+            ],
             trace: {
                 maxBounces: params.maxBounces,
                 photonBudget: params.photonBudgetM * 1e6,

@@ -18,16 +18,17 @@ import type {
     GeometryValues,
     Vec3,
 } from './geometry/contract';
-import { SensorAccumulator } from './sensors/accumulator';
+import { TallyAccumulator } from './sensors/accumulator';
+import { layoutAtlas } from './sensors/atlas';
 import { renderFalseColour, type MapScale } from './sensors/false-colour';
-import { readSensor, type EmissionSummary, type SensorReadout } from './sensors/readout';
-import { greyBodySpectrum } from './spectra/spectra';
+import { readWorld, type PlaneReadout, type SensorReadout, type WorldReadout } from './sensors/readout';
 import type { StudyCatalog, StudyEntry } from './study/catalog';
 import { clampStudyParam, resolveStudyParams, type StudyParamSpec, type StudyParamValues } from './study/params';
 import { normalizeStudyWorld, type StudySceneInfo } from './study/runtime';
 import { LightTracer, PHOTONS_PER_BATCH, type OverlayCamera, type TraceBody } from './tracer/light-tracer';
 import { composeTraceFragmentSource, traceProgramKey } from './world/compose';
-import type { BodyFormRequest, LightWorld } from './world/types';
+import { emissionSpectrum, emissionSummary, spectrumKey, type EmissionSummary } from './world/emission';
+import type { BodyFormRequest, LightWorld, PlaneSensorSpec, SensorSpec } from './world/types';
 
 export interface LightSessionHost {
     studies: StudyCatalog;
@@ -56,6 +57,25 @@ export interface StudyOption {
     error: string | null;
 }
 
+/** One study's run in the validation suite. */
+export interface SuiteEntry {
+    id: string;
+    title: string;
+    status: 'pending' | 'running' | 'passed' | 'failed' | 'error';
+    checks: CheckResult[];
+    message: string | null;
+}
+
+export interface SuiteState {
+    running: boolean;
+    entries: SuiteEntry[];
+}
+
+/** Studies whose id starts with this make up the validation suite. */
+export const VALIDATION_PREFIX = 'validation-';
+/** A check passes within this many standard errors. */
+export const CHECK_TOLERANCE_SIGMA = 3;
+
 export interface LightSessionState {
     status: LightSessionStatus;
     message: string;
@@ -69,15 +89,19 @@ export interface LightSessionState {
     geometryTitle: string | null;
     geometryHash: string | null;
     emission: EmissionSummary | null;
-    readout: SensorReadout | null;
+    readout: WorldReadout | null;
     photonBudget: number;
     photonsPerSecond: number;
     scale: MapScale;
     checks: CheckResult[];
     /** Set when the study's checks() threw; tracing goes on. */
     checksError: string | null;
-    /** The receiver's axes and size, for labelling the map. */
-    sensor: { uAxis: Vec3; vAxis: Vec3; sizeMm: [number, number] } | null;
+    /** The world's sensors, as built. */
+    sensors: SensorSpec[];
+    /** The sensor the panel shows (and whose plane carries the viewport map). */
+    selectedSensorId: string | null;
+    /** The validation suite's progress and results, once started. */
+    suite: SuiteState | null;
     /** Increments whenever `mapPixels()` changes. */
     mapVersion: number;
 }
@@ -121,9 +145,9 @@ export class LightSession {
     private worldCenter: Vec3 = [0, 0, 0];
     private worldRadius = 1;
     private emission: EmissionSummary | null = null;
-    private spectrumKey: number | null = null;
+    private spectrumKey: string | null = null;
 
-    private accumulator: SensorAccumulator | null = null;
+    private accumulator: TallyAccumulator | null = null;
     private batchIndex = 0;
     private photonsSinceFold = 0;
     private lastFoldMs = 0;
@@ -132,6 +156,12 @@ export class LightSession {
     private paused = false;
     private pixels: Uint8ClampedArray | null = null;
     private overlayKey = '';
+
+    /** The suite's queue, the study it is on, and where to return afterwards. */
+    private suiteQueue: string[] = [];
+    private suiteCurrent: string | null = null;
+    private suiteRunStarted = false;
+    private suiteReturnTo: string | null = null;
 
     constructor(private readonly host: LightSessionHost) {
         this.state = {
@@ -153,7 +183,9 @@ export class LightSession {
             scale: 'linear',
             checks: [],
             checksError: null,
-            sensor: null,
+            sensors: [],
+            selectedSensorId: null,
+            suite: null,
             mapVersion: 0,
         };
     }
@@ -223,17 +255,124 @@ export class LightSession {
     // --- Studies and parameters --------------------------------------------------
 
     public selectStudy(id: string): void {
-        if (id === this.study?.id) {
+        if (id === this.study?.id || this.suiteCurrent) {
             return;
         }
         storeStudyId(id);
         this.onCatalog(this.catalogEntries, id);
     }
 
+    public selectSensor(id: string): void {
+        if (id === this.state.selectedSensorId || !this.state.sensors.some((sensor) => sensor.id === id)) {
+            return;
+        }
+        this.publish({ selectedSensorId: id });
+        this.refreshPixels();
+    }
+
+    // --- Validation suite ----------------------------------------------------------
+
+    /**
+     * Runs every `validation-*` study in turn, each with its committed
+     * defaults (session overrides are set aside) to its photon budget, and
+     * collects the checks (OPTICS-PLAN.md section 6). Returns to the study
+     * that was open when it finishes.
+     */
+    public runValidationSuite(): void {
+        const ids = this.catalogEntries.map((entry) => entry.id).filter((id) => id.startsWith(VALIDATION_PREFIX));
+        if (ids.length === 0 || this.suiteCurrent) {
+            return;
+        }
+        this.suiteReturnTo = this.study?.id ?? null;
+        this.suiteQueue = [...ids];
+        this.paused = false;
+        this.publish({
+            suite: {
+                running: true,
+                entries: ids.map((id) => ({
+                    id,
+                    title: this.catalogEntries.find((entry) => entry.id === id)?.title ?? id,
+                    status: 'pending',
+                    checks: [],
+                    message: null,
+                })),
+            },
+        });
+        this.advanceSuite();
+    }
+
+    public stopValidationSuite(): void {
+        if (!this.suiteCurrent) {
+            return;
+        }
+        this.updateSuiteEntry(this.suiteCurrent, { status: 'error', message: 'Stopped.' });
+        this.suiteQueue = [];
+        this.finishSuite();
+    }
+
+    private advanceSuite(): void {
+        const next = this.suiteQueue.shift();
+        if (next === undefined) {
+            this.finishSuite();
+            return;
+        }
+        this.suiteCurrent = next;
+        this.suiteRunStarted = false;
+        this.updateSuiteEntry(next, { status: 'running' });
+        this.onCatalog(this.catalogEntries, next);
+    }
+
+    private finishSuite(): void {
+        const returnTo = this.suiteReturnTo;
+        this.suiteCurrent = null;
+        this.suiteReturnTo = null;
+        if (this.state.suite) {
+            this.publish({ suite: { ...this.state.suite, running: false } });
+        }
+        this.onCatalog(this.catalogEntries, returnTo ?? undefined);
+    }
+
+    /** Called every frame while the suite runs: records the current study once it is done or broken. */
+    private pollSuite(status: LightSessionStatus): void {
+        const id = this.suiteCurrent;
+        if (!id) {
+            return;
+        }
+        if (status === 'error') {
+            this.updateSuiteEntry(id, { status: 'error', message: this.statusMessage() });
+            this.advanceSuite();
+            return;
+        }
+        if (status !== 'done' || !this.suiteRunStarted) {
+            return;
+        }
+        const { checks, checksError } = this.state;
+        const passed = !checksError && checks.length > 0 && checks.every((check) => Math.abs(check.deviationSigma) <= CHECK_TOLERANCE_SIGMA);
+        this.updateSuiteEntry(id, {
+            status: passed ? 'passed' : 'failed',
+            checks,
+            message: checksError ?? (checks.length === 0 ? 'The study declares no checks.' : null),
+        });
+        this.advanceSuite();
+    }
+
+    private updateSuiteEntry(id: string, patch: Partial<SuiteEntry>): void {
+        const suite = this.state.suite;
+        if (!suite) {
+            return;
+        }
+        this.publish({
+            suite: {
+                ...suite,
+                entries: suite.entries.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
+            },
+        });
+    }
+
     public setParam(key: string, value: number): void {
         const spec = this.paramSpecs().find((candidate) => candidate.key === key);
         const overrides = this.overrides();
-        if (!spec || !overrides) {
+        if (!spec || !overrides || this.suiteCurrent) {
             return;
         }
         const clamped = clampStudyParam(spec, value);
@@ -309,6 +448,11 @@ export class LightSession {
         return this.study ? this.overridesByStudy.get(this.study.id) ?? null : null;
     }
 
+    /** What the run uses: the session's overrides, or none while the suite runs. */
+    private activeOverrides(): StudyParamValues {
+        return this.suiteCurrent ? {} : this.overrides() ?? {};
+    }
+
     private paramSpecs(): StudyParamSpec[] {
         return this.study?.definition?.params ?? [];
     }
@@ -328,55 +472,87 @@ export class LightSession {
         this.resetAccumulation();
     }
 
-    /** The current map as RGBA8 pixels, row-major with v rows of u bins. */
+    /** The selected plane's map as RGBA8 pixels, row-major with v rows of u bins. */
     public mapPixels(): { pixels: Uint8ClampedArray; width: number; height: number } | null {
-        const readout = this.state.readout;
+        const readout = this.selectedPlaneReadout();
         if (!this.pixels || !readout) {
             return null;
         }
         return { pixels: this.pixels, width: readout.binsU, height: readout.binsV };
     }
 
-    /** The map as CSV with a reproducibility header (OPTICS-PLAN.md section 4.12). */
-    public exportCsv(): string | null {
-        const readout = this.state.readout;
+    private selectedReadout(): SensorReadout | null {
+        return this.state.readout?.sensors.find((sensor) => sensor.id === this.state.selectedSensorId) ?? null;
+    }
+
+    private selectedPlaneReadout(): PlaneReadout | null {
+        const readout = this.selectedReadout();
+        return readout?.kind === 'plane' ? readout : null;
+    }
+
+    private selectedPlaneSpec(): PlaneSensorSpec | null {
+        const sensor = this.world?.sensors.find((candidate) => candidate.id === this.state.selectedSensorId);
+        return sensor?.kind === 'plane' ? sensor : null;
+    }
+
+    /**
+     * The selected sensor as CSV with a reproducibility header (OPTICS-PLAN.md
+     * section 4.12): a plane's bins in lx, or the far field's in cd.
+     */
+    public exportCsv(): { name: string; csv: string } | null {
         const world = this.world;
-        if (!readout || !world) {
+        const readout = this.selectedReadout();
+        const sensor = world?.sensors.find((candidate) => candidate.id === readout?.id);
+        if (!world || !readout || !sensor || !this.state.readout) {
             return null;
         }
-        const { sensor } = world;
         const lines = [
             '# implicit light study',
             `# study = ${this.study?.id ?? 'none'} (${this.state.studyTitle})`,
             ...(this.study?.files ?? []).map((file) => `# study_file = studies/${this.study?.id}/${file.name} fnv1a:${file.hash}`),
             `# params = ${JSON.stringify(this.state.params)}`,
-            `# overrides = ${JSON.stringify(this.overrides() ?? {})}`,
+            `# overrides = ${JSON.stringify(this.activeOverrides())}`,
             `# geometry = ${world.body && this.module ? `${this.module.id} ${this.module.hash} (${world.body.form})` : 'none'}`,
             `# geometry_uniforms = ${world.body && this.module ? JSON.stringify(this.module.uniforms) : '{}'}`,
-            `# photons = ${readout.photons}`,
+            `# photons = ${this.state.readout.photons}`,
             `# seed = ${world.trace.seed}`,
+            `# emitter = ${JSON.stringify(world.emitter)}`,
             `# emitted_in_band_w = ${this.emission?.inBandW ?? 0}`,
             `# emitted_lm = ${this.emission?.luminousLm ?? 0}`,
-            `# sensor_center_mm = ${sensor.center.join(' ')}`,
-            `# sensor_u_axis = ${sensor.uAxis.join(' ')}`,
-            `# sensor_v_axis = ${sensor.vAxis.join(' ')}`,
-            'u_mm,v_mm,lux,relative_error',
+            `# sensor = ${JSON.stringify(sensor)}`,
         ];
-        const binU = sensor.sizeMm[0] / readout.binsU;
-        const binV = sensor.sizeMm[1] / readout.binsV;
-        for (let v = 0; v < readout.binsV; v++) {
-            for (let u = 0; u < readout.binsU; u++) {
-                const bin = v * readout.binsU + u;
-                const error = readout.relativeError[bin];
-                lines.push([
-                    ((u + 0.5) * binU - sensor.sizeMm[0] / 2).toFixed(3),
-                    ((v + 0.5) * binV - sensor.sizeMm[1] / 2).toFixed(3),
-                    readout.lux[bin].toPrecision(6),
-                    Number.isFinite(error) ? error.toPrecision(4) : '',
-                ].join(','));
+        if (readout.kind === 'plane' && sensor.kind === 'plane') {
+            lines.push('u_mm,v_mm,lux,relative_error');
+            const binU = sensor.sizeMm[0] / readout.binsU;
+            const binV = sensor.sizeMm[1] / readout.binsV;
+            for (let v = 0; v < readout.binsV; v++) {
+                for (let u = 0; u < readout.binsU; u++) {
+                    const bin = v * readout.binsU + u;
+                    lines.push([
+                        ((u + 0.5) * binU - sensor.sizeMm[0] / 2).toFixed(3),
+                        ((v + 0.5) * binV - sensor.sizeMm[1] / 2).toFixed(3),
+                        readout.lux[bin].toPrecision(6),
+                        formatError(readout.relativeError[bin]),
+                    ].join(','));
+                }
+            }
+        } else if (readout.kind === 'farField') {
+            lines.push('gamma_from_deg,gamma_to_deg,c_from_deg,c_to_deg,candela,relative_error');
+            for (let row = 0; row < readout.gammaBins; row++) {
+                for (let column = 0; column < readout.cBins; column++) {
+                    const bin = row * readout.cBins + column;
+                    lines.push([
+                        formatNumber(row * readout.gammaStepDeg),
+                        formatNumber((row + 1) * readout.gammaStepDeg),
+                        formatNumber(column * readout.cStepDeg),
+                        formatNumber((column + 1) * readout.cStepDeg),
+                        readout.candela[bin].toPrecision(6),
+                        formatError(readout.relativeError[bin]),
+                    ].join(','));
+                }
             }
         }
-        return `${lines.join('\n')}\n`;
+        return { name: `light-${this.study?.id ?? 'study'}-${readout.id}.csv`, csv: `${lines.join('\n')}\n` };
     }
 
     // --- World ----------------------------------------------------------------------
@@ -393,7 +569,7 @@ export class LightSession {
             this.publish({ status: 'error', message: this.studyError, paramSpecs: [], params: {}, overriddenKeys: [], checks: [] });
             return;
         }
-        const overrides = this.overrides() ?? {};
+        const overrides = this.activeOverrides();
         const params = resolveStudyParams(definition.params, overrides);
         this.publish({ params, paramSpecs: definition.params, overriddenKeys: Object.keys(overrides) });
         if (!this.module) {
@@ -432,31 +608,36 @@ export class LightSession {
             : null;
         this.updateWorldBounds(world, world.body ? boundsMm : null);
 
-        const emitter = world.emitter;
-        const spectrum = greyBodySpectrum(emitter.temperatureK);
-        if (this.spectrumKey !== emitter.temperatureK) {
-            this.tracer.setSpectrum(spectrum.cdf);
-            this.spectrumKey = emitter.temperatureK;
+        const key = spectrumKey(world.emitter.spectrum);
+        if (this.spectrumKey !== key) {
+            this.tracer.setSpectrum(emissionSpectrum(world.emitter.spectrum).cdf);
+            this.spectrumKey = key;
         }
-        const inBandW = emitter.electricalW * emitter.radiatedFraction * spectrum.inBandFraction;
-        this.emission = {
-            inBandW,
-            luminousLm: inBandW * spectrum.inBandEfficacy,
-            inBandFraction: spectrum.inBandFraction,
-        };
+        this.emission = emissionSummary(world.emitter);
 
         const traceModule = world.body ? this.module : null;
         // A failed compile is retried with whatever source comes next.
         this.compileError = null;
         this.tracer.requestTraceProgram(traceProgramKey(traceModule), composeTraceFragmentSource(traceModule));
 
-        this.tracer.setSensorBins(world.sensor.bins[0], world.sensor.bins[1]);
+        try {
+            this.tracer.setAtlasLayout(layoutAtlas(world.sensors));
+        } catch (error) {
+            this.studyError = `studies/${this.study?.id}: ${error instanceof Error ? error.message : String(error)}`;
+            this.dropWorld();
+            this.publish({ status: 'error', message: this.studyError, checks: [] });
+            return;
+        }
+        const selected = world.sensors.some((sensor) => sensor.id === this.state.selectedSensorId)
+            ? this.state.selectedSensorId
+            : world.sensors[0]?.id ?? null;
         this.publish({
             geometryTitle: this.module.title,
             geometryHash: this.module.hash,
             emission: this.emission,
             photonBudget: world.trace.photonBudget,
-            sensor: { uAxis: world.sensor.uAxis, vAxis: world.sensor.vAxis, sizeMm: world.sensor.sizeMm },
+            sensors: world.sensors,
+            selectedSensorId: selected,
         });
         this.resetAccumulation();
     }
@@ -495,16 +676,25 @@ export class LightSession {
         if (bodyBoundsMm) {
             points.push(bodyBoundsMm.min, bodyBoundsMm.max);
         }
-        const { emitter, sensor } = world;
+        const { emitter } = world;
         if (emitter.kind === 'tube') {
             points.push(emitter.a, emitter.b);
         } else {
-            points.push(emitter.center);
+            const r = emitter.radiusMm;
+            points.push(
+                [emitter.center[0] - r, emitter.center[1] - r, emitter.center[2] - r],
+                [emitter.center[0] + r, emitter.center[1] + r, emitter.center[2] + r],
+            );
         }
-        for (const su of [-1, 1]) {
-            for (const sv of [-1, 1]) {
-                points.push([0, 1, 2].map((axis) => sensor.center[axis]
-                    + (sensor.uAxis[axis] * su * sensor.sizeMm[0] + sensor.vAxis[axis] * sv * sensor.sizeMm[1]) / 2) as Vec3);
+        for (const sensor of world.sensors) {
+            if (sensor.kind !== 'plane') {
+                continue;
+            }
+            for (const su of [-1, 1]) {
+                for (const sv of [-1, 1]) {
+                    points.push([0, 1, 2].map((axis) => sensor.center[axis]
+                        + (sensor.uAxis[axis] * su * sensor.sizeMm[0] + sensor.vAxis[axis] * sv * sensor.sizeMm[1]) / 2) as Vec3);
+                }
             }
         }
         const lo: Vec3 = [Infinity, Infinity, Infinity];
@@ -529,15 +719,17 @@ export class LightSession {
         this.pixels = null;
         this.overlayKey = '';
         this.tracer?.clearMap();
-        this.publish({ readout: null, sensor: null, emission: null, photonsPerSecond: 0, checksError: null, mapVersion: this.state.mapVersion + 1 });
+        this.publish({ readout: null, sensors: [], emission: null, photonsPerSecond: 0, checksError: null, mapVersion: this.state.mapVersion + 1 });
     }
 
     private resetAccumulation(): void {
         if (!this.world || !this.tracer) {
             return;
         }
-        const [binsU, binsV] = this.world.sensor.bins;
-        this.accumulator = new SensorAccumulator(binsU, binsV);
+        this.accumulator = new TallyAccumulator(layoutAtlas(this.world.sensors));
+        if (this.suiteCurrent && this.study?.id === this.suiteCurrent) {
+            this.suiteRunStarted = true;
+        }
         this.tracer.clearTallies();
         this.tracer.clearMap();
         this.batchIndex = 0;
@@ -614,6 +806,7 @@ export class LightSession {
         if (status !== this.state.status || (status === 'error' && this.state.message !== this.statusMessage())) {
             this.publish({ status, message: this.statusMessage() });
         }
+        this.pollSuite(status);
 
         if (status === 'tracing' && this.accumulator) {
             // Keep a short queue of submitted frames: grow the per-frame batch
@@ -657,7 +850,7 @@ export class LightSession {
         this.photonsSinceFold = 0;
         this.lastFoldMs = nowMs;
 
-        const readout = readSensor(accumulator, world.sensor, this.emission);
+        const readout = readWorld(accumulator, world, this.emission);
         const elapsedS = Math.max(1e-3, (nowMs - this.runStartMs) / 1000);
         this.publish({
             readout,
@@ -670,18 +863,23 @@ export class LightSession {
     }
 
     private refreshPixels(): void {
-        const readout = this.state.readout;
-        if (!readout || !this.tracer) {
+        const readout = this.selectedPlaneReadout();
+        if (!this.tracer) {
             return;
         }
-        this.pixels = renderFalseColour(readout.lux, readout.binsU, readout.binsV, readout.maxLux, this.state.scale);
-        this.tracer.setMapPixels(this.pixels, readout.binsU, readout.binsV);
+        if (!readout) {
+            this.pixels = null;
+            this.tracer.clearMap();
+        } else {
+            this.pixels = renderFalseColour(readout.lux, readout.binsU, readout.binsV, readout.maxLux, this.state.scale);
+            this.tracer.setMapPixels(this.pixels, readout.binsU, readout.binsV);
+        }
         this.overlayKey = '';
         this.publish({ mapVersion: this.state.mapVersion + 1 });
     }
 
     /** The study's own checks (validation studies), judged in units of σ. */
-    private runChecks(readout: SensorReadout, world: LightWorld): Pick<LightSessionState, 'checks' | 'checksError'> {
+    private runChecks(readout: WorldReadout, world: LightWorld): Pick<LightSessionState, 'checks' | 'checksError'> {
         const checks = this.study?.definition?.checks;
         if (!checks || !this.emission) {
             return { checks: [], checksError: null };
@@ -733,7 +931,7 @@ export class LightSession {
         }
         this.overlayKey = key;
         const mmToScene = 1 / (this.module?.unitsToMm ?? 1);
-        tracer.drawOverlay(camera, world, mmToScene);
+        tracer.drawOverlay(camera, world, this.selectedPlaneSpec(), mmToScene);
     }
 
     private fail(message: string): void {
@@ -747,6 +945,10 @@ function scaleBounds(bounds: GeometryBounds, scale: number): GeometryBounds {
         min: [bounds.min[0] * scale, bounds.min[1] * scale, bounds.min[2] * scale],
         max: [bounds.max[0] * scale, bounds.max[1] * scale, bounds.max[2] * scale],
     };
+}
+
+function formatError(error: number): string {
+    return Number.isFinite(error) ? error.toPrecision(4) : '';
 }
 
 function formatNumber(value: number): string {

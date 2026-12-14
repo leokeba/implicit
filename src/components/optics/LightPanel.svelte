@@ -51,10 +51,15 @@
         return [...groups.entries()];
     });
 
-    const readout = $derived(view?.readout ?? null);
+    const worldReadout = $derived(view?.readout ?? null);
+    const selectedSensor = $derived(view?.sensors.find((sensor) => sensor.id === view?.selectedSensorId) ?? null);
+    const selectedReadout = $derived(worldReadout?.sensors.find((sensor) => sensor.id === view?.selectedSensorId) ?? null);
+    const readout = $derived(selectedReadout?.kind === 'plane' ? selectedReadout : null);
+    const farReadout = $derived(selectedReadout?.kind === 'farField' ? selectedReadout : null);
+    const planeSpec = $derived(selectedSensor?.kind === 'plane' ? selectedSensor : null);
     const axisLabels = $derived({
-        u: axisName(view?.sensor?.uAxis),
-        v: axisName(view?.sensor?.vAxis),
+        u: axisName(planeSpec?.uAxis),
+        v: axisName(planeSpec?.vAxis),
     });
     let copyStatus = $state('');
     const legendMin = $derived(view?.scale === 'log' && readout ? readout.maxLux / 10 ** LOG_DECADES : 0);
@@ -139,7 +144,7 @@
     }
 
     function hoverPositionMm(index: number, bins: number, axis: 0 | 1): string {
-        const size = view?.sensor?.sizeMm[axis] ?? 0;
+        const size = planeSpec?.sizeMm[axis] ?? 0;
         return ((index + 0.5) * (size / bins) - size / 2).toFixed(1);
     }
 
@@ -169,9 +174,9 @@
     }
 
     function exportCsv(): void {
-        const csv = session.exportCsv();
-        if (csv) {
-            downloadTextFile(`light-${Date.now()}.csv`, csv);
+        const result = session.exportCsv();
+        if (result) {
+            downloadTextFile(result.name, result.csv);
         }
     }
 </script>
@@ -204,8 +209,59 @@
                 {view.status === 'paused' ? 'Resume' : 'Pause'}
             </button>
             <button class="action-button action-button-secondary" type="button" onclick={() => session.restart()}>Restart</button>
-            <button class="action-button action-button-secondary" type="button" onclick={exportCsv} disabled={!readout}>Download CSV</button>
+            <button class="action-button action-button-secondary" type="button" onclick={exportCsv} disabled={!selectedReadout}>Download CSV</button>
         </div>
+
+        <div class="action-row">
+            <button class="action-button action-button-secondary" type="button" onclick={() => (view?.suite?.running ? session.stopValidationSuite() : session.runValidationSuite())}>
+                {view.suite?.running ? 'Stop validation' : 'Run validation suite'}
+            </button>
+        </div>
+        {#if view.suite}
+            <section class="inspector-group">
+                <h3>Validation suite</h3>
+                <table class="light-events">
+                    <tbody>
+                        {#each view.suite.entries as entry}
+                            <tr>
+                                <th scope="row" title={entry.message ?? ''}>{entry.title}</th>
+                                <td>{entry.checks.map((check) => `${check.deviationSigma >= 0 ? '+' : ''}${check.deviationSigma.toFixed(1)}σ`).join(' ')}</td>
+                                <td><strong class:light-check-pass={entry.status === 'passed'} class:light-check-fail={entry.status === 'failed' || entry.status === 'error'}>{entry.status}</strong></td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+            </section>
+        {/if}
+
+        {#if view.sensors.length > 1}
+            <div class="segmented" role="group" aria-label="Sensor">
+                {#each view.sensors as sensor}
+                    <button type="button" aria-pressed={sensor.id === view.selectedSensorId} onclick={() => session.selectSensor(sensor.id)}>{sensor.id}</button>
+                {/each}
+            </div>
+        {/if}
+
+        {#if farReadout}
+            <section class="inspector-summary" aria-label="Far field">
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Peak intensity</span>
+                    <strong class="summary-chip-value">{farReadout.maxCd.toPrecision(3)} cd</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Nadir (γ 0°)</span>
+                    <strong class="summary-chip-value">{farReadout.meanCandela[0].toPrecision(3)} cd</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Escaped</span>
+                    <strong class="summary-chip-value">{farReadout.lumens.toPrecision(3)} ± {farReadout.lumensSigma.toPrecision(2)} lm</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Bins</span>
+                    <strong class="summary-chip-value">γ {farReadout.gammaStepDeg}° × C {farReadout.cStepDeg}°</strong>
+                </article>
+            </section>
+        {/if}
 
         <section class="inspector-group">
             <h3>Receiver illuminance</h3>
@@ -236,7 +292,7 @@
                 {#if hover && readout}
                     u {hoverPositionMm(hover.u, readout.binsU, 0)} mm, v {hoverPositionMm(hover.v, readout.binsV, 1)} mm: {formatLux(hover.lux)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
                 {:else}
-                    Point at the map to read a bin.{#if readout && view.sensor} Bins: {readout.binsU} × {readout.binsV} over {view.sensor.sizeMm[0]} × {view.sensor.sizeMm[1]} mm.{/if}
+                    Point at the map to read a bin.{#if readout && planeSpec} Bins: {readout.binsU} × {readout.binsV} over {planeSpec.sizeMm[0]} × {planeSpec.sizeMm[1]} mm.{/if}
                 {/if}
             </p>
         </section>
@@ -252,7 +308,7 @@
             </article>
             <article class="summary-chip">
                 <span class="summary-chip-label">On receiver</span>
-                <strong class="summary-chip-value">{readout && view.emission ? `${readout.sensorLm.toPrecision(3)} lm (${formatPercent(readout.sensorLm / view.emission.luminousLm)})` : '–'}</strong>
+                <strong class="summary-chip-value">{readout && view.emission ? `${readout.lumens.toPrecision(3)} lm (${formatPercent(readout.lumens / view.emission.luminousLm)})` : '–'}</strong>
             </article>
             <article class="summary-chip">
                 <span class="summary-chip-label">Source</span>
@@ -260,7 +316,7 @@
             </article>
             <article class="summary-chip">
                 <span class="summary-chip-label">Photons</span>
-                <strong class="summary-chip-value">{readout ? `${formatCount(readout.photons)} / ${formatCount(view.photonBudget)}` : '–'}</strong>
+                <strong class="summary-chip-value">{worldReadout ? `${formatCount(worldReadout.photons)} / ${formatCount(view.photonBudget)}` : '–'}</strong>
             </article>
             <article class="summary-chip">
                 <span class="summary-chip-label">Rate</span>
@@ -298,12 +354,12 @@
             </section>
         {/if}
 
-        {#if readout}
+        {#if worldReadout}
             <section class="inspector-group">
                 <h3>Where the light went</h3>
                 <table class="light-events">
                     <tbody>
-                        {#each readout.events as share}
+                        {#each worldReadout.events as share}
                             <tr>
                                 <th scope="row">{share.label}</th>
                                 <td>{formatPercent(share.fraction)}</td>
@@ -313,7 +369,7 @@
                     </tbody>
                 </table>
                 <p class="group-caption">
-                    {readout.bookkeepingCloses ? 'Every photon is accounted for.' : 'Bookkeeping does not close: some photons are missing from the counters.'}
+                    {worldReadout.bookkeepingCloses ? 'Every photon is accounted for.' : 'Bookkeeping does not close: some photons are missing from the counters.'}
                     Radiometric values cover 360–830 nm only.
                 </p>
             </section>

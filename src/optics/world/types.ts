@@ -5,9 +5,15 @@ export interface LightWorld {
     /** The followed scene, or null for an empty world (validation). */
     body: BodyPlacement | null;
     emitter: EmitterSpec;
-    sensor: PlaneSensorSpec;
+    /** Up to MAX_PLANE_SENSORS planes and at most one far field, ids unique. */
+    sensors: SensorSpec[];
     trace: TraceSettings;
 }
+
+/** Plane sensors the trace shader can hold (OPT_MAX_PLANES in trace.frag.glsl). */
+export const MAX_PLANE_SENSORS = 4;
+/** Bins per side of one sensor; keeps the stacked atlas inside any GPU's texture limit. */
+export const MAX_SENSOR_BINS = 512;
 
 export type BodyFormRequest = 'printed' | 'solid';
 
@@ -21,22 +27,39 @@ export interface BodyPlacement {
     material: BodyMaterial;
 }
 
-/** A grey-body emitter: Planck-shaped spectrum, power from electrical input. */
-export interface EmitterPower {
-    temperatureK: number;
-    electricalW: number;
-    /** Share of the electrical power leaving as radiation (all wavelengths). */
-    radiatedFraction: number;
+/** The emitted spectrum's shape; its scale comes from the power. */
+export type SpectrumSpec =
+    /** A grey body: Planck's shape at the given temperature. */
+    | { kind: 'planck'; temperatureK: number }
+    /** A phosphor-converted white LED, parametric: a blue pump plus a broad phosphor band tuned to the CCT. */
+    | { kind: 'whiteLed'; cct: number };
+
+export type PowerSpec =
+    /** Electrical input and the share of it leaving as radiation (all wavelengths). */
+    | { kind: 'electrical'; electricalW: number; radiatedFraction: number }
+    /** Luminous flux, lm. */
+    | { kind: 'luminous'; lumens: number }
+    /** Radiant flux inside the band (360–830 nm), W. */
+    | { kind: 'radiant'; inBandW: number };
+
+interface EmitterBase {
+    spectrum: SpectrumSpec;
+    power: PowerSpec;
 }
 
 export type EmitterSpec =
     /** A straight filament: Lambertian emission from a tube's side. */
-    | ({ kind: 'tube'; a: Vec3; b: Vec3; radiusMm: number } & EmitterPower)
+    | (EmitterBase & { kind: 'tube'; a: Vec3; b: Vec3; radiusMm: number })
     /** A small Lambertian sphere: isotropic overall (validation V1). */
-    | ({ kind: 'sphere'; center: Vec3; radiusMm: number } & EmitterPower);
+    | (EmitterBase & { kind: 'sphere'; center: Vec3; radiusMm: number })
+    /** A flat Lambertian disc emitting from its front face (LED die, validation V2 and V6). */
+    | (EmitterBase & { kind: 'disc'; center: Vec3; normal: Vec3; radiusMm: number });
+
+export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec;
 
 /** An absorbing rectangle, binned u × v. It absorbs from both sides. */
 export interface PlaneSensorSpec {
+    kind: 'plane';
     id: string;
     center: Vec3;
     normal: Vec3;
@@ -46,6 +69,19 @@ export interface PlaneSensorSpec {
     bins: [number, number];
 }
 
+/**
+ * Photons leaving the world, binned by direction in the photometric C-γ
+ * system: γ from 0° (straight down, −Y) to 180° (up) in equal steps, C around
+ * the vertical from +X (C0) towards +Z (C90). Bin edges sit on whole
+ * multiples of the step, so C0, C90, C180 and C270 lie between bins.
+ */
+export interface FarFieldSensorSpec {
+    kind: 'farField';
+    id: string;
+    gammaBins: number;
+    cBins: number;
+}
+
 export interface TraceSettings {
     maxBounces: number;
     /** Stop refining after this many photons. */
@@ -53,4 +89,9 @@ export interface TraceSettings {
     seed: number;
     /** Declared Lipschitz bound of the scene field; steps are scaled by its inverse. */
     lipschitz: number;
+}
+
+/** Atlas width × height of a sensor's bins: u × v for planes, C × γ for the far field. */
+export function sensorBinGrid(sensor: SensorSpec): [number, number] {
+    return sensor.kind === 'plane' ? [sensor.bins[0], sensor.bins[1]] : [sensor.cBins, sensor.gammaBins];
 }

@@ -57,6 +57,37 @@ export interface EmissionSpectrum {
     inBandFraction: number;
     /** Luminous efficacy of the in-band radiation, lm per in-band W. */
     inBandEfficacy: number;
+    /** Chromaticity of the emitted light. */
+    chromaticity: { x: number; y: number };
+}
+
+/** Builds the sampling table and summaries from a spectral density over the band. */
+function tabulate(density: (nm: number) => number, inBandFraction: number): EmissionSpectrum {
+    const cdf = new Float32Array(BAND_BINS + 1);
+    const running = new Float64Array(BAND_BINS + 1);
+    let total = 0;
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+    for (let bin = 0; bin < BAND_BINS; bin++) {
+        const nm = BAND_MIN_NM + bin + 0.5;
+        const value = density(nm);
+        total += value;
+        sumX += value * cieX(nm);
+        sumY += value * cieY(nm);
+        sumZ += value * cieZ(nm);
+        running[bin + 1] = total;
+    }
+    for (let index = 0; index <= BAND_BINS; index++) {
+        cdf[index] = running[index] / total;
+    }
+    cdf[BAND_BINS] = 1;
+    return {
+        cdf,
+        inBandFraction,
+        inBandEfficacy: LUMENS_PER_WATT_AT_PEAK * (sumY / total),
+        chromaticity: chromaticity(sumX, sumY, sumZ) ?? { x: 1 / 3, y: 1 / 3 },
+    };
 }
 
 /**
@@ -64,29 +95,101 @@ export interface EmissionSpectrum {
  * the emissivity, so the sampling table and efficacy follow from T alone.
  */
 export function greyBodySpectrum(temperatureK: number): EmissionSpectrum {
-    const cdf = new Float32Array(BAND_BINS + 1);
     let inBand = 0;
-    let luminous = 0;
-    const running = new Float64Array(BAND_BINS + 1);
     for (let bin = 0; bin < BAND_BINS; bin++) {
-        const nm = BAND_MIN_NM + bin + 0.5;
-        const radiance = planckRadiance(nm, temperatureK);
-        inBand += radiance;
-        luminous += radiance * cieY(nm);
-        running[bin + 1] = inBand;
+        inBand += planckRadiance(BAND_MIN_NM + bin + 0.5, temperatureK);
     }
-    for (let index = 0; index <= BAND_BINS; index++) {
-        cdf[index] = running[index] / inBand;
-    }
-    cdf[BAND_BINS] = 1;
-
     // ∫B dλ over the band (1 nm bins) against σT⁴/π over all wavelengths.
     const totalRadiance = (STEFAN_BOLTZMANN * temperatureK ** 4) / Math.PI;
-    return {
-        cdf,
-        inBandFraction: (inBand * 1e-9) / totalRadiance,
-        inBandEfficacy: LUMENS_PER_WATT_AT_PEAK * (luminous / inBand),
+    return tabulate((nm) => planckRadiance(nm, temperatureK), (inBand * 1e-9) / totalRadiance);
+}
+
+/** Pump and phosphor bands of the parametric white LED. */
+const LED_PUMP_NM = 450;
+const LED_PUMP_SIGMA_NM = 10;
+const LED_PHOSPHOR_SIGMA_NM = 55;
+
+function gaussian(nm: number, mu: number, sigma: number): number {
+    const t = (nm - mu) / sigma;
+    return Math.exp(-0.5 * t * t);
+}
+
+/**
+ * A phosphor-converted white LED, parametric: a 450 nm pump plus one broad
+ * phosphor band. The phosphor's peak and the pump's share are solved so the
+ * light lands on the Planckian locus at the requested CCT (about 613 nm at
+ * 2200 K down to 557 nm at 6500 K). A stand-in until measured SPD tables
+ * exist; all of its power is inside the band.
+ */
+export function whiteLedSpectrum(cct: number): EmissionSpectrum {
+    const target = uv(greyBodySpectrum(cct).chromaticity);
+    const pumpXyz = tristimulus((nm) => gaussian(nm, LED_PUMP_NM, LED_PUMP_SIGMA_NM));
+    // The mixture's tristimulus values are linear in the pump's share, so
+    // the inner search costs nothing; the chromaticity moves along a line
+    // and its distance to the target is unimodal in both unknowns.
+    const bestPump = (phosphorXyz: Vec3Tuple): { pump: number; distance: number } => {
+        const distance = (pump: number): number => {
+            const mixed = uv(chromaticity(
+                pump * pumpXyz[0] + phosphorXyz[0],
+                pump * pumpXyz[1] + phosphorXyz[1],
+                pump * pumpXyz[2] + phosphorXyz[2],
+            ) ?? { x: 0, y: 0 });
+            return Math.hypot(mixed.u - target.u, mixed.v - target.v);
+        };
+        const pump = goldenMinimum(0, 16, distance);
+        return { pump, distance: distance(pump) };
     };
+    const phosphorXyzAt = (peak: number) => tristimulus((nm) => gaussian(nm, peak, LED_PHOSPHOR_SIGMA_NM));
+    const phosphorNm = goldenMinimum(520, 660, (peak) => bestPump(phosphorXyzAt(peak)).distance);
+    const { pump } = bestPump(phosphorXyzAt(phosphorNm));
+    return tabulate((nm) => pump * gaussian(nm, LED_PUMP_NM, LED_PUMP_SIGMA_NM) + gaussian(nm, phosphorNm, LED_PHOSPHOR_SIGMA_NM), 1);
+}
+
+type Vec3Tuple = [number, number, number];
+
+function tristimulus(density: (nm: number) => number): Vec3Tuple {
+    const sums: Vec3Tuple = [0, 0, 0];
+    for (let bin = 0; bin < BAND_BINS; bin++) {
+        const nm = BAND_MIN_NM + bin + 0.5;
+        const value = density(nm);
+        sums[0] += value * cieX(nm);
+        sums[1] += value * cieY(nm);
+        sums[2] += value * cieZ(nm);
+    }
+    return sums;
+}
+
+/** Golden-section search for the minimum of a unimodal function on [lo, hi]. */
+function goldenMinimum(lo: number, hi: number, f: (x: number) => number): number {
+    const ratio = (Math.sqrt(5) - 1) / 2;
+    let a = lo;
+    let b = hi;
+    let c = b - ratio * (b - a);
+    let d = a + ratio * (b - a);
+    let fc = f(c);
+    let fd = f(d);
+    for (let step = 0; step < 48; step++) {
+        if (fc < fd) {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - ratio * (b - a);
+            fc = f(c);
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + ratio * (b - a);
+            fd = f(d);
+        }
+    }
+    return (a + b) / 2;
+}
+
+/** CIE 1960 UCS coordinates, the space CCT and Duv are defined in. */
+function uv({ x, y }: { x: number; y: number }): { u: number; v: number } {
+    const d = -2 * x + 12 * y + 3;
+    return { u: (4 * x) / d, v: (6 * y) / d };
 }
 
 /** CIE 1931 xy chromaticity from tristimulus sums. */

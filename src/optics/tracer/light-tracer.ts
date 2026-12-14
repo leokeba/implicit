@@ -19,10 +19,11 @@ import {
 } from '../../core/gl/program';
 import { UniformBinder } from '../../core/gl/uniforms';
 import type { GeometryBounds, GeometryForm, Vec3 } from '../geometry/contract';
-import type { SensorAccumulator } from '../sensors/accumulator';
+import type { TallyAccumulator } from '../sensors/accumulator';
+import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
-import type { LightWorld } from '../world/types';
-import { EVENT_COUNTER_SLOTS } from './events';
+import type { LightWorld, PlaneSensorSpec } from '../world/types';
+import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
 import overlayVertexSource from '../shaders/overlay.vert.glsl?raw';
@@ -94,6 +95,7 @@ export class LightTracer {
     private readonly countersFbo: WebGLFramebuffer;
     private atlas: [FloatTarget, FloatTarget] | null = null;
     private atlasFbo: WebGLFramebuffer | null = null;
+    private layout: AtlasLayout | null = null;
     private readonly spectrumTexture: WebGLTexture;
     private readonly mapTexture: WebGLTexture;
     private hasMap = false;
@@ -130,7 +132,7 @@ export class LightTracer {
 
         this.events = this.createFloatTarget(PHOTON_GRID, PHOTON_GRID);
         this.eventsFbo = this.createFramebuffer([this.events]);
-        this.counters = this.createFloatTarget(EVENT_COUNTER_SLOTS, 1);
+        this.counters = this.createFloatTarget(EVENT_COUNTER_SLOTS, COUNTER_ROWS);
         this.countersFbo = this.createFramebuffer([this.counters]);
 
         this.spectrumTexture = requireObject(gl.createTexture(), 'texture');
@@ -220,13 +222,18 @@ export class LightTracer {
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cdf.length, 1, gl.RED, gl.FLOAT, cdf);
     }
 
-    /** (Re)allocates the sensor atlas when the bin counts change. Clears it either way. */
-    public setSensorBins(binsU: number, binsV: number): void {
-        if (!this.atlas || this.atlas[0].width !== binsU || this.atlas[0].height !== binsV) {
+    /** (Re)allocates the sensor atlas when its size changes. Clears it either way. */
+    public setAtlasLayout(layout: AtlasLayout): void {
+        const limit = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
+        if (layout.width > limit || layout.height > limit) {
+            throw new Error(`The sensors need a ${layout.width} × ${layout.height} atlas; this GPU allows ${limit} per side. Use fewer bins.`);
+        }
+        if (!this.atlas || this.atlas[0].width !== layout.width || this.atlas[0].height !== layout.height) {
             this.releaseAtlas();
-            this.atlas = [this.createFloatTarget(binsU, binsV), this.createFloatTarget(binsU, binsV)];
+            this.atlas = [this.createFloatTarget(layout.width, layout.height), this.createFloatTarget(layout.width, layout.height)];
             this.atlasFbo = this.createFramebuffer(this.atlas);
         }
+        this.layout = layout;
         this.clearTallies();
     }
 
@@ -249,9 +256,18 @@ export class LightTracer {
     public trace(frame: TraceFrame, firstBatch: number, batches: number): void {
         const gl = this.gl;
         const uniforms = this.traceUniforms;
-        if (!this.traceProgram || !uniforms || !this.atlas || !this.atlasFbo) {
+        const layout = this.layout;
+        if (!this.traceProgram || !uniforms || !this.atlas || !this.atlasFbo || !layout) {
             return;
         }
+
+        gl.useProgram(this.splatProgram);
+        const splat = this.splatUniforms;
+        splat.set1i('uSensorCount', layout.slots.length);
+        layout.slots.forEach((slot, index) => {
+            splat.set4f(`uSensorSlot[${index}]`, slot.x, slot.y, slot.width, slot.height);
+        });
+        splat.set1i('uCounterRows', COUNTER_ROWS);
 
         gl.bindVertexArray(this.emptyVao);
         gl.disable(gl.BLEND);
@@ -286,8 +302,8 @@ export class LightTracer {
             gl.drawArrays(gl.POINTS, 0, PHOTONS_PER_BATCH);
 
             gl.bindFramebuffer(gl.FRAMEBUFFER, this.countersFbo);
-            gl.viewport(0, 0, EVENT_COUNTER_SLOTS, 1);
-            this.setSplatTarget(1, EVENT_COUNTER_SLOTS, 1);
+            gl.viewport(0, 0, EVENT_COUNTER_SLOTS, COUNTER_ROWS);
+            this.setSplatTarget(1, EVENT_COUNTER_SLOTS, COUNTER_ROWS);
             gl.drawArrays(gl.POINTS, 0, PHOTONS_PER_BATCH);
         }
 
@@ -307,7 +323,7 @@ export class LightTracer {
 
     private bindTraceUniforms(uniforms: UniformBinder, frame: TraceFrame): void {
         const { world, body } = frame;
-        const { emitter, sensor, trace } = world;
+        const { emitter, trace } = world;
 
         uniforms.set1i('uOptSeed', trace.seed);
         uniforms.set1i('uOptGridWidth', PHOTON_GRID);
@@ -315,22 +331,39 @@ export class LightTracer {
         uniforms.set1f('uOptBandMinNm', BAND_MIN_NM);
         uniforms.set1i('uOptBandBins', BAND_BINS);
 
-        if (emitter.kind === 'sphere') {
+        if (emitter.kind === 'tube') {
+            uniforms.set1i('uOptEmitterKind', 0);
+            uniforms.set3f('uOptEmitterA', ...emitter.a);
+            uniforms.set3f('uOptEmitterB', ...emitter.b);
+        } else if (emitter.kind === 'sphere') {
             uniforms.set1i('uOptEmitterKind', 1);
             uniforms.set3f('uOptEmitterA', ...emitter.center);
             uniforms.set3f('uOptEmitterB', ...emitter.center);
         } else {
-            uniforms.set1i('uOptEmitterKind', 0);
-            uniforms.set3f('uOptEmitterA', ...emitter.a);
-            uniforms.set3f('uOptEmitterB', ...emitter.b);
+            uniforms.set1i('uOptEmitterKind', 2);
+            uniforms.set3f('uOptEmitterA', ...emitter.center);
+            uniforms.set3f('uOptEmitterB', ...emitter.center);
+            uniforms.set3f('uOptEmitterNormal', ...emitter.normal);
         }
         uniforms.set1f('uOptEmitterRadius', emitter.radiusMm);
 
-        uniforms.set3f('uOptSensorCenter', ...sensor.center);
-        uniforms.set3f('uOptSensorNormal', ...sensor.normal);
-        uniforms.set3f('uOptSensorU', ...sensor.uAxis);
-        uniforms.set3f('uOptSensorV', ...sensor.vAxis);
-        uniforms.set2f('uOptSensorHalfSize', sensor.sizeMm[0] / 2, sensor.sizeMm[1] / 2);
+        let planes = 0;
+        let farField = -1;
+        world.sensors.forEach((sensor, index) => {
+            if (sensor.kind === 'farField') {
+                farField = index;
+                return;
+            }
+            uniforms.set1i(`uOptPlaneSensor[${planes}]`, index);
+            uniforms.set3f(`uOptPlaneCenter[${planes}]`, ...sensor.center);
+            uniforms.set3f(`uOptPlaneNormal[${planes}]`, ...sensor.normal);
+            uniforms.set3f(`uOptPlaneU[${planes}]`, ...sensor.uAxis);
+            uniforms.set3f(`uOptPlaneV[${planes}]`, ...sensor.vAxis);
+            uniforms.set2f(`uOptPlaneHalfSize[${planes}]`, sensor.sizeMm[0] / 2, sensor.sizeMm[1] / 2);
+            planes += 1;
+        });
+        uniforms.set1i('uOptPlaneCount', planes);
+        uniforms.set1i('uOptFarFieldSensor', farField);
 
         if (body && world.body) {
             for (const [name, value] of Object.entries(body.uniforms)) {
@@ -361,7 +394,7 @@ export class LightTracer {
     // --- Fold ---------------------------------------------------------------------
 
     /** Reads the GPU tallies into `into`, then clears them. `photons` is what they cover. */
-    public fold(into: SensorAccumulator, photons: number): void {
+    public fold(into: TallyAccumulator, photons: number): void {
         const gl = this.gl;
         if (!this.atlas || !this.atlasFbo) {
             return;
@@ -369,7 +402,7 @@ export class LightTracer {
         const { width, height } = this.atlas[0];
         const tally = new Float32Array(width * height * 4);
         const tallySquared = new Float32Array(width * height * 4);
-        const events = new Float32Array(EVENT_COUNTER_SLOTS * 4);
+        const counters = new Float32Array(EVENT_COUNTER_SLOTS * COUNTER_ROWS * 4);
 
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.atlasFbo);
         gl.readBuffer(gl.COLOR_ATTACHMENT0);
@@ -378,10 +411,10 @@ export class LightTracer {
         gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, tallySquared);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.countersFbo);
         gl.readBuffer(gl.COLOR_ATTACHMENT0);
-        gl.readPixels(0, 0, EVENT_COUNTER_SLOTS, 1, gl.RGBA, gl.FLOAT, events);
+        gl.readPixels(0, 0, EVENT_COUNTER_SLOTS, COUNTER_ROWS, gl.RGBA, gl.FLOAT, counters);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
 
-        into.add(tally, tallySquared, events, photons);
+        into.add(tally, tallySquared, counters, photons);
         this.clearTallies();
     }
 
@@ -425,10 +458,11 @@ export class LightTracer {
     }
 
     /**
-     * Draws the receiver (with its map) and the source over the viewport.
-     * `mmToScene` converts optics millimetres into the viewport's scene units.
+     * Draws the sensor planes (the one in `mapPlane` with its map) and the
+     * source over the viewport. `mmToScene` converts optics millimetres into
+     * the viewport's scene units.
      */
-    public drawOverlay(camera: OverlayCamera, world: LightWorld, mmToScene: number): void {
+    public drawOverlay(camera: OverlayCamera, world: LightWorld, mapPlane: PlaneSensorSpec | null, mmToScene: number): void {
         const gl = this.gl;
         const width = this.canvas.width;
         const height = this.canvas.height;
@@ -437,33 +471,45 @@ export class LightTracer {
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
 
-        const { sensor, emitter } = world;
+        const { emitter } = world;
         const s = (point: Vec3): Vec3 => [point[0] * mmToScene, point[1] * mmToScene, point[2] * mmToScene];
-        const corner = (su: number, sv: number): Vec3 => s([
+        const corner = (sensor: PlaneSensorSpec, su: number, sv: number): Vec3 => s([
             sensor.center[0] + (sensor.uAxis[0] * su * sensor.sizeMm[0] + sensor.vAxis[0] * sv * sensor.sizeMm[1]) / 2,
             sensor.center[1] + (sensor.uAxis[1] * su * sensor.sizeMm[0] + sensor.vAxis[1] * sv * sensor.sizeMm[1]) / 2,
             sensor.center[2] + (sensor.uAxis[2] * su * sensor.sizeMm[0] + sensor.vAxis[2] * sv * sensor.sizeMm[1]) / 2,
         ]);
-        const emitterA = s(emitter.kind === 'tube' ? emitter.a : emitter.center);
-        const emitterB = s(emitter.kind === 'tube' ? emitter.b : emitter.center);
+        let emitterA: Vec3;
+        let emitterB: Vec3;
+        if (emitter.kind === 'tube') {
+            emitterA = s(emitter.a);
+            emitterB = s(emitter.b);
+        } else if (emitter.kind === 'disc') {
+            // The disc's axis, a few radii long, shows which way it faces.
+            const length = Math.max(4 * emitter.radiusMm, 5);
+            emitterA = s(emitter.center);
+            emitterB = s([0, 1, 2].map((axis) => emitter.center[axis] + emitter.normal[axis] * length) as Vec3);
+        } else {
+            emitterA = s(emitter.center);
+            emitterB = emitterA;
+        }
         const emitterMid: Vec3 = [(emitterA[0] + emitterB[0]) / 2, (emitterA[1] + emitterB[1]) / 2, (emitterA[2] + emitterB[2]) / 2];
+        const planes = world.sensors.filter((sensor): sensor is PlaneSensorSpec => sensor.kind === 'plane');
+        const quad = mapPlane ?? planes[0] ?? null;
 
-        const vertices = new Float32Array([
+        const values: number[] = [];
+        if (quad) {
             // Map quad (triangle strip). The atlas's row 0 is v = 0.
-            ...corner(-1, -1), 0, 0,
-            ...corner(1, -1), 1, 0,
-            ...corner(-1, 1), 0, 1,
-            ...corner(1, 1), 1, 1,
-            // Outline (line loop).
-            ...corner(-1, -1), 0, 0,
-            ...corner(1, -1), 0, 0,
-            ...corner(1, 1), 0, 0,
-            ...corner(-1, 1), 0, 0,
-            // Emitter (line) and its glow (point).
-            ...emitterA, 0, 0,
-            ...emitterB, 0, 0,
-            ...emitterMid, 0, 0,
-        ]);
+            values.push(...corner(quad, -1, -1), 0, 0, ...corner(quad, 1, -1), 1, 0, ...corner(quad, -1, 1), 0, 1, ...corner(quad, 1, 1), 1, 1);
+        } else {
+            values.push(...new Array(4 * OVERLAY_FLOATS_PER_VERTEX).fill(0));
+        }
+        // Emitter (line) and its glow (point).
+        values.push(...emitterA, 0, 0, ...emitterB, 0, 0, ...emitterMid, 0, 0);
+        // One outline (line loop) per plane.
+        for (const plane of planes) {
+            values.push(...corner(plane, -1, -1), 0, 0, ...corner(plane, 1, -1), 0, 0, ...corner(plane, 1, 1), 0, 0, ...corner(plane, -1, 1), 0, 0);
+        }
+        const vertices = new Float32Array(values);
 
         gl.useProgram(this.overlayProgram);
         gl.bindVertexArray(this.overlayVao);
@@ -486,20 +532,23 @@ export class LightTracer {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.mapTexture);
 
-        if (this.hasMap) {
+        if (this.hasMap && mapPlane) {
             u.set1i('uMode', 0);
             u.set4f('uColor', 1, 1, 1, 0.9);
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
         u.set1i('uMode', 1);
-        u.set4f('uColor', 0.98, 0.78, 0.35, 0.9);
-        gl.drawArrays(gl.LINE_LOOP, 4, 4);
+        planes.forEach((plane, index) => {
+            const selected = plane === quad;
+            u.set4f('uColor', 0.98, 0.78, 0.35, selected ? 0.9 : 0.45);
+            gl.drawArrays(gl.LINE_LOOP, 7 + index * 4, 4);
+        });
         u.set4f('uColor', 1, 0.85, 0.45, 1);
-        gl.drawArrays(gl.LINES, 8, 2);
+        gl.drawArrays(gl.LINES, 4, 2);
         u.set1i('uMode', 2);
         u.set1f('uPointSize', 28 * Math.min(window.devicePixelRatio || 1, 2));
         u.set4f('uColor', 1, 0.8, 0.4, 0.9);
-        gl.drawArrays(gl.POINTS, 10, 1);
+        gl.drawArrays(gl.POINTS, 6, 1);
 
         gl.disable(gl.BLEND);
         gl.bindVertexArray(null);
