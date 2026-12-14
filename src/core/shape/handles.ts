@@ -8,8 +8,11 @@
  * moves it: the literal or uniform it traces back to through `add`, `sub`,
  * `mul`, `div` and `neg`, with the coefficient that maps the driver onto the
  * quantity. A quantity that depends on the point (a field of height) has no
- * handle. Handles sit where the step is in the scene: the `translate`s above
- * it, from the scene's shape down, are applied.
+ * handle. Handles sit where the step is in the scene: the frame of the first
+ * path from the scene's shape down (its `translate`s, `rotate`s and
+ * `scale`s) is applied. `mirror` and `repeatPolar` keep the frame, so their
+ * handles sit on the copy the code describes: the positive side, the
+ * sector around +x. A `rotate` step gets a ring per angle it sets.
  *
  * A curve step (`curve.y`) is described for the curve editor: its points,
  * the slots that feed them (for the live preview) and the array to rewrite.
@@ -34,16 +37,22 @@ export interface ShapeHandle {
     /** Stable across rebuilds: `${step}:${path}`. */
     id: string;
     step: string;
-    kind: 'axis' | 'radius' | 'height';
+    kind: 'axis' | 'radius' | 'height' | 'angle';
     /** 'head · offset.y', for labels and status messages. */
     label: string;
     /** Where the handle's guide starts: the shape's centre (or a translate's origin). */
     origin: Vec3;
     /** Where the handle is. */
     position: Vec3;
-    /** Unit direction in which the quantity grows. */
+    /**
+     * Direction in which the quantity grows, as long as one unit of it is
+     * in the scene (longer than 1 inside a `scale`). For an angle: the
+     * ring's unit normal; the angle grows anticlockwise seen from its tip.
+     */
     axis: Vec3;
-    /** The quantity (a radius, an offset component). */
+    /** The frame axis an arrow or ring belongs to, for its colour. */
+    axisName: 'x' | 'y' | 'z' | null;
+    /** The quantity (a radius, an offset component, an angle in degrees). */
     value: number;
     /** The quantity never goes below this (a radius stays positive). */
     min: number | null;
@@ -68,7 +77,20 @@ export type UniformValues = Record<string, number>;
 const X: Vec3 = [1, 0, 0];
 const Y: Vec3 = [0, 1, 0];
 const Z: Vec3 = [0, 0, 1];
+const ORIGIN: Vec3 = [0, 0, 0];
 const AXIS_NAMES = ['x', 'y', 'z'];
+
+/** Row-major 3×3. */
+type Mat3 = [number, number, number, number, number, number, number, number, number];
+
+/** A shape's frame in the scene: scene point = t + s · r · local point. */
+interface Frame {
+    t: Vec3;
+    r: Mat3;
+    s: number;
+}
+
+const IDENTITY: Frame = { t: [0, 0, 0], r: [1, 0, 0, 0, 1, 0, 0, 0, 1], s: 1 };
 
 export function buildShapeHandles(record: ShapeProgramRecord, selected: string[], uniforms: UniformValues): ShapeHandle[] {
     const context = new HandleContext(record, uniforms);
@@ -166,51 +188,82 @@ class HandleContext {
         if (!node || node.kind !== 'shape') {
             return [];
         }
-        const offset = this.worldOffset(node);
-        if (!offset) {
+        const frame = this.frameOf(node);
+        if (!frame) {
             return [];
         }
         const handles: ShapeHandle[] = [];
-        this.collect(node, name, '', offset, handles, true);
+        this.collect(node, name, '', frame, handles, true);
         return handles;
     }
 
-    /** Where a shape's frame sits in the scene: the translates above it on the first path from the scene's shape. */
-    private worldOffset(target: ShapeNode): Vec3 | null {
+    /** Where a shape's frame sits in the scene: the frames above it on the first path from the scene's shape. */
+    private frameOf(target: ShapeNode): Frame | null {
         const seen = new Set<ShapeNode>();
-        const visit = (node: ShapeNode, offset: Vec3): Vec3 | null => {
+        const visit = (node: ShapeNode, frame: Frame): Frame | null => {
             if (node === target) {
-                return offset;
+                return frame;
             }
             if (seen.has(node) || node.kind !== 'shape') {
                 return null;
             }
             seen.add(node);
-            let next = offset;
-            if (FRAME_CHANGES.has(node.op)) {
-                // Handles stay in translated frames: past a turn, scale or fold their positions would mislead.
+            const inner = this.childFrame(node, frame);
+            if (inner === undefined) {
                 return null;
             }
-            if (node.op === 'translate') {
-                const moved = this.vec3(node.args[1]);
-                if (!moved) {
-                    return null;
-                }
-                next = add(offset, moved);
-                return isShapeNode(node.args[0]) ? visit(node.args[0], next) : null;
-            }
             for (const child of shapeChildren(node)) {
-                const found = visit(child, next);
+                const found = visit(child, inner ?? frame);
                 if (found) {
                     return found;
                 }
             }
             return null;
         };
-        return visit(this.record.input.shape, [0, 0, 0]);
+        return visit(this.record.input.shape, IDENTITY);
     }
 
-    private collect(node: ShapeNode, step: string, path: string, offset: Vec3, out: ShapeHandle[], root = false): void {
+    /**
+     * The frame a node's shape arguments live in: null when it is the
+     * node's own, undefined when it cannot be placed (a frame operator
+     * whose values depend on the point).
+     */
+    private childFrame(node: ShapeNode, frame: Frame): Frame | null | undefined {
+        switch (node.op) {
+            case 'translate': {
+                const moved = this.vec3(node.args[1]);
+                return moved ? { ...frame, t: apply(frame, moved) } : undefined;
+            }
+            case 'rotate': {
+                const rotation = this.rotation(node.args[1] as Record<string, unknown>);
+                return rotation ? { ...frame, r: multiply(frame.r, rotation) } : undefined;
+            }
+            case 'scale': {
+                const factor = this.constant(node.args[1]);
+                return factor !== null && factor > 0 ? { ...frame, s: frame.s * factor } : undefined;
+            }
+            default:
+                return null;
+        }
+    }
+
+    /** Rz · Ry · Rx for a rotate's angles in degrees (missing ones are 0); null when one is not a constant. */
+    private rotation(angles: Record<string, unknown>): Mat3 | null {
+        let result = IDENTITY.r;
+        for (const axis of ['z', 'y', 'x'] as const) {
+            if (angles[axis] === undefined) {
+                continue;
+            }
+            const degrees = this.constant(angles[axis]);
+            if (degrees === null) {
+                return null;
+            }
+            result = multiply(result, axisRotation(axis, degrees));
+        }
+        return result;
+    }
+
+    private collect(node: ShapeNode, step: string, path: string, frame: Frame, out: ShapeHandle[], root = false): void {
         // Another named step has its own handles, shown when it is selected.
         if (!root && this.names.has(node)) {
             return;
@@ -218,105 +271,133 @@ class HandleContext {
         const args = node.args;
         const options = (index: number): Record<string, unknown> => (args[index] ?? {}) as Record<string, unknown>;
         const at = (suffix: string): string => joinPath(path, suffix);
-        const push = (kind: ShapeHandle['kind'], argPath: string, label: string, value: unknown, origin: Vec3, axis: Vec3, min: number | null): void => {
+        /** A handle for `value` at `origin` (in `frame`) along `axis` (a frame direction). */
+        const push = (kind: ShapeHandle['kind'], argPath: string, label: string, value: unknown, origin: Vec3, axis: Vec3, min: number | null, axisName: ShapeHandle['axisName'] = null, inFrame: Frame = frame): void => {
             const quantity = this.constant(value);
             const driver = quantity === null ? null : this.driver(value, step, argPath);
             if (quantity === null || !driver) {
                 return;
             }
+            const worldOrigin = apply(inFrame, origin);
+            const worldAxis = kind === 'angle' ? normalize(rotate(inFrame.r, axis)) : direction(inFrame, axis);
             out.push({
                 id: `${step}:${argPath}`,
                 step,
                 kind,
                 label: `${step} · ${label}`,
-                origin,
-                position: add(origin, scale(axis, kind === 'axis' ? 0 : quantity)),
-                axis,
+                origin: worldOrigin,
+                position: kind === 'axis' || kind === 'angle' ? worldOrigin : add(worldOrigin, scale(worldAxis, quantity)),
+                axis: worldAxis,
+                axisName,
                 value: quantity,
                 min,
                 driver,
             });
         };
+        const children = (first = 0, inner: Frame = frame): void => {
+            args.slice(first).forEach((child, index) => {
+                if (isShapeNode(child) && child.kind === 'shape') {
+                    this.collect(child, step, at(String(first + index)), inner, out);
+                }
+            });
+        };
 
         switch (node.op) {
             case 'translate': {
-                const moved = this.vec3(args[1]);
-                if (!moved) {
+                const inner = this.childFrame(node, frame);
+                if (!inner) {
                     return;
                 }
-                const origin = add(offset, moved);
+                const moved = this.vec3(args[1])!;
                 const components = args[1] as unknown[];
-                [X, Y, Z].forEach((axis, index) => push('axis', at(`1.${index}`), `offset.${AXIS_NAMES[index]}`, components[index], origin, axis, null));
-                if (isShapeNode(args[0])) {
-                    this.collect(args[0], step, at('0'), origin, out);
+                [X, Y, Z].forEach((axis, index) => push('axis', at(`1.${index}`), `offset.${AXIS_NAMES[index]}`, components[index], moved, axis, null, AXIS_NAMES[index] as 'x' | 'y' | 'z'));
+                children(0, inner);
+                return;
+            }
+            case 'rotate': {
+                const angles = options(1);
+                // Rotate applies x, then y, then z about the parent's axes: changing x turns about
+                // the x axis as y and z carry it, changing y about the y axis as z carries it.
+                let carried = IDENTITY.r;
+                for (const axis of ['z', 'y', 'x'] as const) {
+                    const local = axis === 'x' ? X : axis === 'y' ? Y : Z;
+                    push('angle', at(`1.${axis}`), `${axis}°`, angles[axis], [0, 0, 0], rotate(carried, local), null, axis);
+                    const degrees = angles[axis] === undefined ? 0 : this.constant(angles[axis]);
+                    if (degrees === null) {
+                        return;
+                    }
+                    carried = multiply(carried, axisRotation(axis, degrees));
+                }
+                const inner = this.childFrame(node, frame);
+                if (inner) {
+                    children(0, inner);
+                }
+                return;
+            }
+            case 'scale': {
+                const inner = this.childFrame(node, frame);
+                if (inner) {
+                    children(0, inner);
                 }
                 return;
             }
             case 'cylinder':
             case 'roundCylinder':
             case 'radial':
-                push('radius', at('0.radius'), 'radius', options(0).radius, offset, X, 0);
-                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, offset, Y, 0);
+                push('radius', at('0.radius'), 'radius', options(0).radius, ORIGIN, X, 0);
+                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, ORIGIN, Y, 0);
                 return;
             case 'sphere':
-                push('radius', at('0.radius'), 'radius', options(0).radius, offset, X, 0);
+                push('radius', at('0.radius'), 'radius', options(0).radius, ORIGIN, X, 0);
                 return;
             case 'capsule':
-                push('radius', at('0.radius'), 'radius', options(0).radius, offset, X, 0);
-                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, offset, Y, 0);
+                push('radius', at('0.radius'), 'radius', options(0).radius, ORIGIN, X, 0);
+                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, ORIGIN, Y, 0);
                 return;
             case 'torus': {
                 const radius = this.constant(options(0).radius);
-                push('radius', at('0.radius'), 'radius', options(0).radius, offset, X, 0);
+                push('radius', at('0.radius'), 'radius', options(0).radius, ORIGIN, X, 0);
                 if (radius !== null) {
-                    push('radius', at('0.thickness'), 'thickness', options(0).thickness, add(offset, scale(X, radius)), Y, 0);
+                    push('radius', at('0.thickness'), 'thickness', options(0).thickness, scale(X, radius), Y, 0);
                 }
                 return;
             }
             case 'cone': {
                 const halfHeight = this.constant(options(0).halfHeight);
-                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, offset, Y, 0);
+                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, ORIGIN, Y, 0);
                 if (halfHeight !== null) {
-                    push('radius', at('0.bottomRadius'), 'bottomRadius', options(0).bottomRadius, add(offset, scale(Y, -halfHeight)), X, 0);
-                    push('radius', at('0.topRadius'), 'topRadius', options(0).topRadius, add(offset, scale(Y, halfHeight)), X, 0);
+                    push('radius', at('0.bottomRadius'), 'bottomRadius', options(0).bottomRadius, scale(Y, -halfHeight), X, 0);
+                    push('radius', at('0.topRadius'), 'topRadius', options(0).topRadius, scale(Y, halfHeight), X, 0);
                 }
                 return;
             }
             case 'box': {
                 const halfSize = options(0).halfSize;
                 if (Array.isArray(halfSize)) {
-                    [X, Y, Z].forEach((axis, index) => push(index === 1 ? 'height' : 'radius', at(`0.halfSize.${index}`), `halfSize.${AXIS_NAMES[index]}`, halfSize[index], offset, axis, 0));
+                    [X, Y, Z].forEach((axis, index) => push(index === 1 ? 'height' : 'radius', at(`0.halfSize.${index}`), `halfSize.${AXIS_NAMES[index]}`, halfSize[index], ORIGIN, axis, 0));
                 }
                 return;
             }
             case 'sweep':
-                push('height', at('1.halfHeight'), 'halfHeight', options(1).halfHeight, offset, Y, 0);
+                push('height', at('1.halfHeight'), 'halfHeight', options(1).halfHeight, ORIGIN, Y, 0);
                 return;
             case 'clipY':
                 if ('halfHeight' in options(1)) {
-                    push('height', at('1.halfHeight'), 'clip halfHeight', options(1).halfHeight, offset, Y, 0);
+                    push('height', at('1.halfHeight'), 'clip halfHeight', options(1).halfHeight, ORIGIN, Y, 0);
                 }
-                if (isShapeNode(args[0])) {
-                    this.collect(args[0], step, at('0'), offset, out);
-                }
+                children(0);
                 return;
             case 'displace':
             case 'shell':
-                if (isShapeNode(args[0])) {
-                    this.collect(args[0], step, at('0'), offset, out);
-                }
-                return;
+            case 'mirror':
+            case 'repeatPolar':
             case 'union':
             case 'subtract':
             case 'intersect':
             case 'smoothUnion':
             case 'smoothSubtract':
             case 'smoothIntersect':
-                args.forEach((child, index) => {
-                    if (isShapeNode(child)) {
-                        this.collect(child, step, at(String(index)), offset, out);
-                    }
-                });
+                children(0);
                 return;
             default:
                 return;
@@ -454,9 +535,6 @@ class HandleContext {
     }
 }
 
-/** Shapes whose children live in a turned, scaled or folded frame. */
-const FRAME_CHANGES = new Set(['rotate', 'scale', 'mirror', 'repeatPolar']);
-
 function shapeChildren(node: ShapeNode): ShapeNode[] {
     const children: ShapeNode[] = [];
     const visit = (value: unknown): void => {
@@ -490,4 +568,49 @@ function scale(a: Vec3, factor: number): Vec3 {
 
 function joinPath(prefix: string, segment: string): string {
     return prefix ? `${prefix}.${segment}` : segment;
+}
+
+function rotate(m: Mat3, v: Vec3): Vec3 {
+    return [
+        m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+        m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+        m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+    ];
+}
+
+function multiply(a: Mat3, b: Mat3): Mat3 {
+    const out = new Array<number>(9) as Mat3;
+    for (let row = 0; row < 3; row++) {
+        for (let column = 0; column < 3; column++) {
+            out[row * 3 + column] = a[row * 3] * b[column] + a[row * 3 + 1] * b[3 + column] + a[row * 3 + 2] * b[6 + column];
+        }
+    }
+    return out;
+}
+
+/** A right-handed rotation about a frame axis, in degrees. */
+function axisRotation(axis: 'x' | 'y' | 'z', degrees: number): Mat3 {
+    const radians = (degrees * Math.PI) / 180;
+    const c = Math.cos(radians);
+    const s = Math.sin(radians);
+    switch (axis) {
+        case 'x': return [1, 0, 0, 0, c, -s, 0, s, c];
+        case 'y': return [c, 0, s, 0, 1, 0, -s, 0, c];
+        default: return [c, -s, 0, s, c, 0, 0, 0, 1];
+    }
+}
+
+/** A frame point in the scene. */
+function apply(frame: Frame, point: Vec3): Vec3 {
+    return add(frame.t, scale(rotate(frame.r, point), frame.s));
+}
+
+/** A frame direction in the scene, one frame unit long. */
+function direction(frame: Frame, v: Vec3): Vec3 {
+    return scale(rotate(frame.r, v), frame.s);
+}
+
+function normalize(v: Vec3): Vec3 {
+    const length = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0] / length, v[1] / length, v[2] / length];
 }

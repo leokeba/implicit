@@ -36,6 +36,8 @@ interface SceneGeometryInputs {
     settings: VaseSlicerSettings;
     uniformValues: Record<string, number>;
     manifestError: string | null;
+    /** The scene's distance bound (a shape program's), else 1. */
+    lipschitz: number;
 }
 
 interface Subscriber {
@@ -155,6 +157,8 @@ export class SceneGeometryLibrary implements GeometryLibrary {
             settings: configuration.settings,
             uniformValues: configuration.uniformValues,
             manifestError: null,
+            // A pinned scene is not measured: its analytic bound, or 1 as for any GLSL scene.
+            lipschitz: configuration.shapeBound?.lipschitz ?? 1,
         });
     }
 
@@ -223,7 +227,8 @@ function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometry
         unitsToMm: settings.modelScale,
         bounds,
         form: geometryForm,
-        lipschitz: 1,
+        // The tracer's range is 1 to 64 (study/runtime.ts).
+        lipschitz: Math.min(64, Math.max(1, inputs.lipschitz)),
     };
     return { ...module, hash: hashString(JSON.stringify(module)) };
 }

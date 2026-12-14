@@ -9,7 +9,8 @@ import Renderer from './core/renderer';
 import type { AnimationParams, RaymarchParams, ViewportParams } from './core/renderer';
 import { hashString } from './core/script-host';
 import { SHAPE_SLOT_ARRAY } from './core/gl/shape-slots';
-import { measureSceneBound, measureSceneParity, type ParityOptions, type ParityReport } from './core/shape/parity';
+import { measureDistanceBound, measureSceneBound, measureSceneParity, type MeasuredBound, type ParityOptions, type ParityReport } from './core/shape/parity';
+import type { ShapeBound } from './core/shape/bounds';
 import { buildShapeFeatureList, type ShapeFeatureList } from './core/shape/features';
 import { buildShapeHandles, describeCurveStep, type ShapeCurveStep, type ShapeHandle } from './core/shape/handles';
 import { measureSilhouette, type SceneSilhouette } from './core/shape/silhouette';
@@ -52,6 +53,7 @@ import type {
     PresetChangeResult,
     SceneChangeResult,
     SceneConfigView,
+    SceneDistanceBound,
     SceneOverrides,
     SceneRegistrySyncResult,
     SlicerBenchmarkSummary,
@@ -128,6 +130,10 @@ export class StudioController {
     private slotDrafts: Record<number, number> = {};
     /** Whether the viewport draws the pick variant (the Shape tab is open). */
     private shapePicking = false;
+    /** The active shape program's analytic bound at the resolved values. */
+    private resolvedShapeBound: ShapeBound | null = null;
+    /** The last measured bound, by scene and program structure; `values` says at which values. */
+    private measuredBound: { program: string; values: string; bound: MeasuredBound } | null = null;
     /** Feature-list selection and hover, by step name, tinted in the viewport while picking. */
     private shapeMarks: { selected: string[]; hovered: string | null } = { selected: [], hovered: null };
 
@@ -241,6 +247,7 @@ export class StudioController {
                 points: (this.resolvedCurvePoints[curve.key] ?? curve.points).map(([t, value]): CurvePoint => [t, value]),
             })),
             shapeFeatures: this.getShapeFeatures(),
+            distanceBound: this.getDistanceBound(),
         };
     }
 
@@ -608,6 +615,58 @@ export class StudioController {
     }
 
     /**
+     * Measures the active shape program's distance bound at the current
+     * values on the slicer's GPU grid: the fallback when it has no analytic
+     * bound, and the check of the analytic one.
+     */
+    public async measureShapeBound(): Promise<void> {
+        const sceneId = getActiveSceneId();
+        const program = this.shapeProgramKey();
+        if (!sceneId || !program || getActiveSceneManifestError()) {
+            return;
+        }
+        const values = this.shapeValuesKey();
+        const bound = await measureDistanceBound(sceneId, this.resolvedSettings, this.resolvedUniformValues);
+        if (this.shapeProgramKey() !== program) {
+            return;
+        }
+        this.measuredBound = { program, values, bound };
+        this.pushSceneStateToEngines();
+        this.publishState();
+    }
+
+    /** The active shape program's distance bound, as the panel shows it and the engines use it. */
+    private getDistanceBound(): SceneDistanceBound | null {
+        const program = this.shapeProgramKey();
+        if (!program || !this.resolvedShapeBound) {
+            return null;
+        }
+        const measured = this.measuredBound?.program === program
+            ? { ...this.measuredBound.bound, current: this.measuredBound.values === this.shapeValuesKey() }
+            : null;
+        const analytic = this.resolvedShapeBound.lipschitz;
+        const used = analytic ?? measured?.robust ?? null;
+        return {
+            analytic,
+            unknown: this.resolvedShapeBound.unknown,
+            measured,
+            used,
+            source: analytic !== null ? 'analytic' : measured ? 'measured' : null,
+            stepScale: used === null ? this.renderer.getRaymarchParams().stepScale : Math.min(1, Math.max(0.01, 0.9 / used)),
+        };
+    }
+
+    private shapeProgramKey(): string | null {
+        const program = getShapeProgramRecord(getActiveSceneManifest())?.program;
+        return program ? `${getActiveSceneId()}|${program.structureHash}` : null;
+    }
+
+    private shapeValuesKey(): string {
+        const { minY, maxY, maxRadius } = this.resolvedSettings;
+        return JSON.stringify([minY, maxY, maxRadius, this.resolvedUniformValues]);
+    }
+
+    /**
      * Switches the viewport to the pick variant of a shape program (or back).
      * The variant compiles on the first switch, not with every edit.
      */
@@ -852,6 +911,7 @@ export class StudioController {
             overrides: { ...this.overrides, curves: this.curveDrafts, slots: this.slotDrafts },
         });
         this.preprocessError = configuration.preprocessError;
+        this.resolvedShapeBound = configuration.shapeBound;
         this.resolvedCurvePoints = configuration.curvePoints;
         this.preprocessUniformKeys = configuration.preprocessUniformKeys;
         this.resolvedSettings = configuration.settings;
@@ -886,10 +946,13 @@ export class StudioController {
 
     private pushSceneStateToEngines(): void {
         this.refreshSceneLibrary();
+        const bound = this.getDistanceBound();
+        this.renderer.setSceneLipschitz(bound?.used ?? null);
         this.sceneGeometry.publish({
             settings: this.resolvedSettings,
             uniformValues: this.resolvedUniformValues,
             manifestError: getActiveSceneManifestError(),
+            lipschitz: bound?.used ?? 1,
         });
         const controlDefinitions = getSceneControlDefinitions();
         this.renderer.setSceneControlState(controlDefinitions, this.resolvedUniformValues);
@@ -941,7 +1004,7 @@ export class StudioController {
     }
 
     /** Dev tool: a scene's measured distance bound on its slicing bounds. */
-    public measureSceneBound(sceneId: string, options?: ParityOptions): Promise<number> {
+    public measureSceneBound(sceneId: string, options?: ParityOptions): Promise<MeasuredBound> {
         return measureSceneBound(sceneId, { printerModels: this.printerModels, filamentProfiles: this.filamentProfiles }, options);
     }
 

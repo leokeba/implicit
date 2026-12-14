@@ -1,4 +1,5 @@
 <script lang="ts">
+    import type { SceneDistanceBound } from '../../studio/types';
     import CurveEditor from './CurveEditor.svelte';
     import ShapeLiteral from './ShapeLiteral.svelte';
     import type { ShapeCurveStep } from '../../core/shape/handles';
@@ -167,6 +168,24 @@
         const line = code.split('\n')[0];
         return code.includes('\n') ? `${line} …` : line;
     }
+
+    function significant(value: number): string {
+        return String(Number(value.toPrecision(3)));
+    }
+
+    function boundWarning(bound: SceneDistanceBound): string | null {
+        if (bound.analytic === null) {
+            return `No analytic bound: ${bound.unknown ?? 'unknown'}. ${bound.measured ? 'The viewport marches by the measured one: per layer the largest gradient, the 90th percentile over height, plus 25%.' : 'Measuring…'}`;
+        }
+        if (bound.measured?.current && bound.measured.max > bound.analytic * 1.02) {
+            const at = bound.measured.maxAt.map((value) => significant(value)).join(', ');
+            return `The measured gradient ${significant(bound.measured.max)} at (${at}) exceeds the analytic bound: a step's bound is wrong there, or the field jumps.`;
+        }
+        if (bound.analytic > 8) {
+            return `A large bound: the viewport steps ${significant(bound.stepScale)} of the distance at a time.`;
+        }
+        return null;
+    }
 </script>
 
 {#snippet tokens(feature: ShapeFeature, field: ShapeFeatureField | null, list: ShapeFeatureToken[])}
@@ -248,6 +267,24 @@
     <p class="group-caption">
         {panel.features.fileName}: drag a number to change it, right-click a value to replace it, click the model to find its step.
     </p>
+
+    {#if panel.distanceBound}
+        {@const bound = panel.distanceBound}
+        {@const warning = boundWarning(bound)}
+        <div class="shape-bound" class:is-warning={warning !== null}>
+            <span title="How far mapScene can overestimate the distance to the surface: the viewport steps by 0.9 / L of it, the light tracer by 1 / L.">
+                Distance bound <strong>L {bound.used === null ? '—' : significant(bound.used)}</strong>
+                {bound.source === 'analytic' ? 'analytic' : bound.source === 'measured' ? 'measured' : ''}
+            </span>
+            <span title="Largest difference quotient on a 128² × 96 grid of the slicing box{bound.measured && !bound.measured.current ? ' (at earlier values)' : ''}">
+                max {bound.measured ? significant(bound.measured.max) : '…'}{bound.measured && !bound.measured.current ? '*' : ''}
+            </span>
+            <span title="The viewport's step scale">step {significant(bound.stepScale)}</span>
+        </div>
+        {#if warning}
+            <p class="shape-bound-warning">{warning}</p>
+        {/if}
+    {/if}
 
     {#if uniforms.length > 0}
         <details class="inspector-group shape-uniforms">
@@ -419,6 +456,31 @@
 
     .shape-panel > .group-caption {
         padding: 12px 14px 0;
+    }
+
+    .shape-bound {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 14px;
+        padding: 8px 14px 0;
+        color: var(--ink-faint);
+        font-size: 12px;
+    }
+
+    .shape-bound strong {
+        color: var(--ink);
+        font-family: var(--font-mono);
+        font-weight: 600;
+    }
+
+    .shape-bound.is-warning strong {
+        color: #ffb454;
+    }
+
+    .shape-bound-warning {
+        margin: 4px 14px 0;
+        color: #ffb454;
+        font-size: 12px;
     }
 
     .shape-uniforms > summary {

@@ -61,6 +61,17 @@ export interface CompiledShapePickProgram {
     descendants: number[][];
 }
 
+/**
+ * A slot whose value the program computes from the others (`bounds.ts`)
+ * rather than reads from scene.ts: a radial's smallest radius, below which
+ * its distance eases off the axis (see "Distance bounds").
+ */
+export interface DerivedShapeSlot {
+    index: number;
+    kind: 'radialMinRadius';
+    node: ShapeNode;
+}
+
 export interface CompiledShapeProgram {
     /** Generated GLSL: step functions, `mapScene`, and one function per referenced field. */
     glsl: string;
@@ -68,6 +79,9 @@ export interface CompiledShapeProgram {
     structureHash: string;
     uniforms: ShapeUniform[];
     slots: ShapeSlot[];
+    /** For each node, the slot each of its number arguments reads, by argument path ('0.radius'). */
+    nodeSlots: Map<ShapeNode, Map<string, number>>;
+    derivedSlots: DerivedShapeSlot[];
     /** Manifest field key -> generated `float name(vec3 p)`. */
     fieldFunctions: Record<string, string>;
 }
@@ -168,6 +182,10 @@ class ShapeCompiler {
     private readonly output: string[] = [];
     private readonly slots: ShapeSlot[] = [];
     private readonly uniforms: ShapeUniform[] = [];
+    private readonly nodeSlots = new Map<ShapeNode, Map<string, number>>();
+    private readonly derivedSlots: DerivedShapeSlot[] = [];
+    /** The nodes being emitted, innermost last: a number argument belongs to the last. */
+    private readonly emitting: ShapeNode[] = [];
     /** Pick variant: named shape steps in pick-index order. */
     private readonly pickNodes: ShapeNode[] = [];
 
@@ -235,6 +253,8 @@ class ShapeCompiler {
             structureHash: hashString(glsl),
             uniforms: this.uniforms,
             slots: this.slots,
+            nodeSlots: this.nodeSlots,
+            derivedSlots: this.derivedSlots,
             fieldFunctions,
         };
     }
@@ -374,7 +394,7 @@ class ShapeCompiler {
     private num(value: unknown, frame: Frame, body: Body, site: Site, path: string): string {
         const at = { owner: site.owner, path: joinPath(site.path, path) };
         if (typeof value === 'number') {
-            return this.slot(value, at);
+            return this.argumentSlot(value, at, path);
         }
         if (isShapeNode(value) && value.kind === 'field') {
             return this.emit(value, frame, body, at);
@@ -389,6 +409,18 @@ class ShapeCompiler {
     private vec3(value: unknown, frame: Frame, body: Body, site: Site, path: string): string {
         const components = (value as unknown[]).map((component, index) => this.num(component, frame, body, site, `${path}.${index}`));
         return `vec3(${components.join(', ')})`;
+    }
+
+    /** A slot for a number argument of the node being emitted, recorded under its path in that node. */
+    private argumentSlot(value: number, site: Site, path: string): string {
+        const expression = this.slot(value, site);
+        const node = this.emitting[this.emitting.length - 1];
+        if (node) {
+            const paths = this.nodeSlots.get(node) ?? new Map<string, number>();
+            paths.set(path, this.slots.length - 1);
+            this.nodeSlots.set(node, paths);
+        }
+        return expression;
     }
 
     private slot(value: number, site: Site): string {
@@ -419,6 +451,15 @@ class ShapeCompiler {
     }
 
     private emitOp(node: ShapeNode, frame: Frame, body: Body, site: Site, q?: string): string {
+        this.emitting.push(node);
+        try {
+            return this.emitOpOf(node, frame, body, site, q);
+        } finally {
+            this.emitting.pop();
+        }
+    }
+
+    private emitOpOf(node: ShapeNode, frame: Frame, body: Body, site: Site, q?: string): string {
         const a = node.args;
         const n = (value: unknown, path: string): string => this.num(value, frame, body, site, path);
         const options = (index: number): Record<string, unknown> => (a[index] ?? {}) as Record<string, unknown>;
@@ -537,8 +578,24 @@ class ShapeCompiler {
                 const reach = body.local('float', `max(${n(options(0).halfHeight, '0.halfHeight')} - ${radius}, 0.0)`);
                 return `sdVerticalCapsule(${p} + vec3(0.0, ${reach}, 0.0), 2.0 * ${reach}, ${radius})`;
             }
-            case 'radial':
-                return `max(length(${p}.xz) - ${n(options(0).radius, '0.radius')}, abs(${p}.y) - ${n(options(0).halfHeight, '0.halfHeight')})`;
+            case 'radial': {
+                const radius = n(options(0).radius, '0.radius');
+                const halfHeight = n(options(0).halfHeight, '0.halfHeight');
+                if (!dependsOnAngle(options(0).radius)) {
+                    return `max(length(${p}.xz) - ${radius}, abs(${p}.y) - ${halfHeight})`;
+                }
+                // A radius that turns with the angle stretches the distance by 1/ρ near the axis.
+                // Inside the smallest radius rMin (a derived slot) the radius eases to rMin on the
+                // axis, so the distance keeps a bound; the surface, at ρ ≥ rMin, is unchanged.
+                const index = this.slots.length;
+                this.slots.push({ index, value: 0, step: site.owner, path: joinPath(site.path, '~minRadius'), source: null });
+                this.derivedSlots.push({ index, kind: 'radialMinRadius', node });
+                const rho = body.local('float', `length(${p}.xz)`);
+                const r = body.local('float', radius);
+                const rMin = shapeSlotExpression(index);
+                const eased = body.local('float', `${rho} < ${rMin} ? ${rMin} + (${r} - ${rMin}) * ${rho} / ${rMin} : ${r}`);
+                return `max(${rho} - ${eased}, abs(${p}.y) - ${halfHeight})`;
+            }
             case 'sweep': {
                 const sweep = options(1);
                 const orbit = (sweep.orbit ?? null) as Record<string, unknown> | null;
@@ -620,9 +677,24 @@ class ShapeCompiler {
                 return this.emit(a[0] as ShapeNode, { p: mirrored, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
             }
             case 'repeatPolar': {
-                const repeated = body.local('vec3', p, '_p');
-                body.lines.push(`    ${repeated}.xz = opSymPolar(${repeated}.xz, max(${n(options(1).count, '1.count')}, 1.0));`);
-                return this.emit(a[0] as ShapeNode, { p: repeated, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+                // The copy in the point's sector and the one in the nearer neighbouring sector:
+                // folding to one copy alone jumps at sector edges unless the shape is symmetric
+                // there, and the nearer two keep the distance continuous.
+                const sector = body.local('float', `${TAU} / max(${n(options(1).count, '1.count')}, 1.0)`);
+                const rho = body.local('float', `length(${p}.xz)`);
+                const turn = body.local('float', `atan(${p}.z, ${p}.x)`);
+                const local = body.local('float', `${turn} - floor(${turn} / ${sector} + 0.5) * ${sector}`);
+                const near = body.local('float', `${local} - (${local} < 0.0 ? -${sector} : ${sector})`);
+                const first = body.local('vec3', `vec3(${rho} * cos(${local}), ${p}.y, ${rho} * sin(${local}))`, '_p');
+                const second = body.local('vec3', `vec3(${rho} * cos(${near}), ${p}.y, ${rho} * sin(${near}))`, '_p');
+                const at = { owner: site.owner, path: joinPath(site.path, '0') };
+                const d1 = this.emit(a[0] as ShapeNode, { p: first, w: frame.w }, body, at);
+                const d2 = this.emit(a[0] as ShapeNode, { p: second, w: frame.w }, body, at);
+                if (!this.pick) {
+                    return `min(${d1}, ${d2})`;
+                }
+                const id = body.local('int', `${d2} < ${d1} ? ${this.idOf(body, d2)} : ${this.idOf(body, d1)}`, '_k');
+                return this.tag(body, `min(${d1}, ${d2})`, id);
             }
             case 'displace': {
                 const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
@@ -674,11 +746,33 @@ class ShapeCompiler {
         const name = this.uniqueName(`c_${sanitize(this.stepNames.get(node) ?? site.owner)}`);
         this.curveNames.set(node, name);
         const points = curve.points as Array<[number, number]>;
-        const tExpressions = points.map(([t], index) => this.slot(t, { owner: site.owner, path: joinPath(site.path, `0.points.${index}.0`) }));
-        const valueExpressions = points.map(([, value], index) => this.slot(value, { owner: site.owner, path: joinPath(site.path, `0.points.${index}.1`) }));
+        const tExpressions = points.map(([t], index) => this.argumentSlot(t, { owner: site.owner, path: joinPath(site.path, `0.points.${index}.0`) }, `0.points.${index}.0`));
+        const valueExpressions = points.map(([, value], index) => this.argumentSlot(value, { owner: site.owner, path: joinPath(site.path, `0.points.${index}.1`) }, `0.points.${index}.1`));
         const interpolation = (curve.interpolation ?? 'smooth') as CurveInterpolation;
         this.output.push(buildCurveFunctionGlsl(name, tExpressions, valueExpressions, interpolation));
         return name;
+    }
+}
+
+/** Whether a value reads the angle about its frame's axis (`world()` reads another frame). */
+function dependsOnAngle(value: unknown): boolean {
+    if (!isShapeNode(value)) {
+        if (Array.isArray(value)) {
+            return value.some(dependsOnAngle);
+        }
+        return Boolean(value && typeof value === 'object') && Object.values(value as object).some(dependsOnAngle);
+    }
+    switch (value.op) {
+        case 'angle':
+        case 'thread':
+            return true;
+        case 'glsl.field':
+            return (value.args[1] as Record<string, unknown> | undefined)?.space === 'surface';
+        case 'world':
+        case 'uniform':
+            return false;
+        default:
+            return value.args.some(dependsOnAngle);
     }
 }
 

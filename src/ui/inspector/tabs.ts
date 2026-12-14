@@ -154,7 +154,7 @@ export const INSPECTOR_TABS: InspectorTabSchema[] = [
             {
                 id: 'raymarch',
                 title: 'Raymarch',
-                caption: 'Quality knobs that shape the viewport render cost and surface accuracy.',
+                caption: 'Quality knobs that shape the viewport render cost and surface accuracy. Shape programs set their own step scale from their distance bound (Shape tab).',
                 fields: [
                     { kind: 'number', target: 'raymarch', key: 'maxSteps', id: 'raymarch-max-steps', label: 'Max steps', step: '1', min: '8', max: '512' },
                     { kind: 'number', target: 'raymarch', key: 'hitEpsilon', id: 'raymarch-hit-epsilon', label: 'Hit epsilon', step: '0.0001', min: '0.0001', max: '0.02' },

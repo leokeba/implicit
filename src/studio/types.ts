@@ -1,3 +1,4 @@
+import type { MeasuredBound } from '../core/shape/parity';
 import type { ShapeFeatureList } from '../core/shape/features';
 import type { CurveInterpolation, CurvePoint } from '../core/curves';
 import type { FilamentProfile } from '../core/filament-profiles';
@@ -75,6 +76,22 @@ export interface SceneConfigView {
     curves: SceneCurveView[];
     /** The shape program's feature list; null for a GLSL scene. Shared, never mutated. */
     shapeFeatures: ShapeFeatureList | null;
+    /** A shape program's distance bound; null for a GLSL scene. */
+    distanceBound: SceneDistanceBound | null;
+}
+
+/** How far a shape program's mapScene can overestimate distance (SHAPE-AUTHORING-PLAN.md "Distance bounds"). */
+export interface SceneDistanceBound {
+    /** The analytic bound at the current values, or null with `unknown` saying why. */
+    analytic: number | null;
+    unknown: string | null;
+    /** The last measurement of this program; `current` when it was taken at the current values. */
+    measured: (MeasuredBound & { current: boolean }) | null;
+    /** The bound in use: the analytic one, else the measured robust value, else none. */
+    used: number | null;
+    source: 'analytic' | 'measured' | null;
+    /** The viewport's step scale: 0.9 / used, or the View tab's setting without a bound. */
+    stepScale: number;
 }
 
 /** A manifest curve with the points in effect (a drag's draft, else the file's). */

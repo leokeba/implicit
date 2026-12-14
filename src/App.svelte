@@ -1922,6 +1922,34 @@
         }, 250);
     });
 
+    // The measured distance bound: the check of the analytic one while the Shape
+    // tab shows it, and the bound itself when there is no analytic one.
+    let boundTimer: ReturnType<typeof setTimeout> | null = null;
+    let boundKey = '';
+    $effect(() => {
+        const bound = config.distanceBound;
+        const wanted = bound !== null && (shapePanelOpen || bound.analytic === null);
+        const key = wanted ? `${$studioState.sceneId}|${config.shapeFeatures?.source.length}|${JSON.stringify(config.uniformValues)}` : '';
+        // Publishing a measurement changes the config too: only new values measure again.
+        if (key === boundKey) {
+            return;
+        }
+        boundKey = key;
+        if (boundTimer !== null) {
+            clearTimeout(boundTimer);
+            boundTimer = null;
+        }
+        if (!key) {
+            return;
+        }
+        boundTimer = setTimeout(() => {
+            boundTimer = null;
+            void studio.measureShapeBound().catch((error) => {
+                status.setShaderStatus('error', `Measuring the distance bound failed: ${error instanceof Error ? error.message : String(error)}`);
+            });
+        }, 400);
+    });
+
     const shapeState: ShapePanelState | null = $derived(config.shapeFeatures
         ? {
             features: config.shapeFeatures,
@@ -1932,6 +1960,7 @@
             overriddenUniformKeys: config.overriddenUniformKeys,
             curves: shapeCurves,
             silhouette: shapeSilhouette,
+            distanceBound: config.distanceBound,
         }
         : null);
 

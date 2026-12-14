@@ -13,7 +13,8 @@ import { curveUniformValues, describeCurvePointsProblem, type CurvePoint } from 
 import { applyFilamentProfile, type FilamentProfile } from './filament-profiles';
 import { shapeSlotKey } from './gl/shape-slots';
 import { applyPrinterModel, type PrinterModel } from './printer-models';
-import { getShapeProgram } from './scene-manifest';
+import { getShapeProgramRecord } from './scene-manifest';
+import { evaluateShapeBound, type ShapeBound } from './shape/bounds';
 import { getDefaultVaseSettings, resolveVaseSettings, type VaseSlicerSettings } from './slicer/config';
 import type { ScalarControlSpec, SceneManifest } from '../scene-runtime';
 
@@ -52,6 +53,8 @@ export interface SceneConfiguration {
     preprocessUniformKeys: string[];
     /** Set when the manifest's preprocess() threw; its output is then ignored. */
     preprocessError: string | null;
+    /** A shape program's analytic distance bound at these values (null for GLSL scenes). */
+    shapeBound: ShapeBound | null;
 }
 
 export const NO_SCENE_OVERRIDES: SceneConfigurationOverrides = {
@@ -111,8 +114,9 @@ export function resolveSceneConfiguration(input: SceneConfigurationInput): Scene
     }
 
     // A shape program's numbers, as written in scene.ts (`uShapeSlots.<i>`).
+    const shapeRecord = getShapeProgramRecord(manifest);
     const slotValues: Record<string, number> = {};
-    for (const slot of getShapeProgram(manifest)?.slots ?? []) {
+    for (const slot of shapeRecord?.program.slots ?? []) {
         const draft = overrides.slots?.[slot.index];
         slotValues[shapeSlotKey(slot.index)] = typeof draft === 'number' && Number.isFinite(draft) ? draft : slot.value;
     }
@@ -122,13 +126,24 @@ export function resolveSceneConfiguration(input: SceneConfigurationInput): Scene
         resolved.maxY = resolved.minY + Math.max(0.001, resolved.layerHeight);
     }
 
+    const uniformValues = { ...uniformDefaults, ...curveValues, ...slotValues, ...preprocessUniforms, ...overrides.uniforms };
+
+    // The distance bound follows the values; it also computes the program's derived slots.
+    const shapeBound = shapeRecord
+        ? evaluateShapeBound(shapeRecord.program, shapeRecord.input, uniformValues, resolved)
+        : null;
+    if (shapeBound) {
+        Object.assign(uniformValues, shapeBound.derived);
+    }
+
     return {
         settings: resolved,
-        uniformValues: { ...uniformDefaults, ...curveValues, ...slotValues, ...preprocessUniforms, ...overrides.uniforms },
+        uniformValues,
         paramValues,
         curvePoints,
         preprocessUniformKeys: Object.keys(preprocessUniforms),
         preprocessError,
+        shapeBound,
     };
 }
 

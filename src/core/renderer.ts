@@ -72,6 +72,8 @@ class Renderer {
     private viewMode: number;
     private slicerUniformState: SceneSlicerUniformState;
     private raymarchParams: RaymarchParams;
+    /** A shape program's distance bound, which sets the step scale when known. */
+    private sceneLipschitz: number | null = null;
     private viewportParams: ViewportParams;
     private animationParams: AnimationParams;
     private sceneControlDefinitions: SceneControlDefinition[];
@@ -405,7 +407,7 @@ class Renderer {
         uniforms.set1f('uHitEpsilon', this.raymarchParams.hitEpsilon);
         uniforms.set1f('uMaxDistance', this.raymarchParams.maxDistance);
         uniforms.set1f('uFocalLength', this.raymarchParams.focalLength);
-        uniforms.set1f('uStepScale', this.raymarchParams.stepScale);
+        uniforms.set1f('uStepScale', this.getStepScale());
         uniforms.set1f('uMinStep', this.raymarchParams.minStep);
         uniforms.set1f('uNormalEpsilon', this.raymarchParams.normalEpsilon);
         uniforms.set1i('uRefineSteps', this.raymarchParams.refineSteps);
@@ -470,6 +472,24 @@ class Renderer {
         this.sceneControlDefinitions = definitions.map((definition) => ({ ...definition }));
         this.sceneControlValues = buildSceneControlValueMap(this.sceneControlDefinitions, values);
         this.needsRender = true;
+    }
+
+    /**
+     * A shape program's distance bound L sets the step scale (0.9 / L) in
+     * place of the View tab's; null hands it back to the setting.
+     */
+    public setSceneLipschitz(lipschitz: number | null): void {
+        const next = lipschitz !== null && Number.isFinite(lipschitz) && lipschitz > 0 ? lipschitz : null;
+        if (next !== this.sceneLipschitz) {
+            this.sceneLipschitz = next;
+            this.needsRender = true;
+        }
+    }
+
+    public getStepScale(): number {
+        return this.sceneLipschitz === null
+            ? this.raymarchParams.stepScale
+            : Math.min(1, Math.max(0.01, 0.9 / this.sceneLipschitz));
     }
 
     public getRaymarchParams(): RaymarchParams {

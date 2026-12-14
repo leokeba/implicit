@@ -17,6 +17,18 @@
 
     /** Screen length of an axis arrow, CSS pixels. */
     const ARROW = 56;
+    /** Screen radius of a rotate ring, CSS pixels. */
+    const RING = 64;
+    const RING_SEGMENTS = 64;
+
+    /** A ring in the scene: its centre, unit normal and in-plane basis (u × v = normal), and radius. */
+    interface Ring {
+        centre: Vec3;
+        normal: Vec3;
+        u: Vec3;
+        v: Vec3;
+        radius: number;
+    }
 
     interface Projected {
         handle: ShapeHandle;
@@ -25,6 +37,9 @@
         /** Screen pixels per scene unit along the handle's axis. */
         direction: [number, number];
         tip: [number, number];
+        /** For an angle handle: the ring, and its outline on screen. */
+        ring: Ring | null;
+        outline: string;
     }
 
     let element: HTMLElement | undefined = $state();
@@ -35,7 +50,12 @@
         start: [number, number];
         direction: [number, number];
         delta: number;
+        /** The unrounded quantity change, accumulated by ring drags. */
+        rawDelta: number;
         unit: number;
+        /** An angle drag: the ring and the pointer's last angle on it, radians. */
+        ring: Ring | null;
+        angle: number;
     } | null = $state(null);
     /** A committed drag, held where it ended until the rebuilt handle carries the written value. */
     let settled: { id: string; value: number; delta: number; handle: ShapeHandle } | null = null;
@@ -86,6 +106,15 @@
         }
         for (const handle of handles) {
             const dragging = drag && drag.handle.id === handle.id ? drag : settled && settled.id === handle.id ? settled : null;
+            if (handle.kind === 'angle') {
+                // A ring stays put while its angle is dragged: the model turns inside it.
+                const source = dragging ? dragging.handle : handle;
+                const item = projectRing(handle, source, toScreen);
+                if (item) {
+                    next.push(item);
+                }
+                continue;
+            }
             // The dragged handle follows the pointer from where the drag began.
             const source = dragging ? dragging.handle : handle;
             const moved = dragging ? dragging.delta : 0;
@@ -102,9 +131,95 @@
             const tip: [number, number] = length > 1e-6
                 ? [a[0] + (direction[0] / length) * ARROW, a[1] + (direction[1] / length) * ARROW]
                 : a;
-            next.push({ handle, origin: o, at: a, direction, tip });
+            next.push({ handle, origin: o, at: a, direction, tip, ring: null, outline: '' });
         }
         projected = next;
+    }
+
+    /** A rotate ring about the handle's normal, about RING pixels across at its centre. */
+    function projectRing(handle: ShapeHandle, source: ShapeHandle, toScreen: (point: Vec3) => [number, number] | null): Projected | null {
+        const centre = source.position;
+        const normal = source.axis;
+        const helper: Vec3 = Math.abs(normal[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const u = normalized(cross(normal, helper));
+        const v = cross(normal, u);
+        const c = toScreen(centre);
+        const pu = toScreen(offset(centre, u, 1e-3));
+        const pv = toScreen(offset(centre, v, 1e-3));
+        if (!c || !pu || !pv) {
+            return null;
+        }
+        const pixelsPerUnit = Math.max(Math.hypot(pu[0] - c[0], pu[1] - c[1]), Math.hypot(pv[0] - c[0], pv[1] - c[1])) / 1e-3;
+        if (pixelsPerUnit < 1e-6) {
+            return null;
+        }
+        const ring: Ring = { centre, normal, u, v, radius: RING / pixelsPerUnit };
+        const points: string[] = [];
+        let grip: [number, number] | null = null;
+        for (let index = 0; index <= RING_SEGMENTS; index++) {
+            const angle = (index / RING_SEGMENTS) * Math.PI * 2;
+            const point = toScreen(ringPoint(ring, angle));
+            if (!point) {
+                continue;
+            }
+            points.push(`${points.length === 0 ? 'M' : 'L'}${point[0].toFixed(1)} ${point[1].toFixed(1)}`);
+            // The readout sits at the ring's topmost point on screen.
+            if (!grip || point[1] < grip[1]) {
+                grip = point;
+            }
+        }
+        return { handle, origin: c, at: grip ?? c, direction: [0, 0], tip: c, ring, outline: points.join(' ') };
+    }
+
+    function ringPoint(ring: Ring, angle: number): Vec3 {
+        const cos = Math.cos(angle) * ring.radius;
+        const sin = Math.sin(angle) * ring.radius;
+        return [
+            ring.centre[0] + ring.u[0] * cos + ring.v[0] * sin,
+            ring.centre[1] + ring.u[1] * cos + ring.v[1] * sin,
+            ring.centre[2] + ring.u[2] * cos + ring.v[2] * sin,
+        ];
+    }
+
+    /** The pointer's angle on a ring's plane (anticlockwise about its normal), or null when the plane is edge-on. */
+    function pointerAngle(ring: Ring, clientX: number, clientY: number): number | null {
+        const state = camera();
+        const box = element?.getBoundingClientRect();
+        if (!state || !box || box.width === 0) {
+            return null;
+        }
+        const aspect = box.width / box.height;
+        const focal = state.focalLength * Math.min(aspect, 1);
+        const x = ((clientX - box.left) / box.width) * 2 - 1;
+        const y = 1 - ((clientY - box.top) / box.height) * 2;
+        const ray: Vec3 = [0, 1, 2].map((index) => {
+            const axis = (['x', 'y', 'z'] as const)[index];
+            return state.forward[axis] + state.right[axis] * ((x * aspect) / focal) + state.up[axis] * (y / focal);
+        }) as Vec3;
+        const facing = ray[0] * ring.normal[0] + ray[1] * ring.normal[1] + ray[2] * ring.normal[2];
+        if (Math.abs(facing) < 1e-3 * Math.hypot(...ray)) {
+            return null;
+        }
+        const toCentre: Vec3 = [ring.centre[0] - state.position.x, ring.centre[1] - state.position.y, ring.centre[2] - state.position.z];
+        const t = (toCentre[0] * ring.normal[0] + toCentre[1] * ring.normal[1] + toCentre[2] * ring.normal[2]) / facing;
+        const hit: Vec3 = [
+            state.position.x + ray[0] * t - ring.centre[0],
+            state.position.y + ray[1] * t - ring.centre[1],
+            state.position.z + ray[2] * t - ring.centre[2],
+        ];
+        return Math.atan2(
+            hit[0] * ring.v[0] + hit[1] * ring.v[1] + hit[2] * ring.v[2],
+            hit[0] * ring.u[0] + hit[1] * ring.u[1] + hit[2] * ring.u[2],
+        );
+    }
+
+    function cross(a: Vec3, b: Vec3): Vec3 {
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    }
+
+    function normalized(a: Vec3): Vec3 {
+        const length = Math.hypot(a[0], a[1], a[2]) || 1;
+        return [a[0] / length, a[1] / length, a[2] / length];
     }
 
     /** Scene point to overlay pixels, through the renderer's pinhole camera. */
@@ -137,20 +252,35 @@
         }
         event.preventDefault();
         event.stopPropagation();
-        const pixelsPerUnit = Math.hypot(item.direction[0], item.direction[1]);
-        if (pixelsPerUnit < 1e-6) {
-            return;
-        }
-        // About one screen pixel of the driver, as a power of ten.
         const coefficient = Math.abs(item.handle.driver.coefficient) || 1;
-        const unit = Math.pow(10, Math.floor(Math.log10(1 / (pixelsPerUnit * coefficient))));
+        let unit: number;
+        let angle = 0;
+        if (item.ring) {
+            const at = pointerAngle(item.ring, event.clientX, event.clientY);
+            if (at === null) {
+                return;
+            }
+            angle = at;
+            // About one screen pixel of arc, in degrees of the driver.
+            unit = Math.pow(10, Math.floor(Math.log10(180 / (Math.PI * RING * coefficient))));
+        } else {
+            const pixelsPerUnit = Math.hypot(item.direction[0], item.direction[1]);
+            if (pixelsPerUnit < 1e-6) {
+                return;
+            }
+            // About one screen pixel of the driver, as a power of ten.
+            unit = Math.pow(10, Math.floor(Math.log10(1 / (pixelsPerUnit * coefficient))));
+        }
         drag = {
             handle: item.handle,
             pointerId: event.pointerId,
             start: [event.clientX, event.clientY],
             direction: item.direction,
             delta: 0,
+            rawDelta: 0,
             unit,
+            ring: item.ring,
+            angle,
         };
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', end);
@@ -167,17 +297,32 @@
         if (!drag || event.pointerId !== drag.pointerId) {
             return;
         }
-        const dx = event.clientX - drag.start[0];
-        const dy = event.clientY - drag.start[1];
-        const [px, py] = drag.direction;
-        let delta = (dx * px + dy * py) / (px * px + py * py);
+        let delta: number;
+        let angle = drag.angle;
+        if (drag.ring) {
+            const at = pointerAngle(drag.ring, event.clientX, event.clientY);
+            if (at === null) {
+                return;
+            }
+            // Unwrapped, so a drag can go round more than once.
+            let turn = at - drag.angle;
+            turn -= Math.round(turn / (2 * Math.PI)) * 2 * Math.PI;
+            angle = at;
+            delta = drag.rawDelta + (turn * 180) / Math.PI;
+        } else {
+            const dx = event.clientX - drag.start[0];
+            const dy = event.clientY - drag.start[1];
+            const [px, py] = drag.direction;
+            delta = (dx * px + dy * py) / (px * px + py * py);
+        }
+        const rawDelta = delta;
         const { handle } = drag;
         if (handle.min !== null) {
             delta = Math.max(delta, handle.min - handle.value);
         }
         // Snap the quantity to what the rounded driver gives, so the handle sits where the file will.
         const value = driverValue(handle, delta, drag.unit);
-        drag = { ...drag, delta: (value - handle.driver.value) * handle.driver.coefficient };
+        drag = { ...drag, delta: (value - handle.driver.value) * handle.driver.coefficient, rawDelta, angle };
         onPreview(handle, value);
     }
 
@@ -207,14 +352,11 @@
         }
     }
 
-    function axisName(axis: Vec3): string {
-        return axis[0] ? 'x' : axis[1] ? 'y' : 'z';
-    }
-
     function readout(item: Projected): string {
         const active = drag && drag.handle.id === item.handle.id ? drag : null;
-        const value = item.handle.value + (active?.delta ?? 0);
-        return `${item.handle.label} = ${Number(value.toPrecision(4))}`;
+        // From the value the drag began at: a uniform's preview rebuilds the handle with the new value already in.
+        const value = active ? active.handle.value + active.delta : item.handle.value;
+        return `${item.handle.label} = ${Number(value.toPrecision(4))}${item.handle.kind === 'angle' ? '°' : ''}`;
     }
 </script>
 
@@ -223,13 +365,26 @@
         <svg>
             {#each projected as item (item.handle.id)}
                 {@const active = drag?.handle.id === item.handle.id}
-                {#if item.handle.kind === 'axis'}
-                    <line class="handle-guide" data-axis={axisName(item.handle.axis)} x1={item.at[0]} y1={item.at[1]} x2={item.tip[0]} y2={item.tip[1]} />
+                {#if item.ring}
+                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                    <g
+                        class="handle ring"
+                        class:is-active={active}
+                        data-axis={item.handle.axisName}
+                        data-handle={item.handle.id}
+                        onpointerdown={(event) => start(event, item)}
+                    >
+                        <path d={item.outline} class="ring-hit" />
+                        <path d={item.outline} class="ring-line" />
+                        <title>{readout(item)}</title>
+                    </g>
+                {:else if item.handle.kind === 'axis'}
+                    <line class="handle-guide" data-axis={item.handle.axisName} x1={item.at[0]} y1={item.at[1]} x2={item.tip[0]} y2={item.tip[1]} />
                     <!-- svelte-ignore a11y_no_static_element_interactions -->
                     <g
                         class="handle"
                         class:is-active={active}
-                        data-axis={axisName(item.handle.axis)}
+                        data-axis={item.handle.axisName}
                         data-handle={item.handle.id}
                         onpointerdown={(event) => start(event, item)}
                     >
@@ -324,6 +479,36 @@
 
     .handle[data-axis='z'] .handle-tip {
         fill: #6b9bff;
+    }
+
+    .ring-hit {
+        fill: none;
+        stroke: transparent;
+        stroke-width: 12;
+    }
+
+    .ring-line {
+        fill: none;
+        stroke-width: 2;
+        opacity: 0.8;
+    }
+
+    .ring[data-axis='x'] .ring-line {
+        stroke: #ff6b6b;
+    }
+
+    .ring[data-axis='y'] .ring-line {
+        stroke: #6bd36b;
+    }
+
+    .ring[data-axis='z'] .ring-line {
+        stroke: #6b9bff;
+    }
+
+    .ring:hover .ring-line,
+    .ring.is-active .ring-line {
+        stroke-width: 3;
+        opacity: 1;
     }
 
     .handle:hover .handle-tip,

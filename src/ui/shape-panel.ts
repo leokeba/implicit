@@ -1,3 +1,4 @@
+import type { SceneDistanceBound } from '../studio/types';
 import type { LiteralEditTarget } from '../app/commit-to-source';
 import type { ShapeMenuAction } from '../core/shape/edit-menu';
 import type { CurvePoint } from '../core/curves';
@@ -19,6 +20,8 @@ export interface ShapePanelState {
     curves: ShapeCurveStep[];
     /** The model's outer radius by height, behind the curve editor; null until measured. */
     silhouette: SceneSilhouette | null;
+    /** How far mapScene can overestimate distance, and the step scale that follows. */
+    distanceBound: SceneDistanceBound | null;
 }
 
 export interface ShapePanelHandlers {

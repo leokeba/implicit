@@ -1,8 +1,8 @@
 # Shape Authoring Plan
 
-## Status (2026-12-14)
+## Status (2026-12-15)
 
-**Phases S1 to S5 done (2026-12-14), plus a first round of general CSG vocabulary; S6 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
+**Phases S1 to S6 done (2026-12-15), plus a first round of general CSG vocabulary.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
 
 Revised 2026-12-14 after a review:
 
@@ -250,10 +250,12 @@ L depends on values, not only on structure: a twist stretches more as `twistTurn
 Bounds come in two stages:
 
 1. **Measured (tool in Phase S2; wiring in S6).**
-   - The parity tool also reports the largest finite-difference gradient of the scene over its grid.
-   - That value, with a safety margin, is meant to be the scene's bound, recomputed after a structural change and after a value change once the drag settles. The raw maximum turned out to be dominated by singular points (Phase S2), so it is not yet wired in.
-   - It is cheap and tight. Because it is sampled, it can miss narrow gradient spikes, hence the margin.
-   - It works for GLSL scenes too.
+   - The parity tool also reports two statistics of the scene's gradient over its grid (`gradientStatistics` in `parity.ts`):
+     - the **check**, the largest difference quotient along the three axes and the four cell diagonals. A difference quotient never exceeds the true bound, so a value above the analytic L proves that bound wrong.
+     - the **fallback**, per layer the largest forward-difference gradient, then the 90th percentile over height, plus 25%. A few singular layers (a slope that is infinite at a tip) don't set the pace.
+   - It is re-measured after a structural change and after a value change once the values settle.
+   - It is cheap. Because it is sampled, it can miss narrow gradient spikes, hence the margin.
+   - The tool works for GLSL scenes too, but only shape programs feed it to the renderer.
 2. **Analytic (Phase S6).**
    - Each field node carries a value range and a gradient bound, both functions of the current values. This is interval arithmetic: a product needs its factors' ranges, not just their gradients.
    - Each shape node carries L:
@@ -261,7 +263,7 @@ Bounds come in two stages:
      - translate and rotate: 1
      - twist: `sqrt(1 + (k·R)²)` over the shape's radius R
      - `displace`: 1 plus the field's gradient bound
-     - `radial`: `sqrt(1 + (∂r/∂y)² + ((∂r/∂θ) / ρ)²)`. The angular term grows without limit near the axis, so it is evaluated at the field's minimum radius. Inside that radius the compiler returns `ρ - r_min`, a valid lower bound on the distance with gradient 1. (The optics tracer marches inside solids, so this case matters.)
+     - `radial`: `sqrt(1 + (∂r/∂y)² + ((∂r/∂θ) / ρ)²)`. The angular term grows without limit near the axis. When the radius depends on the angle, the compiler eases it inside the radius range's minimum r_min (a derived slot the bound pass fills in): `r_eff = r_min + (r − r_min)·ρ/r_min`. The surface lies outside r_min, so it is unchanged, the field stays continuous, and the angular term stays bounded by `|∂r/∂θ| / r_min`. (The optics tracer marches inside solids, so this case matters.)
      - `glsl.*` steps: unknown unless the step declares one
    - The scene uses the analytic bound when every node has one, and the measured bound otherwise.
    - The panel shows both. A measured value above the analytic one means a node's bound is wrong.
@@ -414,9 +416,9 @@ Exit, as measured: the `threaded_coupler` plug (seven uniforms with their labels
 - **The silhouette behind it** (`silhouette.ts`): the model's outer radius by height, sampled on the slicer's GPU grid at the current values (96 layers of 96²; at each layer the largest r + |d| over the cells inside), re-measured a quarter second after the values or the file stop changing.
   - It is aligned by the curve's `halfHeight`, so a curve read in the scene's frame lines up with the part it shapes. A curve read inside a `translate` shows offset.
   - It has its own radius scale, labelled in millimetres along the top.
-- **Not in S5:** rotate gizmos. `rotate` now exists (see below), but its angles are edited as numbers; a ring gizmo is still to come.
+- **Rotate rings and frames** (finished with S6). Handles carry a full frame (`t + s·R·local`) down through `translate`, `rotate` and `scale`, so the dots inside a rotated or scaled shape sit on it and move along its rotated axes. `rotate` gets one ring per angle it names, around that angle's axis as the rotation order places it (z, then Rz·y, then Rz·Ry·x). A ring drag intersects the pointer ray with the ring's plane and writes the angle (degrees, unwrapped, at about a pixel of arc). `mirror` and `repeatPolar` still pass their first copy's handles through (the copy on +x).
 
-Exit, as measured: dragging the coupler head's half-height dot wrote only that literal (0.17 → 0.449, and typing 0.17 restored the line). Dragging the vase profile's second point wrote only its value (1.15 → 1.214, restored the same way). Leo's own drags in the same session moved `grip`'s half-height and offset and the vase's `halfHeight` through the handles.
+Exit, as measured (2026-12-14, rings 2026-12-15): dragging the coupler head's half-height dot wrote only that literal (0.17 → 0.449, and typing 0.17 restored the line). Dragging the vase profile's second point wrote only its value (1.15 → 1.214, restored the same way). Leo's own drags in the same session moved `grip`'s half-height and offset and the vase's `halfHeight` through the handles. On the lantern the rib's x ring sits on the +x rib and its half-height dot runs along the slanted axis; dragging the ring moved the `ribSlant` uniform (18 → 43, a session value). On the gallery, dragging `tilted`'s x ring wrote `x: 30` → `x: 64.6`, and `crown`'s z ring sits on the inner copy, inside `repeatPolar` and the outer `translate`.
 
 ### CSG vocabulary (done 2026-12-14)
 
@@ -424,16 +426,48 @@ Added ahead of S6, from the core layer above. Each is a runtime builder, a compi
 
 - **Primitives:** `sphere({ radius })`, `box({ halfSize: [x, y, z], rounding? })` (rounding inside the extents, so no separate `roundBox`), `torus({ radius, thickness })` (ring around y), `cone({ halfHeight, bottomRadius, topRadius })`, `capsule({ radius, halfHeight })` (halfHeight is the outer extent, as for cylinders).
 - **Booleans:** `intersect(...shapes)`, and `smoothUnion`, `smoothSubtract`, `smoothIntersect`, which take `{ blend }` first and then the shapes, so the shapes stay a variadic tail as in `union`. `blend` is a distance (the polynomial smooth min), clamped above zero.
-- **Transforms and domain operations:** `rotate(shape, { x?, y?, z? })` in degrees, about x, then y, then z; `scale(shape, factor)`, uniform, d(p/s)·s; `mirror(shape, 'x' | 'y' | 'z')`; `repeatPolar(shape, { count })` around y, keeping the copy in the sector around +x. The count is a slot like any number, so a uniform can drive it.
+- **Transforms and domain operations:** `rotate(shape, { x?, y?, z? })` in degrees, about x, then y, then z; `scale(shape, factor)`, uniform, d(p/s)·s; `mirror(shape, 'x' | 'y' | 'z')`; `repeatPolar(shape, { count })` around y. It takes the minimum of two copies: the one in the point's sector and the nearer neighbour. One copy alone jumps at the sector boundary when the shape is not symmetric about its sector's middle (the lantern's slanted ribs did: a measured gradient of 4.9 at 129°). The count is a slot like any number, so a uniform can drive it.
 - **Modifier:** `shell(shape, { thickness })`, |d| − thickness.
-- **Handles:** a radius dot for spheres, capsules and the torus (plus a thickness dot on its tube), half-height and both radii for cones, and the three half-sizes for boxes. Handles stop at `rotate`, `scale`, `mirror` and `repeatPolar`: below those, a dot in world space would not move the way the value does. The booleans and `shell` pass their children's handles through.
+- **Handles:** a radius dot for spheres, capsules and the torus (plus a thickness dot on its tube), half-height and both radii for cones, and the three half-sizes for boxes. Handles go through `rotate` and `scale` with the frame (see S5), and through `mirror` and `repeatPolar` on the copy on +x. The booleans and `shell` pass their children's handles through.
 - **Examples:** `src/scenes/ribbed_lantern` (printable: cylinder ∩ sphere barrel, torus-carved waist, slanted capsule ribs repeated by a uniform count, smooth-unioned) and `src/scenes/shape_gallery` (every primitive and operator side by side; not for printing).
 
 Exit, as measured: a GPU parity check of `smoothUnion(rotate(box), repeatPolar(translate(capsule)))` against hand-written GLSL (rotation as explicit matrices) gave a maximum difference of 3.6e-7 both ways, which pins the rotation order and the polar sector. The lantern slices in vase mode (341 layers), and every number in the gallery maps to a literal the Shape tab edits.
 
-### Phase S6: analytic distance bounds
+### Phase S6: analytic distance bounds (done 2026-12-15)
 
-Includes value ranges and gradient bounds for fields, and a bound for each shape node (see "Distance bounds"). Measured bounds stay as the fallback and as the check, once a robust statistic is chosen for them (S2's raw maxima are dominated by singular points; see Phase S2).
+- **`src/core/shape/bounds.ts`** evaluates L at the current values, in the configuration ladder (`resolveSceneConfiguration` returns it as `shapeBound`, with the derived slots it filled in). Each field carries a value range and gradient parts along ρ, y and θ (per radian) and a Cartesian part (world fields, noise); `|∇f| ≤ √(gr² + gy² + (ga/ρ)²) + gc`. The rules are in the file, one per node. Some cases have no bound, each with its reason:
+  - `glsl.field`;
+  - `div` by a range containing 0;
+  - `pow` with an exponent below 1 over a range reaching 0;
+  - `sweep`'s polar harmonics;
+  - fields in `rotate` angles, `scale` factors or `repeatPolar` counts that vary.
+- **Constants:**
+  - Smooth booleans add a quarter of the blend's gradient, which is 0 for a constant blend.
+  - `noise.simplex` counts 6.5 per unit of frequency. Its smooth gradient peaks just under 6, but the Ashima kernel (radius² 0.6) has rare jumps of up to 80 that no bound covers. A kernel of 0.5 would remove them but change every noise design.
+  - `curve.y` slopes are sampled at 1024 points, plus 5%.
+- **Wiring:**
+  - The renderer's step scale is `0.9 / L`, clamped to [0.01, 1], replacing the Raymarch tab's step scale for shape programs.
+  - The optics geometry's `lipschitz` is L, clamped to [1, 64]. That covers the active scene and the scenes a study pins.
+  - The measured bound replaces the analytic one when the analytic one is unknown.
+  - It is measured 400 ms after the program or values settle, while the Shape tab is open or when there is no analytic bound.
+- **The panel** shows L and where it came from, the measured maximum (starred when measured at earlier values) and the step scale. A warning shows when there is no analytic bound (with the node and reason), when the measured check exceeds the analytic bound (with the point), or when L > 8.
+
+Exit, as measured (grid 128² × 96, at the defaults):
+
+| Scene | Analytic L | Check (max) | Fallback | Used |
+| --- | --- | --- | --- | --- |
+| `ribbed_lantern` | 1 | 1.000 | 1.75 | 1 |
+| `shape_gallery` | 1 | 1.000 | 1.49 | 1 |
+| `twisted_vase` | 1.81 (r_min 0.49) | 1.47 | 1.87 | 1.81 |
+| `threaded_coupler` | 2.26 (r_min 0.32, 0.345) | 1.91 | 2.06 | 2.26 |
+| `lamp_shade` | unknown: `pow(…, 0.68)` near 0 | 67.4 at a tip | 4.71 | 4.71 |
+| `isolator_shade` | unknown: `glsl.field('bioCellEdgeDistance')` | 1.63 | 2.47 | 2.47 |
+
+Every analytic bound sits above its check. Getting there found two field discontinuities, both fixed in the compiler:
+- `repeatPolar`'s sector boundary (see the vocabulary);
+- `radial` near the axis, where S2 measured about 10 on the vase (now the r_min ramp).
+
+The lamp marches at a step scale of 0.19 instead of the 0.013 its raw maximum would give, and renders cleanly.
 
 ### Later
 
@@ -442,8 +476,8 @@ Includes value ranges and gradient bounds for fields, and a bound for each shape
   - `implicit/shape` is standalone, so a `study.ts` can import it once `study-library.ts` adds it to the study runtimes.
   - The compile happens on the core side, so optics still sees only GLSL and the import rule holds.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
+- **Tighter bounds where they cost speed:** L is one number for the whole scene, so one steep region (a thread at its smallest radius, a deep twist) slows every ray. A bound per region (by height, say) would let most of a part march faster.
 - **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `twist`, `bend`, `repeatLinear`, `elongate` and `offset`.
-- **Rotate gizmos**, and handles below frame changes (by carrying the frame, not just an offset).
 
 ## Risks
 
