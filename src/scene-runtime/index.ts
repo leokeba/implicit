@@ -3,8 +3,17 @@ import {
     parseNumericControlOptions,
     snapToNearestOptionValue,
 } from '../core/control-options';
+import {
+    CURVE_INTERPOLATIONS,
+    curveUniformNames,
+    describeCurvePointsProblem,
+    type CurveInterpolation,
+    type CurvePoint,
+} from '../core/curves';
 import type { SceneFieldDefinition, SceneFieldType } from '../core/shaders/types';
 import type {
+    CurveSpec,
+    CurveSpecInput,
     FieldSpecInput,
     NormalizedPostprocessStep,
     PostprocessRef,
@@ -25,7 +34,10 @@ export type {
     ToolpathPostprocessResult,
 } from '../core/toolpath-postprocess';
 export type { ToolpathSurface, ToolpathSurfaceSample } from '../core/slicer/surface';
+export type { CurveInterpolation, CurvePoint } from '../core/curves';
 export type {
+    CurveSpec,
+    CurveSpecInput,
     FieldSpecInput,
     FieldSpecObject,
     InlinePostprocessStepInput,
@@ -69,12 +81,17 @@ export function defineScene(input: SceneManifestInput): SceneManifest {
         throw new Error('`preprocess` must be a function.');
     }
 
+    const uniforms = normalizeScalarSpecs(input.uniforms, 'uniform');
+    const curves = normalizeCurveSpecs(input.curves);
+    assertNoUniformClashes(uniforms, curves);
+
     return {
         __implicitSceneManifest: true,
         title: typeof input.title === 'string' && input.title.trim().length > 0 ? input.title.trim() : null,
-        uniforms: normalizeScalarSpecs(input.uniforms, 'uniform'),
+        uniforms,
         params: normalizeScalarSpecs(input.params, 'param'),
         fields: normalizeFieldSpecs(input.fields),
+        curves,
         slicer: slicer as SceneManifest['slicer'],
         printer: readPresetRef(slicerInput.printer),
         filament: readPresetRef(slicerInput.filament),
@@ -249,6 +266,67 @@ function normalizeFieldSpecs(specs: Record<string, FieldSpecInput> | undefined):
             description: spec.description?.trim() || undefined,
         };
     });
+}
+
+function normalizeCurveSpecs(specs: Record<string, CurveSpecInput> | undefined): CurveSpec[] {
+    if (!specs) {
+        return [];
+    }
+
+    return Object.entries(specs).map(([key, input]) => {
+        const trimmedKey = key.trim();
+        if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(trimmedKey) || trimmedKey.startsWith('gl_') || trimmedKey.includes('__') || trimmedKey.endsWith('_')) {
+            // '__' is reserved in GLSL, and a trailing '_' would put one in '<key>_t0'.
+            throw new Error(`Invalid curve name '${key}': it becomes a GLSL function name.`);
+        }
+        if (!input || typeof input !== 'object') {
+            throw new Error(`Curve '${trimmedKey}' must be an object with points.`);
+        }
+
+        const problem = describeCurvePointsProblem(input.points);
+        if (problem) {
+            throw new Error(`Curve '${trimmedKey}' ${problem}.`);
+        }
+
+        const interpolation = input.interpolation ?? 'smooth';
+        if (!CURVE_INTERPOLATIONS.includes(interpolation)) {
+            throw new Error(`Curve '${trimmedKey}' has invalid interpolation '${interpolation}' (use ${CURVE_INTERPOLATIONS.map((name) => `'${name}'`).join(' or ')}).`);
+        }
+
+        const min = readFiniteNumber(input.min);
+        const max = readFiniteNumber(input.max);
+        if (min !== null && max !== null && max <= min) {
+            throw new Error(`Curve '${trimmedKey}' has an invalid range (min ${min}, max ${max}).`);
+        }
+
+        return {
+            key: trimmedKey,
+            label: input.label?.trim() || deriveLabel(trimmedKey),
+            section: input.section?.trim() || 'Curves',
+            description: input.description?.trim() || undefined,
+            points: input.points.map(([t, value]): CurvePoint => [t, value]),
+            interpolation: interpolation as CurveInterpolation,
+            min,
+            max,
+        };
+    });
+}
+
+/** Curve functions and their point uniforms share the GLSL namespace with manifest uniforms. */
+function assertNoUniformClashes(uniforms: ScalarControlSpec[], curves: CurveSpec[]): void {
+    const taken = new Map<string, string>();
+    for (const spec of uniforms) {
+        taken.set(spec.key, `uniform '${spec.key}'`);
+    }
+    for (const curve of curves) {
+        for (const name of [curve.key, ...curveUniformNames(curve.key, curve.points.length)]) {
+            const owner = taken.get(name);
+            if (owner) {
+                throw new Error(`Curve '${curve.key}' needs the GLSL name '${name}', which ${owner} already uses.`);
+            }
+            taken.set(name, `curve '${curve.key}'`);
+        }
+    }
 }
 
 function normalizePostprocessSteps(steps: PostprocessStepInput[] | undefined): NormalizedPostprocessStep[] {

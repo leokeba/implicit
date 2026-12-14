@@ -18,5 +18,9 @@ float sampleToolpathNoise(vec3 p) {
 }
 
 float mapScene(vec3 p) {
-    return sdCappedCylinder(p, uSceneHalfHeight, uSceneRadius);
+    // profile() is the curve declared in scene.ts: t runs from 0 at the
+    // bottom to 1 at the top, and the curve scales the radius.
+    float t = clamp(p.y / uSceneHalfHeight * 0.5 + 0.5, 0.0, 1.0);
+    float radius = uSceneRadius * profile(t);
+    return max(length(p.xz) - radius, abs(p.y) - uSceneHalfHeight);
 }

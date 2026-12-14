@@ -43,7 +43,8 @@
     } from './ui/inspector-schema';
     import { createPostprocessDocument } from './ui/postprocess-documents';
     import { createPostprocessDocumentSet, createSceneDocumentSet, hasUnsavedSceneEdits, isSceneBundleEqual } from './ui/documents';
-    import { planCommitToSource, type CommitToSourceScope } from './app/commit-to-source';
+    import { planCommitToSource, planCurveEdit, type CommitToSourcePlan, type CommitToSourceScope } from './app/commit-to-source';
+    import type { CurvePoint } from './core/curves';
     import {
         bundledWorkspaceBackend,
         type WorkspaceBackend,
@@ -416,6 +417,7 @@
         printerOverridden: config.printerOverridden,
         filamentOverridden: config.filamentOverridden,
         manifestError: config.manifestError,
+        curves: config.curves,
         preprocessError: config.preprocessError,
         printerModels,
         filamentProfiles,
@@ -1075,9 +1077,7 @@
 
     /**
      * Writes an overridden uniform's or param's session value into the scene
-     * manifest as its default, then drops the override. The file is saved
-     * when the scene has no other unsaved edits; otherwise the change waits
-     * in the working copy with them.
+     * manifest as its default, then drops the override.
      */
     async function commitFieldToSource(scope: CommitToSourceScope, key: string): Promise<void> {
         const planned = planCommitToSource(activeSceneBundle, config, scope, key);
@@ -1085,8 +1085,35 @@
             status.setWorkspaceStatus(planned.reason);
             return;
         }
+        await applyManifestEdit(planned.plan, () => studio.resetOverride(scope, key));
+    }
 
-        const { plan } = planned;
+    function previewCurve(key: string, points: CurvePoint[]): void {
+        studio.previewCurve(key, points);
+    }
+
+    function cancelCurveDraft(key: string): void {
+        studio.clearCurveDraft(key);
+    }
+
+    /** Writes a finished curve edit into the manifest; the drag's draft is dropped once the file holds it. */
+    async function commitCurve(key: string, points: CurvePoint[]): Promise<void> {
+        const planned = planCurveEdit(activeSceneBundle, config, key, points);
+        if (!planned.ok) {
+            studio.clearCurveDraft(key);
+            status.setWorkspaceStatus(planned.reason);
+            return;
+        }
+        await applyManifestEdit(planned.plan, () => studio.clearCurveDraft(key));
+    }
+
+    /**
+     * Applies an edit of the scene manifest to its working copy, then runs
+     * `afterManifestUpdate` (dropping the session state the edit replaces).
+     * The file is saved when the scene has no other unsaved edits; otherwise
+     * the change waits in the working copy with them.
+     */
+    async function applyManifestEdit(plan: CommitToSourcePlan, afterManifestUpdate: () => void): Promise<void> {
         const documents = sceneDocs.current();
         const bundle = documents.documents.find((candidate) => candidate.id === plan.sceneId);
         const saved = documents.persisted.find((candidate) => candidate.id === plan.sceneId);
@@ -1097,7 +1124,7 @@
 
         sceneDocs.upsertWorking({ ...bundle, files: { ...bundle.files, [plan.fileName]: plan.source } });
         const result = await studio.updateSceneFile(plan.sceneId, plan.fileName, plan.source);
-        studio.resetOverride(scope, key);
+        afterManifestUpdate();
         applySceneRegistryResult(result);
 
         let message: string;
@@ -1363,6 +1390,9 @@
         resetStepParamOverride,
         resetAllOverrides,
         commitFieldToSource,
+        previewCurve,
+        commitCurve,
+        cancelCurveDraft,
         updateViewportField,
         resetView,
         updateRaymarchField,

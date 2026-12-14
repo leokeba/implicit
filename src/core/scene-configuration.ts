@@ -9,6 +9,7 @@
  */
 
 import { snapToNearestOptionValue } from './control-options';
+import { curveUniformValues, describeCurvePointsProblem, type CurvePoint } from './curves';
 import { applyFilamentProfile, type FilamentProfile } from './filament-profiles';
 import { applyPrinterModel, type PrinterModel } from './printer-models';
 import { getDefaultVaseSettings, resolveVaseSettings, type VaseSlicerSettings } from './slicer/config';
@@ -20,6 +21,11 @@ export interface SceneConfigurationOverrides {
     params: Record<string, number>;
     printerId: string | null;
     filamentId: string | null;
+    /**
+     * Curve points that stand in for the manifest's while a curve is being
+     * dragged; ignored unless they keep the manifest's point count.
+     */
+    curves?: Record<string, CurvePoint[]>;
 }
 
 export interface SceneConfigurationInput {
@@ -33,6 +39,8 @@ export interface SceneConfiguration {
     settings: VaseSlicerSettings;
     uniformValues: Record<string, number>;
     paramValues: Record<string, number>;
+    /** Points in effect per curve key: a draft's, else the manifest's. */
+    curvePoints: Record<string, CurvePoint[]>;
     /** Uniforms whose value preprocess() computed, above their manifest default. */
     preprocessUniformKeys: string[];
     /** Set when the manifest's preprocess() threw; its output is then ignored. */
@@ -84,6 +92,17 @@ export function resolveSceneConfiguration(input: SceneConfigurationInput): Scene
         }
     }
 
+    const curvePoints: Record<string, CurvePoint[]> = {};
+    let curveValues: Record<string, number> = {};
+    for (const curve of manifest.curves) {
+        const draft = overrides.curves?.[curve.key];
+        const points = draft && draft.length === curve.points.length && describeCurvePointsProblem(draft) === null
+            ? draft
+            : curve.points;
+        curvePoints[curve.key] = points.map(([t, value]): CurvePoint => [t, value]);
+        curveValues = { ...curveValues, ...curveUniformValues(curve.key, points) };
+    }
+
     const resolved = resolveVaseSettings({ ...settings, ...preprocessSlicer, ...overrides.slicer });
     if (resolved.maxY <= resolved.minY) {
         resolved.maxY = resolved.minY + Math.max(0.001, resolved.layerHeight);
@@ -91,8 +110,9 @@ export function resolveSceneConfiguration(input: SceneConfigurationInput): Scene
 
     return {
         settings: resolved,
-        uniformValues: { ...uniformDefaults, ...preprocessUniforms, ...overrides.uniforms },
+        uniformValues: { ...uniformDefaults, ...curveValues, ...preprocessUniforms, ...overrides.uniforms },
         paramValues,
+        curvePoints,
         preprocessUniformKeys: Object.keys(preprocessUniforms),
         preprocessError,
     };

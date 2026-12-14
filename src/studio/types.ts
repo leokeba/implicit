@@ -1,3 +1,4 @@
+import type { CurveInterpolation, CurvePoint } from '../core/curves';
 import type { FilamentProfile } from '../core/filament-profiles';
 import type { PrinterModel } from '../core/printer-models';
 import type { AnimationParams, RaymarchParams, ViewportParams } from '../core/renderer';
@@ -70,6 +71,19 @@ export interface SceneConfigView {
     preprocessError: string | null;
     /** Uniforms preprocess() sets: their manifest default never shows, so it cannot be committed to. */
     preprocessUniformKeys: string[];
+    curves: SceneCurveView[];
+}
+
+/** A manifest curve with the points in effect (a drag's draft, else the file's). */
+export interface SceneCurveView {
+    key: string;
+    label: string;
+    section: string;
+    description?: string;
+    interpolation: CurveInterpolation;
+    min: number | null;
+    max: number | null;
+    points: CurvePoint[];
 }
 
 export interface StudioSnapshot {

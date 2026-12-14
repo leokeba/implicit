@@ -7,7 +7,8 @@ import type { SliceDebugSnapshot, VaseSlicerSettings } from '../../core/slicer';
 import type { FilamentProfile } from '../../core/filament-profiles';
 import type { PostprocessScriptDocument } from '../../core/postprocess-registry';
 import type { PrinterModel } from '../../core/printer-models';
-import type { PipelineStepView } from '../../studio/types';
+import type { CurvePoint } from '../../core/curves';
+import type { PipelineStepView, SceneCurveView } from '../../studio/types';
 import type { ScalarControlSpec } from '../../scene-runtime';
 
 export type ControlTabId = 'scene' | 'view' | 'slice' | 'printer' | 'postprocess' | 'output';
@@ -73,6 +74,7 @@ export interface InspectorSchemaState {
     filamentOverridden: boolean;
     manifestError: string | null;
     preprocessError: string | null;
+    curves: SceneCurveView[];
     printerModels: PrinterModel[];
     filamentProfiles: FilamentProfile[];
     postprocessDocuments: PostprocessScriptDocument[];
@@ -122,6 +124,11 @@ export interface InspectorSchemaHandlers {
     resetAllOverrides: () => void;
     /** Writes an overridden uniform's or param's session value into scene.ts as its default. */
     commitFieldToSource: (scope: 'uniform' | 'param', key: string) => void | Promise<void>;
+    /** A curve drag in progress: live uniforms, nothing written. */
+    previewCurve: (key: string, points: CurvePoint[]) => void;
+    /** A finished curve edit, written into scene.ts. */
+    commitCurve: (key: string, points: CurvePoint[]) => void | Promise<void>;
+    cancelCurveDraft: (key: string) => void;
     updateViewportField: (key: keyof ViewportParams, value: number) => void;
     resetView: () => void;
     updateRaymarchField: (key: keyof RaymarchParams, value: number) => void;

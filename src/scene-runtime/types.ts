@@ -1,4 +1,5 @@
 import type { NumericControlOption } from '../core/control-options';
+import type { CurveInterpolation, CurvePoint } from '../core/curves';
 import type { SceneFieldDefinition, SceneFieldType } from '../core/shaders/types';
 import type { VaseSlicerSettings } from '../core/slicer';
 import type {
@@ -38,6 +39,24 @@ export interface FieldSpecObject {
 
 /** A bare string is shorthand for `{ fn: name }`. */
 export type FieldSpecInput = string | FieldSpecObject;
+
+/**
+ * A profile curve, edited by dragging its points in the inspector. The key
+ * names a GLSL function `float <key>(float t)` that scene.glsl can call; the
+ * curve holds its end values outside its points.
+ */
+export interface CurveSpecInput {
+    /** [t, value] pairs, t strictly increasing; 2 to 24 points. */
+    points: CurvePoint[];
+    /** 'smooth' (default): monotone cubic, never overshoots its points. 'linear': straight segments. */
+    interpolation?: CurveInterpolation;
+    /** Range the editor keeps values in, e.g. min: 0 for a radius. */
+    min?: number;
+    max?: number;
+    label?: string;
+    section?: string;
+    description?: string;
+}
 
 export interface SceneSlicerConfigInput extends Partial<VaseSlicerSettings> {
     /** Printer model preset id, e.g. 'prusa-mk4s'. */
@@ -95,6 +114,7 @@ export interface SceneManifestInput {
     title?: string;
     uniforms?: Record<string, ScalarSpecInput>;
     fields?: Record<string, FieldSpecInput>;
+    curves?: Record<string, CurveSpecInput>;
     params?: Record<string, ScalarSpecInput>;
     slicer?: SceneSlicerConfigInput;
     preprocess?: PreprocessFn;
@@ -117,6 +137,18 @@ export interface ScalarControlSpec {
     hasControl: boolean;
 }
 
+export interface CurveSpec {
+    /** Also the GLSL function name. */
+    key: string;
+    label: string;
+    section: string;
+    description?: string;
+    points: CurvePoint[];
+    interpolation: CurveInterpolation;
+    min: number | null;
+    max: number | null;
+}
+
 export interface SceneManifest {
     /** Brand marker so evaluators can recognize a defineScene result. */
     readonly __implicitSceneManifest: true;
@@ -126,6 +158,7 @@ export interface SceneManifest {
     /** Ordered script-side parameter specs. */
     params: ScalarControlSpec[];
     fields: SceneFieldDefinition[];
+    curves: CurveSpec[];
     slicer: Partial<VaseSlicerSettings>;
     printer: string | null;
     filament: string | null;

@@ -1,6 +1,7 @@
 import { SCENE_ENTRY_FILES } from '../core/scene-manifest';
 import type { SceneBundle } from '../core/shader-pipeline';
-import { setManifestScalarDefault } from '../core/source-edit';
+import type { CurvePoint } from '../core/curves';
+import { setManifestCurvePoints, setManifestScalarDefault } from '../core/source-edit';
 import type { SceneConfigView } from '../studio/types';
 
 export type CommitToSourceScope = 'uniform' | 'param';
@@ -74,6 +75,61 @@ export function planCommitToSource(
             summary: `${label} = ${formatSummaryValue(value)}`,
         },
     };
+}
+
+/**
+ * Plans writing a curve's points into the scene manifest, rounded to about
+ * a thousandth of the curve's extent.
+ */
+export function planCurveEdit(
+    bundle: SceneBundle | null,
+    config: SceneConfigView,
+    key: string,
+    points: CurvePoint[],
+): { ok: true; plan: CommitToSourcePlan } | { ok: false; reason: string } {
+    if (!bundle) {
+        return { ok: false, reason: 'No scene is active.' };
+    }
+    const curve = config.curves.find((candidate) => candidate.key === key);
+    if (!curve) {
+        return { ok: false, reason: `The active scene has no curve '${key}'.` };
+    }
+    const fileName = SCENE_ENTRY_FILES.find((name) => typeof bundle.files[name] === 'string');
+    if (!fileName) {
+        return { ok: false, reason: `${bundle.id} has no scene.ts to write curve '${key}' into.` };
+    }
+
+    const ts = points.map(([t]) => t);
+    const values = points.map(([, value]) => value);
+    const valueSpan = curve.min !== null && curve.max !== null
+        ? curve.max - curve.min
+        : Math.max(Math.max(...values) - Math.min(...values), Math.abs(Math.max(...values)));
+    const edit = setManifestCurvePoints({
+        source: bundle.files[fileName] ?? '',
+        fileName,
+        key,
+        points,
+        tStep: resolutionOf(Math.max(...ts) - Math.min(...ts)),
+        valueStep: resolutionOf(valueSpan),
+    });
+    if (!edit.ok) {
+        return { ok: false, reason: edit.reason };
+    }
+
+    return {
+        ok: true,
+        plan: {
+            sceneId: bundle.id,
+            fileName,
+            source: edit.source,
+            summary: `Curve ${curve.label} (${points.length} points)`,
+        },
+    };
+}
+
+/** About a thousandth of `span`, as a power of ten (the curve editor rounds to the same). */
+function resolutionOf(span: number): number {
+    return Math.pow(10, Math.floor(Math.log10(Math.max(span, 1e-9))) - 3);
 }
 
 function formatSummaryValue(value: number): string {

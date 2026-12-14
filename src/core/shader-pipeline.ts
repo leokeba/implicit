@@ -1,4 +1,5 @@
 import type { SceneManifest } from '../scene-runtime';
+import { buildCurveGlsl, CURVE_GLSL_HELPERS, curveUniformName, curveUniformNames } from './curves';
 import { evaluateSceneManifest } from './scene-manifest';
 import {
     buildEngineUniformBlock,
@@ -148,7 +149,7 @@ export function getSceneControlDefinitions(sceneId: string = activeSceneId): Sce
         return [];
     }
 
-    return entry.manifest.uniforms.map((spec) => ({
+    const controls: SceneControlDefinition[] = entry.manifest.uniforms.map((spec) => ({
         key: spec.key,
         label: spec.label,
         uniform: spec.key,
@@ -161,6 +162,28 @@ export function getSceneControlDefinitions(sceneId: string = activeSceneId): Sce
         options: spec.options,
         hasControl: spec.hasControl,
     }));
+
+    // Curve points ride along as hidden controls, so every engine binds them
+    // like any other scene uniform; the curve editor sets their values.
+    for (const curve of entry.manifest.curves) {
+        curve.points.forEach(([t, value], index) => {
+            for (const [axis, defaultValue] of [['t', t], ['v', value]] as const) {
+                const name = curveUniformName(curve.key, axis, index);
+                controls.push({
+                    key: name,
+                    label: `${curve.label} ${axis}${index}`,
+                    uniform: name,
+                    min: defaultValue,
+                    max: defaultValue,
+                    step: 1,
+                    defaultValue,
+                    section: curve.section,
+                    hasControl: false,
+                });
+            }
+        });
+    }
+    return controls;
 }
 
 export function getSceneFieldDefinitions(sceneId: string = activeSceneId): SceneFieldDefinition[] {
@@ -186,6 +209,11 @@ export function getSceneUniformContractWarnings(sceneId: string = activeSceneId)
         const usage = new RegExp(`\\b${spec.key}\\b`);
         if (!usage.test(glsl)) {
             warnings.push(`Uniform '${spec.key}' is declared in scene.ts but never referenced in scene.glsl; its control has no effect.`);
+        }
+    }
+    for (const curve of entry.manifest.curves) {
+        if (!new RegExp(`\\b${curve.key}\\s*\\(`).test(glsl)) {
+            warnings.push(`Curve '${curve.key}' is declared in scene.ts but scene.glsl never calls ${curve.key}(); editing it has no effect.`);
         }
     }
 
@@ -413,9 +441,13 @@ function composeGeometrySourceForEntry(entry: SceneEntry): SceneGeometrySource {
         glsl: [
             activeSources.sdfPrimitives,
             activeSources.utils,
+            buildSceneCurveGlsl(entry.manifest),
             `// __SCENE_GLSL_BEGIN__\n${entry.files[SCENE_GLSL_FILE] ?? ''}\n// __SCENE_GLSL_END__`,
-        ].join('\n\n'),
-        sceneUniforms: entry.manifest.uniforms.map((spec) => spec.key),
+        ].filter((part) => part.length > 0).join('\n\n'),
+        sceneUniforms: [
+            ...entry.manifest.uniforms.map((spec) => spec.key),
+            ...entry.manifest.curves.flatMap((curve) => curveUniformNames(curve.key, curve.points.length)),
+        ],
     };
 }
 
@@ -448,13 +480,29 @@ function composeSceneGlsl(entry: SceneEntry): string {
     // numbers (see core/gl/program.ts). They travel with the source through
     // worker postMessage and hot reload, so no side-channel is needed.
     const markedGlsl = `// __SCENE_GLSL_BEGIN__\n${glsl}\n// __SCENE_GLSL_END__`;
-    return uniformBlock.length > 0 ? `${uniformBlock}\n\n${markedGlsl}` : markedGlsl;
+    return [uniformBlock, buildSceneCurveGlsl(entry.manifest), markedGlsl]
+        .filter((part) => part.length > 0)
+        .join('\n\n');
 }
 
 function buildSceneUniformBlock(manifest: SceneManifest): string {
-    return manifest.uniforms
-        .map((spec) => `uniform float ${spec.key};`)
+    return [
+        ...manifest.uniforms.map((spec) => spec.key),
+        ...manifest.curves.flatMap((curve) => curveUniformNames(curve.key, curve.points.length)),
+    ]
+        .map((name) => `uniform float ${name};`)
         .join('\n');
+}
+
+/** The manifest's curve functions (their uniforms are declared elsewhere), or ''. */
+function buildSceneCurveGlsl(manifest: SceneManifest): string {
+    if (manifest.curves.length === 0) {
+        return '';
+    }
+    return [
+        CURVE_GLSL_HELPERS,
+        ...manifest.curves.map((curve) => buildCurveGlsl(curve.key, curve.points.length, curve.interpolation)),
+    ].join('\n\n');
 }
 
 function collectSceneFilesFromModules(modules: Record<string, string>): Map<string, SceneFiles> {

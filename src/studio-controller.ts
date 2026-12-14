@@ -8,6 +8,7 @@ import {
 import Renderer from './core/renderer';
 import type { AnimationParams, RaymarchParams, ViewportParams } from './core/renderer';
 import { hashString } from './core/script-host';
+import type { CurvePoint } from './core/curves';
 import { resolveSceneConfiguration } from './core/scene-configuration';
 import { SceneGeometryFeed, SceneGeometryLibrary, type SceneGeometryForm } from './core/scene-geometry';
 import type { GeometryFeed, GeometryLibrary } from './optics/geometry/contract';
@@ -111,6 +112,9 @@ export class StudioController {
     private resolvedPipeline: ResolvedPipelineStep[];
     private preprocessError: string | null;
     private preprocessUniformKeys: string[];
+    private resolvedCurvePoints: Record<string, CurvePoint[]>;
+    /** Curve points being dragged, ahead of the manifest until the edit is written. */
+    private curveDrafts: Record<string, CurvePoint[]>;
 
     constructor() {
         this.renderer = new Renderer();
@@ -132,6 +136,8 @@ export class StudioController {
         this.resolvedPipeline = [];
         this.preprocessError = null;
         this.preprocessUniformKeys = [];
+        this.resolvedCurvePoints = {};
+        this.curveDrafts = {};
 
         this.resolveConfiguration();
         this.stateStore = writable(this.getSnapshot());
@@ -209,6 +215,16 @@ export class StudioController {
             manifestError: getActiveSceneManifestError(),
             preprocessError: this.preprocessError,
             preprocessUniformKeys: [...this.preprocessUniformKeys],
+            curves: getActiveSceneManifest().curves.map((curve) => ({
+                key: curve.key,
+                label: curve.label,
+                section: curve.section,
+                description: curve.description,
+                interpolation: curve.interpolation,
+                min: curve.min,
+                max: curve.max,
+                points: (this.resolvedCurvePoints[curve.key] ?? curve.points).map(([t, value]): CurvePoint => [t, value]),
+            })),
         };
     }
 
@@ -316,6 +332,7 @@ export class StudioController {
 
         const previousOverrides = this.overrides;
         this.overrides = { ...emptyOverrides(), ...(overrides ?? {}) } as SceneOverrides;
+        this.curveDrafts = {};
         this.cachedBaseToolpath = null;
         this.preview.setToolpathData(null);
         this.resolveConfiguration();
@@ -501,6 +518,21 @@ export class StudioController {
         this.resolveConfiguration();
     }
 
+    /** Shows dragged curve points live (uniforms only) until the edit is written to the manifest. */
+    public previewCurve(key: string, points: CurvePoint[]): void {
+        this.curveDrafts = { ...this.curveDrafts, [key]: points.map(([t, value]): CurvePoint => [t, value]) };
+        this.resolveConfiguration();
+    }
+
+    public clearCurveDraft(key: string): void {
+        if (!(key in this.curveDrafts)) {
+            return;
+        }
+        const { [key]: _removed, ...rest } = this.curveDrafts;
+        this.curveDrafts = rest;
+        this.resolveConfiguration();
+    }
+
     public resetStepParamOverride(stepIndex: number, key: string): void {
         const stepOverrides = { ...(this.overrides.stepParams[stepIndex] ?? {}) };
         delete stepOverrides[key];
@@ -681,9 +713,10 @@ export class StudioController {
             manifest,
             printerModels: this.printerModels,
             filamentProfiles: this.filamentProfiles,
-            overrides: this.overrides,
+            overrides: { ...this.overrides, curves: this.curveDrafts },
         });
         this.preprocessError = configuration.preprocessError;
+        this.resolvedCurvePoints = configuration.curvePoints;
         this.preprocessUniformKeys = configuration.preprocessUniformKeys;
         this.resolvedSettings = configuration.settings;
         this.resolvedUniformValues = configuration.uniformValues;

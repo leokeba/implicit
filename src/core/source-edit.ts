@@ -77,6 +77,88 @@ export function setManifestScalarDefault(options: {
 }
 
 /**
+ * Writes the points of one manifest curve (`curves.<key>.points`).
+ *
+ * With the same point count, each number literal is replaced in place, so
+ * the array's layout and comments survive. A different count reprints the
+ * array in its original shape: one line, or one point per line.
+ */
+export function setManifestCurvePoints(options: {
+    source: string;
+    fileName: string;
+    key: string;
+    points: Array<[number, number]>;
+    /** Resolution of t and of values; sets how many decimals literals get. */
+    tStep?: number;
+    valueStep?: number;
+}): SourceEditResult {
+    const { source, fileName, key, points } = options;
+    if (points.some((point) => !point.every((value) => Number.isFinite(value)))) {
+        return { ok: false, reason: `Curve '${key}': points must be finite numbers.` };
+    }
+
+    const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS);
+    const manifest = findDefineSceneObject(sourceFile);
+    if (!manifest.ok) {
+        return { ok: false, reason: `${fileName}: ${manifest.reason}` };
+    }
+
+    const curves = readObjectProperty(manifest.node, 'curves');
+    if (!curves || !ts.isObjectLiteralExpression(curves)) {
+        return { ok: false, reason: `${fileName} has no inline 'curves' block.` };
+    }
+    const curve = readObjectProperty(curves, key);
+    if (!curve || !ts.isObjectLiteralExpression(curve)) {
+        return { ok: false, reason: `${fileName}: curve '${key}' is not declared inline.` };
+    }
+    const array = readObjectProperty(curve, 'points');
+    if (!array || !ts.isArrayLiteralExpression(array)) {
+        return { ok: false, reason: `${fileName}: the points of curve '${key}' are not written as an inline array.` };
+    }
+
+    const pairs = array.elements.map((element) => (
+        ts.isArrayLiteralExpression(element)
+            && element.elements.length === 2
+            && element.elements.every((value) => isNumberLiteral(value))
+            ? element.elements
+            : null
+    ));
+    if (pairs.length === points.length && pairs.every((pair) => pair !== null)) {
+        const replacements: Array<{ span: SourceSpan; text: string }> = [];
+        pairs.forEach((pair, index) => {
+            pair!.forEach((literal, axis) => {
+                const span = { start: literal.getStart(sourceFile), end: literal.getEnd() };
+                const step = axis === 0 ? options.tStep : options.valueStep;
+                replacements.push({ span, text: formatNumberLiteral(points[index][axis], source.slice(span.start, span.end), step) });
+            });
+        });
+        // Back to front, so earlier spans stay valid.
+        let next = source;
+        for (const { span, text } of replacements.reverse()) {
+            next = replaceSpan(next, span, text);
+        }
+        return { ok: true, source: next };
+    }
+
+    const span = { start: array.getStart(sourceFile), end: array.getEnd() };
+    const formatted = points.map(([t, value]) => (
+        `[${formatNumberLiteral(t, '', options.tStep)}, ${formatNumberLiteral(value, '', options.valueStep)}]`
+    ));
+    const original = source.slice(span.start, span.end);
+    let text: string;
+    if (original.includes('\n')) {
+        const firstElement = array.elements[0];
+        const elementIndent = firstElement ? readLineIndent(source, firstElement.getStart(sourceFile)) : '    ';
+        const closingIndent = readLineIndent(source, span.end - 1);
+        const trailingComma = array.elements.hasTrailingComma ? ',' : '';
+        text = `[\n${formatted.map((point) => `${elementIndent}${point}`).join(',\n')}${trailingComma}\n${closingIndent}]`;
+    } else {
+        text = `[${formatted.join(', ')}]`;
+    }
+    return { ok: true, source: replaceSpan(source, span, text) };
+}
+
+/**
  * Formats a number for a literal that replaces `previous`, keeping the
  * author's style: at least as many decimals as `previous` had (`0.10` stays
  * two decimals), and no more than the step needs.
@@ -177,6 +259,12 @@ function isNumberLiteral(expression: ts.Expression): boolean {
     return ts.isPrefixUnaryExpression(expression)
         && (expression.operator === ts.SyntaxKind.MinusToken || expression.operator === ts.SyntaxKind.PlusToken)
         && ts.isNumericLiteral(expression.operand);
+}
+
+/** The whitespace that starts the line containing `position`. */
+function readLineIndent(source: string, position: number): string {
+    const lineStart = source.lastIndexOf('\n', position - 1) + 1;
+    return /^[ \t]*/.exec(source.slice(lineStart))?.[0] ?? '';
 }
 
 function countLiteralDecimals(literal: string): number {

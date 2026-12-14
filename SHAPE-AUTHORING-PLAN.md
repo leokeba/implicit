@@ -2,7 +2,7 @@
 
 ## Status (2026-12-14)
 
-**Not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
+**Phase S1 done (2026-12-14); S2 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
 
 Revised 2026-12-14 after a review:
 
@@ -85,7 +85,7 @@ A field reads the position of the shape that uses it, after every domain operati
   - The section turns by `spin` times that phase.
   - `orbit.radius` and `scale` are fields of height.
 - **Height:** `height` (scene units) and `height01({ halfHeight })` (0 at the bottom, 1 at the top).
-- **Profiles:** `curve.y(points | bezier)`, a radius-vs-height curve (Catmull-Rom or quadratic Bézier, with exact distance-friendly evaluation). It shares its evaluator with the manifest curves of Phase S1.
+- **Profiles:** `curve.y(points | bezier)`, a radius-vs-height curve. It shares its evaluator with the manifest curves of Phase S1 (`src/core/curves.ts`): 'smooth' is a monotone cubic (PCHIP), which never overshoots its points, and 'linear' is straight segments.
 - **Patterns (fields):** `thread({ pitch, crest, handedness })`, `ribs`, `waves`, `cells` (seam-safe on the cylinder), `noise.simplex`, `noise.fbm`
 - **Masks (fields):** `band({ from, to, fade })`, `endFade({ halfHeight, length })`
 
@@ -310,7 +310,7 @@ Dragging updates uniforms live and writes the file on release.
 
 - ~~**WebGL2 / GLSL ES 3.00 everywhere**~~: done 2026-12-08 (needed for uniform arrays and blocks, integer hashing in patterns, and dynamic loops).
 
-### Phase S1: the UI writes code, on today's manifests
+### Phase S1: the UI writes code, on today's manifests (done 2026-12-14)
 
 This phase builds the write path on GLSL scenes before any shape language exists. The risky plumbing then ships with a payoff of its own, and it moves session-only state into committed files.
 
@@ -319,10 +319,14 @@ This phase builds the write path on GLSL scenes before any shape language exists
   - It applies to the current document text, unsaved editor changes included, and saves through the workspace backend.
 - **Commit to source** for uniforms and params (see "UI").
 - **Manifest curves and the curve editor.**
-  - A manifest `curves` block declares profile curves for GLSL scenes, e.g. `curves: { profile: { points: [[-1.5, 0.3], ...], interpolation: 'catmull-rom' } }`.
-  - Each curve becomes a GLSL function named by its key (`float profile(float y)`), with its points as uniforms.
-  - The curve editor drags points with live uniforms and rewrites the points array on release.
-- **Echo suppression.** The workspace poll recognises a file the app just wrote and doesn't reload it.
+  - A manifest `curves` block declares profile curves for GLSL scenes, e.g. `curves: { profile: { points: [[0, 1], [0.5, 1], [1, 1]], min: 0.3, max: 1.1 } }`, with `interpolation: 'smooth'` (the default) or `'linear'`.
+  - Each curve becomes a GLSL function named by its key (`float profile(float t)`). Each point travels as two hidden scalar uniforms (`profile_t0`, `profile_v0`, ...) holding exactly the file's numbers; tangents are computed in GLSL. The point count is structural.
+  - The curve editor drags points with live uniforms and writes the points on release: in place when the count is unchanged, a reprint of the array in its original layout when a point is added or removed.
+  - `defaultScene` demonstrates it: its radius is `uSceneRadius * profile(t)`, flat by default.
+- **Echo suppression.** The workspace poll recognises a file the app just wrote and doesn't reload it. (It already did: a save updates the persisted copy, so the poll's refresh is a no-op. S1 also made the poll hold back while *any* scene file has unsaved edits, not only the one in the editor.)
+- **No recompile for manifest-only edits.** The renderer skips the compile when the composed GLSL is unchanged.
+
+Not in S1: the model's silhouette behind the curve editor (it lands with the S5 handles).
 
 Exit:
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import CurveEditor from './CurveEditor.svelte';
     import SliceDebugView from './SliceDebugView.svelte';
     import {
         canCommitFieldToSource,
@@ -21,6 +22,12 @@
     export let tab: InspectorTabSchema;
     export let state: InspectorSchemaState;
     export let handlers: InspectorSchemaHandlers;
+
+    // Curves sit in the section they name; a section no control uses gets a group of its own.
+    $: sceneCurves = tab.id === 'scene' ? state.curves : [];
+    $: curveOnlySections = [...new Set(sceneCurves.map((curve) => curve.section))]
+        .filter((title) => !tab.sections.some((section) => section.title === title))
+        .map((title) => ({ title, curves: sceneCurves.filter((curve) => curve.section === title) }));
 </script>
 
 <section class="tab-panel">
@@ -134,6 +141,28 @@
                     </div>
                 {/each}
             </div>
+            {#each sceneCurves.filter((curve) => curve.section === section.title) as curve (curve.key)}
+                <CurveEditor
+                    {curve}
+                    onPreview={(points) => handlers.previewCurve(curve.key, points)}
+                    onCommit={(points) => handlers.commitCurve(curve.key, points)}
+                    onCancel={() => handlers.cancelCurveDraft(curve.key)}
+                />
+            {/each}
+        </section>
+    {/each}
+
+    {#each curveOnlySections as section (section.title)}
+        <section class="inspector-group">
+            <h3>{section.title}</h3>
+            {#each section.curves as curve (curve.key)}
+                <CurveEditor
+                    {curve}
+                    onPreview={(points) => handlers.previewCurve(curve.key, points)}
+                    onCommit={(points) => handlers.commitCurve(curve.key, points)}
+                    onCancel={() => handlers.cancelCurveDraft(curve.key)}
+                />
+            {/each}
         </section>
     {/each}
 
