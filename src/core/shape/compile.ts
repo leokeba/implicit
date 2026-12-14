@@ -1,0 +1,536 @@
+/**
+ * The shape-program compiler (SHAPE-AUTHORING-PLAN.md, "Compiler").
+ *
+ * - One GLSL function per shape step (and per shape shared by several
+ *   parents). Fields and 2D sections are inlined into the shape function
+ *   that uses them, a named or shared one as a local (`float _core`) that is
+ *   computed once per frame however often it is read. Names derive from steps.
+ * - Every number becomes a slot (`uShapeSlots[i].c`), so the generated code
+ *   depends only on structure and the structure hash is the hash of the
+ *   code. A value edit uploads slots; a structural edit recompiles.
+ * - Fields read the point of the shape that uses them, after every domain
+ *   operation above it; `world()` reads the scene point. Every generated
+ *   shape function takes both (`_p`, `_w`).
+ */
+
+import { buildCurveFunctionGlsl, CURVE_GLSL_HELPERS, type CurveInterpolation } from '../curves';
+import { hashString } from '../script-host';
+import { shapeSlotExpression } from '../gl/shape-slots';
+import { isShapeNode, type Field, type Shape, type ShapeNode, type UniformSpec } from '../../shape-runtime';
+import type { ShapeSourceAnalysis, SourceSpan } from './steps';
+
+export interface ShapeProgramInput {
+    shape: Shape;
+    /** Manifest fields that reference field steps, by field key. */
+    fields: Array<{ key: string; field: Field }>;
+    /** [const name, value] for every top-level const, in source order. */
+    steps: Array<[string, unknown]>;
+    analysis: ShapeSourceAnalysis | null;
+}
+
+/** Where a slot's number is written, for the UI: null when it comes from opaque code. */
+export type ShapeSlotSource =
+    | { kind: 'literal'; span: SourceSpan; text: string }
+    | { kind: 'value'; name: string; span: SourceSpan; text: string };
+
+export interface ShapeSlot {
+    index: number;
+    value: number;
+    /** The step whose code holds the number, and its argument path there. */
+    step: string;
+    path: string;
+    source: ShapeSlotSource | null;
+}
+
+export interface ShapeUniform {
+    key: string;
+    spec: UniformSpec;
+}
+
+export interface CompiledShapeProgram {
+    /** Generated GLSL: step functions, `mapScene`, and one function per referenced field. */
+    glsl: string;
+    /** Hash of `glsl`: equal hashes need no recompile. */
+    structureHash: string;
+    uniforms: ShapeUniform[];
+    slots: ShapeSlot[];
+    /** Manifest field key -> generated `float name(vec3 p)`. */
+    fieldFunctions: Record<string, string>;
+}
+
+const TAU = '6.28318530718';
+
+const RESERVED_UNIFORM_NAMES = new Set([
+    'mapScene', 'uShapeSlots', 'attribute', 'const', 'uniform', 'varying', 'layout', 'centroid', 'flat', 'smooth',
+    'break', 'continue', 'do', 'for', 'while', 'switch', 'case', 'default', 'if', 'else', 'in', 'out', 'inout',
+    'float', 'int', 'void', 'bool', 'true', 'false', 'invariant', 'discard', 'return', 'mat2', 'mat3', 'mat4',
+    'vec2', 'vec3', 'vec4', 'ivec2', 'ivec3', 'ivec4', 'bvec2', 'bvec3', 'bvec4', 'uint', 'uvec2', 'uvec3', 'uvec4',
+    'lowp', 'mediump', 'highp', 'precision', 'sampler2D', 'sampler3D', 'samplerCube', 'struct', 'input', 'output',
+    'filter', 'sample', 'active', 'common', 'partition', 'interface', 'packed', 'superp', 'class', 'union', 'enum',
+    'typedef', 'template', 'this', 'goto', 'inline', 'noinline', 'volatile', 'public', 'static', 'extern', 'external',
+    'long', 'short', 'double', 'half', 'fixed', 'unsigned', 'namespace', 'using', 'sizeof', 'cast', 'asm', 'resource',
+]);
+
+interface Frame {
+    /** The using shape's point (vec3 GLSL expression). */
+    p: string;
+    /** The scene point. */
+    w: string;
+}
+
+interface Site {
+    /** Step (or generated function) the code belongs to, for slot attribution. */
+    owner: string;
+    path: string;
+}
+
+/** One generated function's body: locals, and a cache so a node is evaluated once per frame. */
+class Body {
+    public readonly lines: string[] = [];
+    private readonly cache = new Map<string, string>();
+    private readonly names = new Set<string>();
+    private counter = 0;
+
+    public local(type: 'float' | 'vec2' | 'vec3', expression: string, prefix = '_l'): string {
+        const name = `${prefix}${++this.counter}`;
+        this.lines.push(`    ${type} ${name} = ${expression};`);
+        return name;
+    }
+
+    /** A local named after a step (`_core`, then `_core2` in another frame). */
+    public named(base: string, expression: string): string {
+        let name = `_${base}`;
+        for (let suffix = 2; this.names.has(name); suffix++) {
+            name = `_${base}${suffix}`;
+        }
+        this.names.add(name);
+        this.lines.push(`    float ${name} = ${expression};`);
+        return name;
+    }
+
+    /** A simple expression is used as is; anything else gets a local so it is evaluated once. */
+    public once(expression: string): string {
+        return /^[A-Za-z_][A-Za-z0-9_]*(\[\d+\]\.[xyzw])?$|^-?\d/.test(expression) ? expression : this.local('float', expression);
+    }
+
+    public cached(key: string, make: () => string): string {
+        const hit = this.cache.get(key);
+        if (hit) {
+            return hit;
+        }
+        const value = make();
+        this.cache.set(key, value);
+        return value;
+    }
+}
+
+export function compileShapeProgram(input: ShapeProgramInput): CompiledShapeProgram {
+    return new ShapeCompiler(input).compile();
+}
+
+class ShapeCompiler {
+    private readonly stepNames = new Map<ShapeNode, string>();
+    private readonly refCounts = new Map<ShapeNode, number>();
+    private readonly functionNames = new Map<ShapeNode, string>();
+    private readonly nodeIds = new Map<ShapeNode, number>();
+    private readonly curveNames = new Map<ShapeNode, string>();
+    private readonly usedNames = new Set<string>();
+    private readonly output: string[] = [];
+    private readonly slots: ShapeSlot[] = [];
+    private readonly uniforms: ShapeUniform[] = [];
+
+    public constructor(private readonly input: ShapeProgramInput) {}
+
+    public compile(): CompiledShapeProgram {
+        this.nameSteps();
+        this.countReferences(this.input.shape);
+        for (const { field } of this.input.fields) {
+            this.countReferences(field);
+        }
+
+        const mapBody = new Body();
+        const distance = this.emit(this.input.shape, { p: '_p', w: '_p' }, mapBody, { owner: this.ownerOf(this.input.shape), path: '' });
+        this.output.push(renderFunction('float mapScene(vec3 _p)', mapBody, distance));
+
+        const fieldFunctions: Record<string, string> = {};
+        for (const { key, field } of this.input.fields) {
+            const name = this.uniqueName(`field_${sanitize(key)}`);
+            const body = new Body();
+            const value = this.emit(field, { p: '_p', w: '_p' }, body, { owner: this.ownerOf(field), path: '' });
+            this.output.push(renderFunction(`float ${name}(vec3 _p)`, body, value));
+            fieldFunctions[key] = name;
+        }
+
+        const parts = [...this.output];
+        if (this.curveNames.size > 0) {
+            parts.unshift(CURVE_GLSL_HELPERS);
+        }
+        const glsl = parts.join('\n\n');
+        return {
+            glsl,
+            structureHash: hashString(glsl),
+            uniforms: this.uniforms,
+            slots: this.slots,
+            fieldFunctions,
+        };
+    }
+
+    // -----------------------------------------------------------------------
+    // Steps, uniforms and the DAG.
+
+    private nameSteps(): void {
+        for (const [name, value] of this.input.steps) {
+            if (!isShapeNode(value) || this.stepNames.has(value)) {
+                continue;
+            }
+            this.stepNames.set(value, name);
+            if (value.op === 'uniform') {
+                assertUniformName(name);
+                this.uniforms.push({ key: name, spec: value.args[0] as UniformSpec });
+            }
+        }
+    }
+
+    private countReferences(root: ShapeNode): void {
+        const visit = (node: ShapeNode): void => {
+            const count = (this.refCounts.get(node) ?? 0) + 1;
+            this.refCounts.set(node, count);
+            if (count > 1) {
+                return;
+            }
+            if (node.op === 'uniform') {
+                if (!this.stepNames.has(node)) {
+                    throw new Error('uniform(...) must be assigned to a top-level const in scene.ts: its name is the uniform\'s name.');
+                }
+                return;
+            }
+            forEachChild(node.args, visit);
+        };
+        visit(root);
+    }
+
+    private isTrivial(node: ShapeNode): boolean {
+        return node.op === 'uniform' || node.op === 'height' || node.op === 'angle';
+    }
+
+    /** Named, or read from several places: a shape gets a function, a field or section a local. */
+    private isShared(node: ShapeNode): boolean {
+        return !this.isTrivial(node) && (this.stepNames.has(node) || (this.refCounts.get(node) ?? 0) > 1);
+    }
+
+    private nodeId(node: ShapeNode): number {
+        let id = this.nodeIds.get(node);
+        if (id === undefined) {
+            id = this.nodeIds.size;
+            this.nodeIds.set(node, id);
+        }
+        return id;
+    }
+
+    private ownerOf(node: ShapeNode): string {
+        return this.stepNames.get(node) ?? `(${node.op})`;
+    }
+
+    private uniqueName(base: string): string {
+        let name = base.replace(/_+/g, '_');
+        let suffix = 2;
+        while (this.usedNames.has(name)) {
+            name = `${base}${suffix++}`;
+        }
+        this.usedNames.add(name);
+        return name;
+    }
+
+    // -----------------------------------------------------------------------
+    // Emission.
+
+    /** A node's value (a distance or a field) at `frame`, as a GLSL float expression. */
+    private emit(node: ShapeNode, frame: Frame, body: Body, site: Site, q?: string): string {
+        if (!this.isShared(node)) {
+            return this.emitInline(node, frame, body, site, q);
+        }
+        if (node.kind === 'shape') {
+            const call = `${this.ensureFunction(node)}(${frame.p}, ${frame.w})`;
+            return body.cached(call, () => body.local('float', call));
+        }
+        const step = this.stepNames.get(node);
+        const key = `${this.nodeId(node)}|${frame.p}|${frame.w}|${q ?? ''}`;
+        return body.cached(key, () => {
+            // A step's numbers belong to the step, wherever it is read from.
+            const at = step ? { owner: step, path: '' } : site;
+            const value = this.emitInline(node, frame, body, at, q);
+            return step ? body.named(sanitize(step), value) : body.local('float', value);
+        });
+    }
+
+    private ensureFunction(node: ShapeNode): string {
+        const existing = this.functionNames.get(node);
+        if (existing) {
+            return existing;
+        }
+        const step = this.stepNames.get(node);
+        const name = this.uniqueName(`s_${sanitize(step ?? node.op)}`);
+        this.functionNames.set(node, name);
+
+        const body = new Body();
+        const value = this.emitInline(node, { p: '_p', w: '_w' }, body, { owner: step ?? name, path: '' });
+        this.output.push(renderFunction(`float ${name}(vec3 _p, vec3 _w)`, body, value));
+        return name;
+    }
+
+    /** A number argument: a slot, or a field evaluated at `frame`. */
+    private num(value: unknown, frame: Frame, body: Body, site: Site, path: string): string {
+        const at = { owner: site.owner, path: joinPath(site.path, path) };
+        if (typeof value === 'number') {
+            return this.slot(value, at);
+        }
+        if (isShapeNode(value) && value.kind === 'field') {
+            return this.emit(value, frame, body, at);
+        }
+        throw new Error(`Expected a number or a field at ${at.owner} ${at.path}.`);
+    }
+
+    private optionalNum(value: unknown, fallback: string, frame: Frame, body: Body, site: Site, path: string): string {
+        return value === undefined ? fallback : this.num(value, frame, body, site, path);
+    }
+
+    private vec3(value: unknown, frame: Frame, body: Body, site: Site, path: string): string {
+        const components = (value as unknown[]).map((component, index) => this.num(component, frame, body, site, `${path}.${index}`));
+        return `vec3(${components.join(', ')})`;
+    }
+
+    private slot(value: number, site: Site): string {
+        const index = this.slots.length;
+        this.slots.push({ index, value, step: site.owner, path: site.path, source: this.slotSource(site) });
+        return shapeSlotExpression(index);
+    }
+
+    private slotSource(site: Site): ShapeSlotSource | null {
+        const step = this.input.analysis?.steps[site.owner];
+        const argument = step?.args[site.path];
+        if (!argument) {
+            return null;
+        }
+        if (argument.kind === 'literal') {
+            return { kind: 'literal', span: argument.span, text: argument.text };
+        }
+        if (argument.kind === 'ref') {
+            const valueStep = this.input.analysis?.steps[argument.name]?.valueLiteral;
+            return valueStep ? { kind: 'value', name: argument.name, span: valueStep.span, text: valueStep.text } : null;
+        }
+        return null;
+    }
+
+    private emitInline(node: ShapeNode, frame: Frame, body: Body, site: Site, q?: string): string {
+        const a = node.args;
+        const n = (value: unknown, path: string): string => this.num(value, frame, body, site, path);
+        const options = (index: number): Record<string, unknown> => (a[index] ?? {}) as Record<string, unknown>;
+        const { p } = frame;
+
+        switch (node.op) {
+            // Fields ---------------------------------------------------------
+            case 'uniform':
+                return this.stepNames.get(node) as string;
+            case 'height':
+                return `${p}.y`;
+            case 'angle':
+                return `atan(${p}.z, ${p}.x)`;
+            case 'height01':
+                return height01(p, body.once(n(options(0).halfHeight, '0.halfHeight')));
+            case 'world':
+                return this.emit(a[0] as ShapeNode, { p: frame.w, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+            case 'add':
+            case 'mul': {
+                const operator = node.op === 'add' ? ' + ' : ' * ';
+                return `(${a.map((value, index) => n(value, String(index))).join(operator)})`;
+            }
+            case 'sub':
+                return `(${n(a[0], '0')} - ${n(a[1], '1')})`;
+            case 'div':
+                return `(${n(a[0], '0')} / ${n(a[1], '1')})`;
+            case 'neg':
+                return `(-${n(a[0], '0')})`;
+            case 'mix':
+            case 'clamp':
+            case 'smoothstep':
+            case 'pow':
+            case 'sin':
+            case 'cos':
+            case 'abs':
+                return `${node.op}(${a.map((value, index) => n(value, String(index))).join(', ')})`;
+            case 'min':
+            case 'max':
+                return a.map((value, index) => n(value, String(index)))
+                    .reduce((left, right) => `${node.op}(${left}, ${right})`);
+            case 'remap': {
+                const [value, inLow, inHigh, outLow, outHigh] = a.map((entry, index) => n(entry, String(index)));
+                return `(${outLow} + (${value} - ${inLow}) / (${inHigh} - ${inLow}) * (${outHigh} - ${outLow}))`;
+            }
+            case 'noise.simplex': {
+                const { scale, offset } = options(0);
+                let point = p;
+                if (Array.isArray(scale)) {
+                    point = `${point} * ${this.vec3(scale, frame, body, site, '0.scale')}`;
+                } else if (scale !== undefined) {
+                    point = `${point} * ${n(scale, '0.scale')}`;
+                }
+                if (offset !== undefined) {
+                    point = `${point} + ${this.vec3(offset, frame, body, site, '0.offset')}`;
+                }
+                return `simplexNoise(${point})`;
+            }
+            case 'thread': {
+                const { pitch, crest, handedness } = options(0);
+                const sign = handedness === undefined || handedness === 'right'
+                    ? '1.0'
+                    : handedness === 'left'
+                        ? '-1.0'
+                        : `(${n(handedness, '0.handedness')} >= 0.5 ? -1.0 : 1.0)`;
+                const phase = body.local('float', `${p}.y / max(${n(pitch, '0.pitch')}, 1e-4) - ${sign} * (atan(${p}.z, ${p}.x) / ${TAU})`);
+                const wrapped = body.local('float', `abs(fract(${phase}) - 0.5) * 2.0`);
+                return `pow(max(1.0 - ${wrapped}, 0.0), max(${this.optionalNum(crest, '1.0', frame, body, site, '0.crest')}, 1e-3))`;
+            }
+            case 'endFade': {
+                const halfHeight = body.once(n(options(0).halfHeight, '0.halfHeight'));
+                const length = n(options(0).length, '0.length');
+                return `(1.0 - smoothstep(max(${halfHeight} - ${length}, 0.0), ${halfHeight}, abs(${p}.y)))`;
+            }
+            case 'curve.y': {
+                const curve = options(0);
+                const name = this.ensureCurve(node, curve, site);
+                return `${name}(${height01(p, body.once(n(curve.halfHeight, '0.halfHeight')))})`;
+            }
+            case 'glsl.field': {
+                const name = a[0] as string;
+                const fieldOptions = options(1);
+                if (fieldOptions.space !== 'surface') {
+                    return `${name}(${p})`;
+                }
+                const halfHeight = n(fieldOptions.halfHeight, '1.halfHeight');
+                return `${name}(vec2(fract(atan(${p}.z, ${p}.x) / ${TAU} + 1.0), ${height01(p, halfHeight)}))`;
+            }
+
+            // Shapes ---------------------------------------------------------
+            case 'cylinder':
+                return `sdCappedCylinder(${p}, ${n(options(0).halfHeight, '0.halfHeight')}, ${n(options(0).radius, '0.radius')})`;
+            case 'roundCylinder': {
+                const rounding = body.once(n(options(0).rounding, '0.rounding'));
+                const d = body.local('vec2', `vec2(length(${p}.xz) - ${n(options(0).radius, '0.radius')} + ${rounding}, abs(${p}.y) - ${n(options(0).halfHeight, '0.halfHeight')} + ${rounding})`, '_d');
+                return `(min(max(${d}.x, ${d}.y), 0.0) + length(max(${d}, 0.0)) - ${rounding})`;
+            }
+            case 'radial':
+                return `max(length(${p}.xz) - ${n(options(0).radius, '0.radius')}, abs(${p}.y) - ${n(options(0).halfHeight, '0.halfHeight')})`;
+            case 'sweep': {
+                const sweep = options(1);
+                const orbit = (sweep.orbit ?? null) as Record<string, unknown> | null;
+                const t = body.local('float', height01(p, body.once(n(sweep.halfHeight, '1.halfHeight'))));
+                const turns = orbit ? n(orbit.turns, '1.orbit.turns') : '0.0';
+                const phase = body.local('float', `(${t} - 0.5) * ${TAU} * ${turns}`);
+                const centre = orbit ? `${n(orbit.radius, '1.orbit.radius')} * vec2(cos(${phase}), sin(${phase}))` : 'vec2(0.0)';
+                const section = body.local('vec2', `${p}.xz - ${centre}`, '_q');
+                if (sweep.spin !== undefined) {
+                    body.lines.push(`    ${section} *= rot2(${phase} * ${n(sweep.spin, '1.spin')});`);
+                }
+                return this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') }, section);
+            }
+            case 'translate': {
+                const moved = body.local('vec3', `${p} - ${this.vec3(a[1], frame, body, site, '1')}`, '_p');
+                return this.emit(a[0] as ShapeNode, { p: moved, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+            }
+            case 'union':
+                return a.map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(index)) }))
+                    .reduce((left, right) => `min(${left}, ${right})`);
+            case 'subtract':
+                return a.map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(index)) }))
+                    .reduce((left, right) => `max(${left}, -${right})`);
+            case 'displace': {
+                const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
+                return `(${distance} + ${n(a[1], '1')})`;
+            }
+            case 'clipY': {
+                const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
+                const clip = options(1);
+                if ('halfHeight' in clip) {
+                    return `max(${distance}, abs(${p}.y) - ${n(clip.halfHeight, '1.halfHeight')})`;
+                }
+                return `max(${distance}, max(${n(clip.min, '1.min')} - ${p}.y, ${p}.y - ${n(clip.max, '1.max')}))`;
+            }
+
+            // 2D shapes ------------------------------------------------------
+            case 'polar': {
+                if (!q) {
+                    throw new Error('A 2D section can only be used inside sweep(...).');
+                }
+                const polar = options(0);
+                const harmonics = (polar.harmonics ?? []) as unknown[][];
+                const radius = n(polar.radius, '0.radius');
+                if (harmonics.length === 0) {
+                    return `(length(${q}) - ${radius})`;
+                }
+                const sectionAngle = body.local('float', `atan(${q}.y, ${q}.x)`);
+                const terms = harmonics.map((harmonic, index) => {
+                    const at = `0.harmonics.${index}`;
+                    return `${n(harmonic[1], `${at}.1`)} * cos(${n(harmonic[0], `${at}.0`)} * ${sectionAngle} + ${n(harmonic[2], `${at}.2`)})`;
+                });
+                return `(length(${q}) - ${radius} * (1.0 + ${terms.join(' + ')}))`;
+            }
+            default:
+                throw new Error(`The shape compiler does not know '${node.op}'.`);
+        }
+    }
+
+    private ensureCurve(node: ShapeNode, curve: Record<string, unknown>, site: Site): string {
+        const existing = this.curveNames.get(node);
+        if (existing) {
+            return existing;
+        }
+        const name = this.uniqueName(`c_${sanitize(this.stepNames.get(node) ?? site.owner)}`);
+        this.curveNames.set(node, name);
+        const points = curve.points as Array<[number, number]>;
+        const tExpressions = points.map(([t], index) => this.slot(t, { owner: site.owner, path: joinPath(site.path, `0.points.${index}.0`) }));
+        const valueExpressions = points.map(([, value], index) => this.slot(value, { owner: site.owner, path: joinPath(site.path, `0.points.${index}.1`) }));
+        const interpolation = (curve.interpolation ?? 'smooth') as CurveInterpolation;
+        this.output.push(buildCurveFunctionGlsl(name, tExpressions, valueExpressions, interpolation));
+        return name;
+    }
+}
+
+function height01(p: string, halfHeight: string): string {
+    return `clamp(${p}.y / (2.0 * ${halfHeight}) + 0.5, 0.0, 1.0)`;
+}
+
+function renderFunction(signature: string, body: Body, value: string): string {
+    return [`${signature} {`, ...body.lines, `    return ${value};`, '}'].join('\n');
+}
+
+function forEachChild(value: unknown, visit: (node: ShapeNode) => void): void {
+    if (isShapeNode(value)) {
+        visit(value);
+        return;
+    }
+    if (Array.isArray(value)) {
+        value.forEach((entry) => forEachChild(entry, visit));
+        return;
+    }
+    if (value && typeof value === 'object') {
+        Object.values(value).forEach((entry) => forEachChild(entry, visit));
+    }
+}
+
+function joinPath(prefix: string, segment: string): string {
+    return prefix ? `${prefix}.${segment}` : segment;
+}
+
+function sanitize(name: string): string {
+    const cleaned = name.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
+    return cleaned || 'node';
+}
+
+function assertUniformName(name: string): void {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || name.includes('__') || name.startsWith('gl_') || RESERVED_UNIFORM_NAMES.has(name)) {
+        throw new Error(`'${name}' cannot be a uniform name: it is reserved in GLSL or not a GLSL identifier.`);
+    }
+    if (/^(s|c|field)_/.test(name)) {
+        throw new Error(`'${name}' cannot be a uniform name: the prefixes s_, c_ and field_ are kept for generated functions.`);
+    }
+}

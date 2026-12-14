@@ -372,6 +372,9 @@ export class LightTracer {
             for (const [name, value] of Object.entries(body.uniforms)) {
                 uniforms.set1f(bodyUniformName(index, name), value);
             }
+            for (const [name, values] of Object.entries(body.uniformArrays)) {
+                uniforms.set4fv(bodyUniformName(index, name), new Float32Array(values));
+            }
             const at = (name: string): string => `${name}[${index}]`;
             uniforms.set3f(at('uOptBodyTranslate'), ...body.translateMm);
             uniforms.set3f(at('uOptBodyRow0'), ...body.rows[0]);

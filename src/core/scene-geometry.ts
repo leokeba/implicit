@@ -17,6 +17,7 @@ import type {
 } from '../optics/geometry/contract';
 import { geometryStructureKey } from '../optics/geometry/contract';
 import type { FilamentProfile } from './filament-profiles';
+import { packShapeSlots, SHAPE_SLOT_ARRAY } from './gl/shape-slots';
 import type { PrinterModel } from './printer-models';
 import { NO_SCENE_OVERRIDES, resolveSceneConfiguration } from './scene-configuration';
 import { hashString } from './script-host';
@@ -104,9 +105,11 @@ export class SceneGeometryFeed {
         }
         subscriber.listener.onValues({
             uniforms: module.uniforms,
+            uniformArrays: module.uniformArrays,
             unitsToMm: module.unitsToMm,
             bounds: module.bounds,
             form: module.form,
+            lipschitz: module.lipschitz,
             hash: module.hash,
         });
     }
@@ -190,6 +193,9 @@ function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometry
     for (const key of source.sceneUniforms) {
         uniforms[key] = inputs.uniformValues[key] ?? 0;
     }
+    const uniformArrays: Record<string, number[]> = source.slotCount === null
+        ? {}
+        : { [SHAPE_SLOT_ARRAY]: Array.from(packShapeSlots(source.slotCount, inputs.uniformValues)) };
 
     // Vase mode prints the contour wall with one bead and, when asked, solid
     // bottom layers; everything else in the field (caps, interiors) is not
@@ -213,6 +219,7 @@ function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometry
         glsl: source.glsl,
         entry: 'mapScene',
         uniforms,
+        uniformArrays,
         unitsToMm: settings.modelScale,
         bounds,
         form: geometryForm,

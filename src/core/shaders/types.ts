@@ -22,6 +22,8 @@ export interface SceneControlDefinition {
     options?: SceneControlOption[];
     /** False for fixed manifest values that should not render a slider. */
     hasControl?: boolean;
+    /** Set for a shape-program slot: its index in the packed `uShapeSlots` array (`uniform` is unused). */
+    slot?: number;
 }
 
 export interface SceneFieldDefinition {

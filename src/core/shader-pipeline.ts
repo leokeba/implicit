@@ -1,6 +1,7 @@
 import type { SceneManifest } from '../scene-runtime';
 import { buildCurveGlsl, CURVE_GLSL_HELPERS, curveUniformName, curveUniformNames } from './curves';
-import { evaluateSceneManifest } from './scene-manifest';
+import { evaluateSceneManifest, getShapeProgram } from './scene-manifest';
+import { SHAPE_SLOT_ARRAY, shapeSlotDeclaration, shapeSlotKey } from './gl/shape-slots';
 import {
     buildEngineUniformBlock,
     RENDERER_ENGINE_UNIFORMS,
@@ -183,6 +184,23 @@ export function getSceneControlDefinitions(sceneId: string = activeSceneId): Sce
             }
         });
     }
+
+    // Shape-program numbers likewise, bound as one packed vec4 array.
+    for (const slot of getShapeProgram(entry.manifest)?.slots ?? []) {
+        const key = shapeSlotKey(slot.index);
+        controls.push({
+            key,
+            label: `${slot.step} ${slot.path}`,
+            uniform: SHAPE_SLOT_ARRAY,
+            min: slot.value,
+            max: slot.value,
+            step: 1,
+            defaultValue: slot.value,
+            section: 'Shape',
+            hasControl: false,
+            slot: slot.index,
+        });
+    }
     return controls;
 }
 
@@ -204,10 +222,13 @@ export function getSceneUniformContractWarnings(sceneId: string = activeSceneId)
     }
 
     const glsl = entry.files[SCENE_GLSL_FILE] ?? '';
+    const program = getShapeProgram(entry.manifest);
     const warnings: string[] = [];
     for (const spec of entry.manifest.uniforms) {
         const usage = new RegExp(`\\b${spec.key}\\b`);
-        if (!usage.test(glsl)) {
+        if (program && !usage.test(program.glsl) && !usage.test(glsl)) {
+            warnings.push(`Uniform '${spec.key}' is declared in scene.ts but neither the shape nor scene.glsl reads it; its control has no effect.`);
+        } else if (!program && !usage.test(glsl)) {
             warnings.push(`Uniform '${spec.key}' is declared in scene.ts but never referenced in scene.glsl; its control has no effect.`);
         }
     }
@@ -331,12 +352,17 @@ export function getSlicerVertexSource(): string {
     return activeSources.slicerVertex;
 }
 
-export function composeSlicerFragmentSource(): string {
+/** The slicer's grid program for the active scene, or for any scene by id (the parity tool). */
+export function composeSlicerFragmentSource(sceneId?: string): string {
+    const entry = sceneId === undefined ? requireActiveEntry() : resolveSceneEntryById(sceneId);
+    if (!entry) {
+        throw new Error(`There is no scene '${sceneId}'.`);
+    }
     return substituteTokens(activeSources.slicerFragmentTemplate, {
         __ENGINE_UNIFORMS_GLSL__: buildEngineUniformBlock(SLICER_ENGINE_UNIFORMS),
         __SDF_PRIMITIVES_GLSL__: activeSources.sdfPrimitives,
         __UTILS_GLSL__: activeSources.utils,
-        __SCENE_GLSL__: composeSceneGlsl(requireActiveEntry()),
+        __SCENE_GLSL__: composeSceneGlsl(entry),
     });
 }
 
@@ -417,6 +443,8 @@ export interface SceneGeometrySource {
     title: string;
     glsl: string;
     sceneUniforms: string[];
+    /** Slots of a shape program (read from `uShapeSlots`), null for a GLSL scene. */
+    slotCount: number | null;
 }
 
 /**
@@ -435,6 +463,7 @@ export function composeSceneGeometrySource(sceneId: string): SceneGeometrySource
 }
 
 function composeGeometrySourceForEntry(entry: SceneEntry): SceneGeometrySource {
+    const program = getShapeProgram(entry.manifest);
     return {
         id: entry.id,
         title: entry.name,
@@ -443,12 +472,23 @@ function composeGeometrySourceForEntry(entry: SceneEntry): SceneGeometrySource {
             activeSources.utils,
             buildSceneCurveGlsl(entry.manifest),
             `// __SCENE_GLSL_BEGIN__\n${entry.files[SCENE_GLSL_FILE] ?? ''}\n// __SCENE_GLSL_END__`,
+            program?.glsl ?? '',
         ].filter((part) => part.length > 0).join('\n\n'),
         sceneUniforms: [
             ...entry.manifest.uniforms.map((spec) => spec.key),
             ...entry.manifest.curves.flatMap((curve) => curveUniformNames(curve.key, curve.points.length)),
         ],
+        slotCount: program ? program.slots.length : null,
     };
+}
+
+/**
+ * The active scene's generated GLSL and its hash, for the reproducibility
+ * header; null for a GLSL scene (its files are the whole record).
+ */
+export function getActiveSceneGeneratedGlsl(): { glsl: string; hash: string } | null {
+    const program = getShapeProgram(requireActiveEntry().manifest);
+    return program ? { glsl: program.glsl, hash: program.structureHash } : null;
 }
 
 export function getSlicerProgramSignature(): string {
@@ -474,13 +514,21 @@ function substituteTokens(template: string, replacements: Record<string, string>
 
 function composeSceneGlsl(entry: SceneEntry): string {
     const glsl = entry.files[SCENE_GLSL_FILE] ?? '';
+    const program = getShapeProgram(entry.manifest);
     const uniformBlock = buildSceneUniformBlock(entry.manifest);
     // Marker comments delimit the author's scene.glsl inside the composed
     // source so compile errors can be reported with scene-relative line
     // numbers (see core/gl/program.ts). They travel with the source through
     // worker postMessage and hot reload, so no side-channel is needed.
     const markedGlsl = `// __SCENE_GLSL_BEGIN__\n${glsl}\n// __SCENE_GLSL_END__`;
-    return [uniformBlock, buildSceneCurveGlsl(entry.manifest), markedGlsl]
+    return [
+        uniformBlock,
+        program ? shapeSlotDeclaration(program.slots.length) : '',
+        buildSceneCurveGlsl(entry.manifest),
+        markedGlsl,
+        // A shape program's mapScene comes after scene.glsl, whose helpers it calls.
+        program?.glsl ?? '',
+    ]
         .filter((part) => part.length > 0)
         .join('\n\n');
 }

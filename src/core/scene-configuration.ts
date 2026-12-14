@@ -11,7 +11,9 @@
 import { snapToNearestOptionValue } from './control-options';
 import { curveUniformValues, describeCurvePointsProblem, type CurvePoint } from './curves';
 import { applyFilamentProfile, type FilamentProfile } from './filament-profiles';
+import { shapeSlotKey } from './gl/shape-slots';
 import { applyPrinterModel, type PrinterModel } from './printer-models';
+import { getShapeProgram } from './scene-manifest';
 import { getDefaultVaseSettings, resolveVaseSettings, type VaseSlicerSettings } from './slicer/config';
 import type { ScalarControlSpec, SceneManifest } from '../scene-runtime';
 
@@ -103,6 +105,12 @@ export function resolveSceneConfiguration(input: SceneConfigurationInput): Scene
         curveValues = { ...curveValues, ...curveUniformValues(curve.key, points) };
     }
 
+    // A shape program's numbers, as written in scene.ts (`uShapeSlots.<i>`).
+    const slotValues: Record<string, number> = {};
+    for (const slot of getShapeProgram(manifest)?.slots ?? []) {
+        slotValues[shapeSlotKey(slot.index)] = slot.value;
+    }
+
     const resolved = resolveVaseSettings({ ...settings, ...preprocessSlicer, ...overrides.slicer });
     if (resolved.maxY <= resolved.minY) {
         resolved.maxY = resolved.minY + Math.max(0.001, resolved.layerHeight);
@@ -110,7 +118,7 @@ export function resolveSceneConfiguration(input: SceneConfigurationInput): Scene
 
     return {
         settings: resolved,
-        uniformValues: { ...uniformDefaults, ...curveValues, ...preprocessUniforms, ...overrides.uniforms },
+        uniformValues: { ...uniformDefaults, ...curveValues, ...slotValues, ...preprocessUniforms, ...overrides.uniforms },
         paramValues,
         curvePoints,
         preprocessUniformKeys: Object.keys(preprocessUniforms),

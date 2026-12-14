@@ -1,6 +1,6 @@
 import { createProgram } from '../gl/program';
 import { UniformBinder } from '../gl/uniforms';
-import { buildSceneControlValueMap } from '../control-options';
+import { bindSceneControls, buildSceneControlValueMap } from '../control-options';
 import {
     composeSceneFieldSources,
     composeScenePointDistanceSources,
@@ -107,6 +107,14 @@ export class GpuFieldSampler implements FieldSampler {
         this.programSourcesOverride = { vertex, fragment, signature };
     }
 
+    /** Releases the GL context; the sampler is not usable afterwards. */
+    public dispose(): void {
+        this.gl?.getExtension('WEBGL_lose_context')?.loseContext();
+        this.gl = null;
+        this.program = null;
+        this.uniforms = null;
+    }
+
     public maxGridSize(): number {
         return clampInt(Math.min(this.getMaxTextureSize(), MAX_SLICE_GRID_SIZE), 32, MAX_SLICE_GRID_SIZE);
     }
@@ -184,9 +192,10 @@ export class GpuFieldSampler implements FieldSampler {
         uniforms.set1f('uSliceGridSize', gridSize);
         uniforms.set1f('uIsoSnapEpsilon', settings.hitEpsilon * settings.sliceIsoSnapFactor);
 
-        for (const control of this.sceneControlDefinitions) {
-            uniforms.set1f(control.uniform, this.sceneControlValues[control.key] ?? control.defaultValue);
-        }
+        bindSceneControls(this.sceneControlDefinitions, this.sceneControlValues, {
+            float: (name, value) => uniforms.set1f(name, value),
+            vec4Array: (name, data) => uniforms.set4fv(name, data),
+        });
 
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
@@ -645,9 +654,15 @@ function applySceneControlUniforms(
     definitions: SceneControlDefinition[],
     values: SceneControlValueMap,
 ): void {
-    for (const control of definitions) {
-        setProgramUniform1f(gl, program, control.uniform, values[control.key] ?? control.defaultValue);
-    }
+    bindSceneControls(definitions, values, {
+        float: (name, value) => setProgramUniform1f(gl, program, name, value),
+        vec4Array: (name, data) => {
+            const location = gl.getUniformLocation(program, name);
+            if (location !== null) {
+                gl.uniform4fv(location, data);
+            }
+        },
+    });
 }
 
 function worldPointToScenePoint(point: ToolpathPoint, settings: VaseSlicerSettings): { x: number; y: number; z: number } {

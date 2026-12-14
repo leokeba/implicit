@@ -34,7 +34,10 @@ export function composeTraceFragmentSource(bodies: BodyProgram[]): string {
 
 /** The program cache key: what the source depends on. */
 export function traceProgramKey(bodies: BodyProgram[]): string {
-    return bodies.map((body) => `${body.entry}\n${body.uniformNames.join(',')}\n${body.glsl}`).join('\n\u0000\n') || 'empty';
+    return bodies.map((body) => {
+        const arrays = body.uniformArrays.map((array) => `${array.name}[${array.length}]`).join(',');
+        return `${body.entry}\n${body.uniformNames.join(',')}\n${arrays}\n${body.glsl}`;
+    }).join('\n\u0000\n') || 'empty';
 }
 
 function composeGeometryBlock(bodies: BodyProgram[]): string {
@@ -45,11 +48,12 @@ function composeGeometryBlock(bodies: BodyProgram[]): string {
     const dispatch: string[] = [];
     bodies.forEach((body, index) => {
         const prefix = bodyPrefix(index);
-        const renamed = prefixGlslSymbols(body.glsl, prefix, body.uniformNames);
+        const renamed = prefixGlslSymbols(body.glsl, prefix, [...body.uniformNames, ...body.uniformArrays.map((array) => array.name)]);
         lines.push(
             '',
             `// Body ${index}: ${body.label.replace(/\s+/g, ' ')}`,
             ...body.uniformNames.map((name) => `uniform float ${renamed.rename(name)};`),
+            ...body.uniformArrays.map((array) => `uniform vec4 ${renamed.rename(array.name)}[${array.length}];`),
             renamed.source,
         );
         dispatch.push(`    if (body == ${index}) { return ${renamed.rename(body.entry)}(p); }`);

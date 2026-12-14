@@ -1,7 +1,10 @@
 import * as sceneRuntime from '../scene-runtime';
-import { defineScene, emptySceneManifest, isSceneManifest } from '../scene-runtime';
+import { defineScene, emptySceneManifest, isSceneManifest, normalizeUniformSpec } from '../scene-runtime';
 import type { SceneManifest, SceneManifestInput } from '../scene-runtime';
+import * as shapeRuntime from '../shape-runtime';
 import { evaluateFolderModule, resolveFolderSpecifier } from './script-host';
+import { compileShapeProgram, type CompiledShapeProgram } from './shape/compile';
+import { analyzeShapeSource, appendStepTable, readStepTable } from './shape/steps';
 
 export interface SceneManifestEvaluation {
     manifest: SceneManifest;
@@ -11,7 +14,14 @@ export interface SceneManifestEvaluation {
 
 /** File names a scene's manifest may live in, in lookup order. */
 export const SCENE_ENTRY_FILES = ['scene.ts', 'scene.js'];
-const SCENE_RUNTIMES = { 'implicit/scene': sceneRuntime };
+const SCENE_RUNTIMES = { 'implicit/scene': sceneRuntime, 'implicit/shape': shapeRuntime };
+
+const shapePrograms = new WeakMap<SceneManifest, CompiledShapeProgram>();
+
+/** The compiled shape program of a manifest that has `shape`, else null. */
+export function getShapeProgram(manifest: SceneManifest): CompiledShapeProgram | null {
+    return shapePrograms.get(manifest) ?? null;
+}
 
 /**
  * Evaluates a scene's orchestration module from its folder sources
@@ -25,19 +35,42 @@ export function evaluateSceneManifest(sceneId: string, moduleSources: Record<str
     }
 
     try {
+        // The entry module is evaluated with its step table appended, so the
+        // shape compiler can name IR nodes after their consts.
+        const entrySource = moduleSources[entryFileName];
+        const analysis = analyzeShapeSource(entrySource, `${sceneId}/${entryFileName}`);
         const exports = evaluateFolderModule({
             folderLabel: sceneId,
             fileName: entryFileName,
-            files: moduleSources,
+            files: { ...moduleSources, [entryFileName]: appendStepTable(entrySource, analysis.stepNames) },
             runtimes: SCENE_RUNTIMES,
         });
-        const manifest = exports.default;
-        if (isSceneManifest(manifest)) {
+        const exported = exports.default;
+        const manifest = isSceneManifest(exported)
+            ? exported
+            : exported && typeof exported === 'object'
+                ? defineScene(exported as SceneManifestInput)
+                : null;
+        if (manifest && !manifest.shape) {
             return { manifest, error: null };
         }
-
-        if (manifest && typeof manifest === 'object') {
-            return { manifest: defineScene(manifest as SceneManifestInput), error: null };
+        if (manifest?.shape) {
+            if (definesMapScene(moduleSources['scene.glsl'] ?? '')) {
+                throw new Error(`'${sceneId}' has both \`shape\` in ${entryFileName} and mapScene in scene.glsl: keep one. With \`shape\`, scene.glsl holds only helpers for glsl.* steps.`);
+            }
+            const program = compileShapeProgram({
+                shape: manifest.shape,
+                fields: manifest.fieldSteps,
+                steps: readStepTable(exports),
+                analysis,
+            });
+            const compiled: SceneManifest = {
+                ...manifest,
+                uniforms: program.uniforms.map(({ key, spec }) => normalizeUniformSpec(key, spec)),
+                fields: manifest.fields.map((field) => ({ ...field, fn: field.fn || program.fieldFunctions[field.key] })),
+            };
+            shapePrograms.set(compiled, program);
+            return { manifest: compiled, error: null };
         }
 
         return {
@@ -72,4 +105,9 @@ export function evaluateSceneScriptModule(
         files: moduleSources,
         runtimes: SCENE_RUNTIMES,
     });
+}
+
+function definesMapScene(glsl: string): boolean {
+    const code = glsl.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    return /\bfloat\s+mapScene\s*\(/.test(code);
 }

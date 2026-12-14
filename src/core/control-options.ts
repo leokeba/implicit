@@ -1,4 +1,28 @@
+import { packShapeSlots, SHAPE_SLOT_ARRAY } from './gl/shape-slots';
 import type { SceneControlDefinition, SceneControlValueMap } from './shaders/types';
+
+export interface SceneUniformSink {
+    float(name: string, value: number): void;
+    vec4Array(name: string, data: Float32Array): void;
+}
+
+/**
+ * Binds every scene control on a program: scalars by uniform name, a shape
+ * program's slots as one packed vec4 array. Every engine binds through this.
+ */
+export function bindSceneControls(definitions: SceneControlDefinition[], values: SceneControlValueMap, sink: SceneUniformSink): void {
+    let slotCount = 0;
+    for (const definition of definitions) {
+        if (definition.slot !== undefined) {
+            slotCount = Math.max(slotCount, definition.slot + 1);
+            continue;
+        }
+        sink.float(definition.uniform, values[definition.key] ?? definition.defaultValue);
+    }
+    if (slotCount > 0) {
+        sink.vec4Array(SHAPE_SLOT_ARRAY, packShapeSlots(slotCount, values));
+    }
+}
 
 export interface NumericControlOption {
     value: number;

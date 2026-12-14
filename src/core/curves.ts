@@ -172,15 +172,24 @@ float implicitCurveHermite(float v0, float v1, float m0, float m1, float h, floa
         + (s3 - s2) * h * m1;
 }`;
 
-/** `float <key>(float t)`, reading the curve's uniforms (declared elsewhere). */
+/** `float <key>(float t)` for a manifest curve, reading its point uniforms (declared elsewhere). */
 export function buildCurveGlsl(key: string, count: number, interpolation: CurveInterpolation): string {
+    return buildCurveFunctionGlsl(
+        key,
+        Array.from({ length: count }, (_, index) => curveUniformName(key, 't', index)),
+        Array.from({ length: count }, (_, index) => curveUniformName(key, 'v', index)),
+        interpolation,
+    );
+}
+
+/** `float <name>(float t)` over points given as GLSL expressions (uniform names, slots). */
+export function buildCurveFunctionGlsl(name: string, tExpressions: string[], valueExpressions: string[], interpolation: CurveInterpolation): string {
+    const count = tExpressions.length;
     const last = count - 1;
-    const ts = Array.from({ length: count }, (_, index) => curveUniformName(key, 't', index)).join(', ');
-    const vs = Array.from({ length: count }, (_, index) => curveUniformName(key, 'v', index)).join(', ');
     const lines = [
-        `float ${key}(float t) {`,
-        `    float ts[${count}] = float[${count}](${ts});`,
-        `    float vs[${count}] = float[${count}](${vs});`,
+        `float ${name}(float t) {`,
+        `    float ts[${count}] = float[${count}](${tExpressions.join(', ')});`,
+        `    float vs[${count}] = float[${count}](${valueExpressions.join(', ')});`,
         `    if (t <= ts[0]) {`,
         `        return vs[0];`,
         `    }`,

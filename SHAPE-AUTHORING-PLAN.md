@@ -2,7 +2,7 @@
 
 ## Status (2026-12-14)
 
-**Phase S1 done (2026-12-14); S2 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
+**Phases S1 and S2 done (2026-12-14); S3 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
 
 Revised 2026-12-14 after a review:
 
@@ -85,7 +85,7 @@ A field reads the position of the shape that uses it, after every domain operati
   - The section turns by `spin` times that phase.
   - `orbit.radius` and `scale` are fields of height.
 - **Height:** `height` (scene units) and `height01({ halfHeight })` (0 at the bottom, 1 at the top).
-- **Profiles:** `curve.y(points | bezier)`, a radius-vs-height curve. It shares its evaluator with the manifest curves of Phase S1 (`src/core/curves.ts`): 'smooth' is a monotone cubic (PCHIP), which never overshoots its points, and 'linear' is straight segments.
+- **Profiles:** `curve.y({ points, halfHeight, interpolation })`, a value-vs-height curve (t = height01 over ±halfHeight). It shares its evaluator with the manifest curves of Phase S1 (`src/core/curves.ts`): 'smooth' is a monotone cubic (PCHIP), which never overshoots its points, and 'linear' is straight segments.
 - **Patterns (fields):** `thread({ pitch, crest, handedness })`, `ribs`, `waves`, `cells` (seam-safe on the cylinder), `noise.simplex`, `noise.fbm`
 - **Masks (fields):** `band({ from, to, fade })`, `endFade({ halfHeight, length })`
 
@@ -192,9 +192,11 @@ Anything else is allowed but **opaque**: helper functions, loops, computed value
   - switches that change code paths
 - Changing a structural argument recompiles.
 
-Slots are packed four to a `vec4` (`uniform vec4 uShapeArgs[N]`). Many drivers pad each element of a `float[]` to a full vector. Unpacked, WebGL2's guaranteed 224 fragment uniform vectors would then mean about 224 numbers, minus the engine's own uniforms. Past that, the slots go into a uniform block.
+Slots are packed four to a `vec4` (`uniform vec4 uShapeSlots[N]`). ANGLE counts every float uniform, and every element of a `float[]`, as a full vector (measured in S2: 1,000 separate float uniforms link against a 1,024-vector limit, 1,100 don't). Unpacked, WebGL2's guaranteed 224 fragment uniform vectors would then mean about 224 numbers, minus the engine's own uniforms. Past that, the slots go into a uniform block.
 
-The geometry contract (`GeometryModule.uniforms`, scalars only today) gains vec4 array uniforms, which `glsl-rename.ts` prefixes per body like scalars.
+In value maps (control values, configuration uniforms) a slot travels as the scalar `uShapeSlots.<i>`, a key no GLSL name can collide with. Each engine binds scene controls through one helper (`bindSceneControls`) that packs the slots.
+
+The geometry contract carries them as `GeometryModule.uniformArrays` (vec4 arrays, flat values), which `glsl-rename.ts` prefixes per body like scalars.
 
 That gives two kinds of change, the same split the optics plan uses:
 
@@ -208,11 +210,13 @@ That gives two kinds of change, the same split the optics plan uses:
 
 The workspace poll reads back the file just written. Its structure hash and values match what is loaded, so nothing recompiles or flickers.
 
-**Source spans come from a transpile-time transformer** in the script host. The transformer records; it never wraps. Values passing through stay plain JS numbers, so arithmetic in opaque code keeps working. It records:
+**Source spans come from a static analysis of `scene.ts`** (`src/core/shape/steps.ts`, a TS AST pass over the same text the script host evaluates). It records; it never wraps. Values passing through stay plain JS numbers, so arithmetic in opaque code keeps working. It records:
 
-- after each step, its const name and source span, through an injected registration call that tags the IR node
+- each top-level const: its name and source span
 - for each value step, its literal's span
-- for each argument of a builder call inside a step, its argument path (`orbit.radius`, `harmonics[1][2]`) and either its literal span or the value step it names
+- for each argument of a builder call inside a step, its argument path (`0.orbit.radius`, `0.harmonics.1.2`, `0.0.1` for a nested call's argument) and either its literal span or the const it names
+
+The evaluated text gets one statement appended (`exports.__implicitSteps = [["name", name], ...]`), which hands the step values back so the compiler can name IR nodes after their consts. Appending keeps the author's line numbers in error messages; the evaluation cache keeps working because the table travels in the exports. (The plan first called for a transformer hook in the script host that injects registration calls; the analysis plus one appended statement records the same things without touching the author's code.)
 
 The compiler joins that table with the IR by step name and argument path.
 
@@ -223,7 +227,8 @@ The mapping lets the UI edit the code precisely, and lets a click in the viewpor
 
 **Codegen:**
 
-- One GLSL function per node (`float s_body(vec3 p)`, `float f_core(vec3 p)`). Domain operations pass the transformed point down, and the scene point alongside it when a `world()` field below needs it.
+- One GLSL function per shape step, and per shape shared by several parents (`float s_body(vec3 _p, vec3 _w)`: the shape's point and the scene point, for `world()`). Domain operations pass the transformed point down.
+- Fields and 2D sections are inlined into the shape function that uses them. A named or shared one becomes a local named after its step (`float _core = ...`), computed once per frame however often it is read. (S2 started with one function per field step too; `isolator_shade` then evaluated its Voronoi field three times per sample, where the GLSL computed it once.)
 - The result is spliced where `scene.glsl` goes today. The slicer, viewport, field sampler and optics don't know the shape came from TypeScript.
 - The GLSL compiler does the inlining.
 - Generated names derive from step names, so compile errors and profiling read naturally.
@@ -244,9 +249,9 @@ L depends on values, not only on structure: a twist stretches more as `twistTurn
 
 Bounds come in two stages:
 
-1. **Measured (Phase S2).**
+1. **Measured (tool in Phase S2; wiring in S6).**
    - The parity tool also reports the largest finite-difference gradient of the scene over its grid.
-   - That value, with a safety margin, is the scene's bound. It is recomputed after a structural change, and after a value change once the drag settles.
+   - That value, with a safety margin, is meant to be the scene's bound, recomputed after a structural change and after a value change once the drag settles. The raw maximum turned out to be dominated by singular points (Phase S2), so it is not yet wired in.
    - It is cheap and tight. Because it is sampled, it can miss narrow gradient spikes, hence the margin.
    - It works for GLSL scenes too.
 2. **Analytic (Phase S6).**
@@ -333,24 +338,32 @@ Exit:
 - committing a slider value produces a diff that touches only that literal
 - one existing design uses a manifest curve, edits it from the panel, and its exported G-code header hashes the edited file
 
-### Phase S2: compiler and vocabulary, text only
+### Phase S2: compiler and vocabulary, text only (done 2026-12-14)
 
-- **The `implicit/shape` runtime module.** Standalone, with a tsconfig path alias, type-checked by `npm run check` and `check:workspace`.
-- **The span-recording transformer**, through a new script host hook for custom transformers.
-- **The IR, with only the vocabulary the three target scenes need:** `radial`, `sweep`, `polar`, `cylinder`, `roundCylinder`, `translate`, `union`, `subtract`, `displace`, `clipY`, `thread`, `endFade`, `height01`, `noise.simplex`, `curve.y`, the field maths, `glsl.field`.
-- **The compiler:**
-  - codegen with field frames and `world()`
-  - slot hoisting with the structure hash, and structural arguments
-  - value steps, and `uniform()` steps as scene uniforms
-  - `fields` referencing steps
-- **A parity tool:** a dev tool that samples two scenes on the slicer's GPU grid and reports the maximum distance difference, plus each scene's measured distance bound.
-- **Contract and header changes:** the generated GLSL hash goes into the G-code header; vec4 array uniforms and `lipschitz` in `GeometryValues` go into the geometry contract.
+- **The `implicit/shape` runtime module** (`src/shape-runtime/`), standalone, with a tsconfig path alias, type-checked by `npm run check` and `check:workspace`.
+- **Spans and step names**: a static analysis of `scene.ts` plus one appended statement (see "Compiler"), not a script-host transformer hook.
+- **The IR**, with the vocabulary the three target scenes need: `radial`, `sweep`, `polar`, `cylinder`, `roundCylinder` (outer radius and half-height), `translate`, `union`, `subtract`, `displace`, `clipY`, `thread`, `endFade`, `height`, `angle`, `height01`, `noise.simplex`, `curve.y({ points, halfHeight })`, the field maths plus `neg`, `world`, `glsl.field`.
+- **The compiler** (`src/core/shape/compile.ts`):
+  - field frames and `world()`
+  - every number a slot; the structure hash is the hash of the generated GLSL, so a structural argument is anything that changes the code (strings, array lengths) and no builder needs to mark one
+  - value steps, and `uniform()` steps as scene uniforms (the evaluator folds them into the manifest's `uniforms`, so overrides, badges, reset, `preprocess()` and commit-to-source work as for manifest uniforms)
+  - `fields` referencing field steps (`fields: { noise: { fn: grain } }`)
+  - readable errors: an inline `uniform()`, a reserved uniform name, a wrong argument type, `shape` with a `uniforms` or `curves` block, `shape` with `mapScene` in `scene.glsl`
+- **The parity tool**: in the dev server, `await implicitDev.parity('a', 'b')` samples both scenes on the slicer's GPU grid (192² × 96 by default) and reports the largest difference and each scene's measured bound with where it occurs; `implicitDev.bound('a')` measures one scene.
+- **Contract and header**: the G-code header records `implicit_generated = <scene>/mapScene fnv1a:<hash>`, and drops the slot values from `implicit_uniforms` (they are scene.ts's own numbers, covered by its hash). `GeometryModule` gains `uniformArrays`; `lipschitz` moved into `GeometryValues`, and a scene body traces with the larger of the study's bound and the scene's.
+- **Commit to source** also writes a `uniform()` step's `default`.
+- **`src/scenes/twisted_vase`**: a bundled shape-program example (a `curve.y` profile, spiral ribs, a field step for postprocess).
 
-Exit:
+Exit, as measured:
 
-- `lamp_shade`, `threaded_coupler` and `isolator_shade` (cells via `glsl.field` with `space: 'surface'`) are re-expressed as shape programs and match their GLSL versions within 1e-4 scene units on the parity grid
-- their G-code is unchanged apart from float noise and the header
-- editing a literal or a value step in the file updates the viewport without a recompile, and so does editing a number inside opaque code
+- `lamp_shade`, `threaded_coupler` and `isolator_shade` are shape programs (the isolator's cells through `glsl.field` with `space: 'surface'`). On the parity grid they match their GLSL versions within 2.4e-7, 0 and 1.2e-7 scene units.
+- G-code: the isolator's moves match one for one within the last printed digit (0.001 mm). The lamp shade's match the same way except one segment that move merging split in two (the E values sum to the original). `threaded_coupler` cannot be compared: both versions fail to slice at layer 1 with the design's slicer bounds, a problem of the design, and their fields are bit-identical.
+- In the coupler, editing a literal, or a number inside opaque code (`const noseDrop = 0.2 * 2`), updated the viewport with no program link; removing a step from a `union` linked once.
+- The Light workbench traces a shape scene, and the validation suite passes.
+
+Measured bounds, and why S2 does not feed them to the raymarcher: the coupler and isolator measure about 3. The lamp shade measures 44 at 128² × 64 and 136 at 256² × 192: `pow(sin(πt), 0.68)` has infinite slope at the ends, so the orbit centre and section radius move infinitely fast at the tips (the GLSL version is the same). `twisted_vase` measures about 10, at the axis, where `radial`'s angular term divides by ρ (see "Distance bounds"). A raw sampled maximum would slow those scenes' marching by 10 to 100 times for a defect confined to a few points, so the renderer's step scale and the optics `lipschitz` still come from their existing settings. Choosing the statistic (a percentile, a cap with a warning) is left to S6, next to the analytic bounds.
+
+Known limits: only `scene.ts`'s own consts are named, so steps in a helper module are anonymous and a `uniform()` there is an error; the curve editor does not yet edit `curve.y` steps (S5).
 
 ### Phase S3: feature list and picking
 
@@ -370,7 +383,7 @@ Includes transform gizmos, primitive handles and the curve editor on `curve.y` s
 
 ### Phase S6: analytic distance bounds
 
-Includes value ranges and gradient bounds for fields, and a bound for each shape node (see "Distance bounds"). Measured bounds stay as the fallback and as the check.
+Includes value ranges and gradient bounds for fields, and a bound for each shape node (see "Distance bounds"). Measured bounds stay as the fallback and as the check, once a robust statistic is chosen for them (S2's raw maxima are dominated by singular points; see Phase S2).
 
 ### Later
 

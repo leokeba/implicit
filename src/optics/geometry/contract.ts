@@ -39,19 +39,24 @@ export interface GeometryModule {
     entry: string;
     /** Float uniforms the source reads, with the values to use. */
     uniforms: Record<string, number>;
+    /**
+     * vec4 array uniforms the source reads (`uniform vec4 name[length / 4]`),
+     * as flat values: a shape program's packed slots.
+     */
+    uniformArrays: Record<string, number[]>;
     /** Multiply module units by this to get millimetres. */
     unitsToMm: number;
     /** Axis-aligned bounds of the geometry, in module units. */
     bounds: GeometryBounds;
     form: GeometryForm;
-    /** Declared Lipschitz bound of `entry` (1 = exact distance). */
+    /** Lipschitz bound of `entry` (1 = exact distance); a value, so it can follow a slider. */
     lipschitz: number;
     /** Content hash of everything above, recorded with results. */
     hash: string;
 }
 
 /** What a value-only update carries: no recompile needed. */
-export type GeometryValues = Pick<GeometryModule, 'uniforms' | 'unitsToMm' | 'bounds' | 'form' | 'hash'>;
+export type GeometryValues = Pick<GeometryModule, 'uniforms' | 'uniformArrays' | 'unitsToMm' | 'bounds' | 'form' | 'lipschitz' | 'hash'>;
 
 export interface GeometryListener {
     /** Structure changed (source, entry, uniform set): the world shader recompiles. */
@@ -92,5 +97,6 @@ export interface GeometryLibrary {
 
 /** Fields of a module that require recompiling when they change. */
 export function geometryStructureKey(module: GeometryModule): string {
-    return `${module.entry}\n${Object.keys(module.uniforms).sort().join(',')}\n${module.glsl}`;
+    const arrays = Object.entries(module.uniformArrays).map(([name, values]) => `${name}[${values.length}]`).sort();
+    return `${module.entry}\n${Object.keys(module.uniforms).sort().join(',')}\n${arrays.join(',')}\n${module.glsl}`;
 }

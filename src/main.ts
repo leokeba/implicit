@@ -6,6 +6,7 @@ import '@fontsource/ibm-plex-mono/latin-500.css';
 import '../styles.css';
 
 import App from './App.svelte';
+import type { ParityOptions } from './core/shape/parity';
 import { StudioController } from './studio-controller';
 import { mount } from 'svelte';
 
@@ -15,12 +16,21 @@ if (!target) {
     throw new Error('Application root was not found.');
 }
 
+const studio = new StudioController();
 mount(App, {
     target,
     props: {
-        studio: new StudioController(),
+        studio,
     },
 });
+
+if (import.meta.env.DEV) {
+    // Console dev tools, e.g. `await implicitDev.parity('lamp_shade', 'lamp_shade_glsl')`.
+    (window as unknown as { implicitDev: unknown }).implicitDev = {
+        parity: (sceneA: string, sceneB: string, options?: ParityOptions) => studio.measureSceneParity(sceneA, sceneB, options),
+        bound: (sceneId: string, options?: ParityOptions) => studio.measureSceneBound(sceneId, options),
+    };
+}
 
 if (import.meta.hot) {
     let reloadScheduled = false;

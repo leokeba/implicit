@@ -45,6 +45,18 @@ export function setManifestScalarDefault(options: {
     }
 
     const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS);
+
+    // A shape program declares its uniforms as `const key = uniform({ default: ... })` steps.
+    const step = scope === 'uniforms' ? findUniformStepSpec(sourceFile, key) : null;
+    if (step) {
+        const literal = findDefaultLiteral(step);
+        if (!literal) {
+            return { ok: false, reason: `${fileName}: the default of uniform step '${key}' is not a number literal, so it cannot be edited from the UI.` };
+        }
+        const span = { start: literal.getStart(sourceFile), end: literal.getEnd() };
+        return { ok: true, source: replaceSpan(source, span, formatNumberLiteral(value, source.slice(span.start, span.end), options.step)) };
+    }
+
     const manifest = findDefineSceneObject(sourceFile);
     if (!manifest.ok) {
         return { ok: false, reason: `${fileName}: ${manifest.reason}` };
@@ -207,6 +219,24 @@ function findDefineSceneObject(sourceFile: ts.SourceFile):
         return { ok: false, reason: 'defineScene() is not called with an inline object.' };
     }
     return { ok: true, node: argument };
+}
+
+/** The spec argument of a top-level `const key = uniform({...})` step, or null. */
+function findUniformStepSpec(sourceFile: ts.SourceFile, key: string): ts.Expression | null {
+    for (const statement of sourceFile.statements) {
+        if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) {
+            continue;
+        }
+        for (const declaration of statement.declarationList.declarations) {
+            const initializer = declaration.initializer;
+            if (ts.isIdentifier(declaration.name) && declaration.name.text === key && initializer
+                && ts.isCallExpression(initializer) && ts.isIdentifier(initializer.expression)
+                && initializer.expression.text === 'uniform' && initializer.arguments[0]) {
+                return initializer.arguments[0];
+            }
+        }
+    }
+    return null;
 }
 
 /** The initializer of `name: value` in an object literal, or null. */

@@ -54,6 +54,14 @@ export class UniformBinder {
         }
     }
 
+    /** A whole vec4 array (`name` is the array's name; data holds 4 floats per element). */
+    public set4fv(name: string, data: Float32Array): void {
+        const location = this.location(name);
+        if (location !== null) {
+            this.gl.uniform4fv(location, data);
+        }
+    }
+
     public set4f(name: string, x: number, y: number, z: number, w: number): void {
         const location = this.location(name);
         if (location !== null) {

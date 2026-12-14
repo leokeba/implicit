@@ -2,6 +2,7 @@ import type { NumericControlOption } from '../core/control-options';
 import type { CurveInterpolation, CurvePoint } from '../core/curves';
 import type { SceneFieldDefinition, SceneFieldType } from '../core/shaders/types';
 import type { VaseSlicerSettings } from '../core/slicer';
+import type { Field, Shape } from '../shape-runtime';
 import type {
     ToolpathPostprocessContext,
     ToolpathPostprocessMutablePoint,
@@ -29,7 +30,8 @@ export interface ScalarSpecObject {
 export type ScalarSpecInput = number | ScalarSpecTuple | ScalarSpecObject;
 
 export interface FieldSpecObject {
-    fn: string;
+    /** A GLSL function name (`float fn(vec3 p)`), or a field step of a shape program. */
+    fn: string | Field;
     type?: SceneFieldType;
     min?: number;
     max?: number;
@@ -37,8 +39,8 @@ export interface FieldSpecObject {
     description?: string;
 }
 
-/** A bare string is shorthand for `{ fn: name }`. */
-export type FieldSpecInput = string | FieldSpecObject;
+/** A bare string or field is shorthand for `{ fn }`. */
+export type FieldSpecInput = string | Field | FieldSpecObject;
 
 /**
  * A profile curve, edited by dragging its points in the inspector. The key
@@ -112,6 +114,12 @@ export interface SceneExportConfig {
 
 export interface SceneManifestInput {
     title?: string;
+    /**
+     * A shape program (`implicit/shape`): the compiler provides mapScene, and
+     * scene.glsl, if any, holds helpers for glsl.* steps. Such a scene
+     * declares uniforms with uniform() steps, not the `uniforms` block.
+     */
+    shape?: Shape;
     uniforms?: Record<string, ScalarSpecInput>;
     fields?: Record<string, FieldSpecInput>;
     curves?: Record<string, CurveSpecInput>;
@@ -153,6 +161,10 @@ export interface SceneManifest {
     /** Brand marker so evaluators can recognize a defineScene result. */
     readonly __implicitSceneManifest: true;
     title: string | null;
+    /** The shape program's root, or null for a GLSL scene. */
+    shape: Shape | null;
+    /** Fields backed by field steps; their `fn` in `fields` is filled in by the compiler. */
+    fieldSteps: Array<{ key: string; field: Field }>;
     /** Ordered uniform specs; key is the exact GLSL uniform identifier. */
     uniforms: ScalarControlSpec[];
     /** Ordered script-side parameter specs. */

@@ -8,6 +8,8 @@ import {
 import Renderer from './core/renderer';
 import type { AnimationParams, RaymarchParams, ViewportParams } from './core/renderer';
 import { hashString } from './core/script-host';
+import { SHAPE_SLOT_ARRAY } from './core/gl/shape-slots';
+import { measureSceneBound, measureSceneParity, type ParityOptions, type ParityReport } from './core/shape/parity';
 import type { CurvePoint } from './core/curves';
 import { resolveSceneConfiguration } from './core/scene-configuration';
 import { SceneGeometryFeed, SceneGeometryLibrary, type SceneGeometryForm } from './core/scene-geometry';
@@ -20,6 +22,7 @@ import {
     getActiveSceneManifestError,
     getAvailableScenes,
     getSceneBundles,
+    getActiveSceneGeneratedGlsl,
     getSceneControlDefinitions,
     getSceneFieldDefinitions,
     getSceneRegistryVersion,
@@ -798,6 +801,16 @@ export class StudioController {
         };
     }
 
+    /** Dev tool: the parity report of two scenes on the slicer's grid (SHAPE-AUTHORING-PLAN.md Phase S2). */
+    public measureSceneParity(sceneA: string, sceneB: string, options?: ParityOptions): Promise<ParityReport> {
+        return measureSceneParity(sceneA, sceneB, { printerModels: this.printerModels, filamentProfiles: this.filamentProfiles }, options);
+    }
+
+    /** Dev tool: a scene's measured distance bound on its slicing bounds. */
+    public measureSceneBound(sceneId: string, options?: ParityOptions): Promise<number> {
+        return measureSceneBound(sceneId, { printerModels: this.printerModels, filamentProfiles: this.filamentProfiles }, options);
+    }
+
     /** Header lines that make the exported file traceable back to its sources. */
     private buildReproducibilityHeader(): string[] {
         const sceneId = getActiveSceneId();
@@ -809,6 +822,11 @@ export class StudioController {
 
         for (const fileName of Object.keys(files).sort()) {
             lines.push(`implicit_file = ${sceneId}/${fileName} fnv1a:${hashString(files[fileName] ?? '')}`);
+        }
+        // A shape program's GLSL also depends on the compiler, so it is hashed too.
+        const generated = getActiveSceneGeneratedGlsl();
+        if (generated) {
+            lines.push(`implicit_generated = ${sceneId}/mapScene fnv1a:${generated.hash}`);
         }
 
         for (const step of this.getEnabledPipelineSteps()) {
@@ -828,7 +846,9 @@ export class StudioController {
         }
 
         lines.push(`implicit_settings = ${JSON.stringify(this.resolvedSettings)}`);
-        lines.push(`implicit_uniforms = ${JSON.stringify(this.resolvedUniformValues)}`);
+        // Shape-program slots are scene.ts's own numbers, covered by its hash.
+        const uniforms = Object.fromEntries(Object.entries(this.resolvedUniformValues).filter(([key]) => !key.startsWith(`${SHAPE_SLOT_ARRAY}.`)));
+        lines.push(`implicit_uniforms = ${JSON.stringify(uniforms)}`);
         lines.push(`implicit_params = ${JSON.stringify(this.resolvedParamValues)}`);
         lines.push('IMPLICIT_BLOCK_END');
         return lines;

@@ -6,7 +6,7 @@ import {
     type SceneControlValueMap,
     type ShaderSourceUpdates,
 } from './shader-pipeline';
-import { buildSceneControlValueMap } from './control-options';
+import { bindSceneControls, buildSceneControlValueMap } from './control-options';
 import { abandonProgram, createProgram, finishProgram, isProgramReady, startProgram } from './gl/program';
 import { UniformBinder } from './gl/uniforms';
 import { CameraController } from './renderer/camera-controller';
@@ -359,9 +359,10 @@ class Renderer {
         uniforms.set1f('uFirstLayerLineWidth', this.slicerUniformState.firstLayerLineWidth);
         uniforms.set1f('uUiLightTheme', this.theme.uiLightTheme());
 
-        for (const control of this.sceneControlDefinitions) {
-            uniforms.set1f(control.uniform, this.sceneControlValues[control.key] ?? control.defaultValue);
-        }
+        bindSceneControls(this.sceneControlDefinitions, this.sceneControlValues, {
+            float: (name, value) => uniforms.set1f(name, value),
+            vec4Array: (name, data) => uniforms.set4fv(name, data),
+        });
 
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this.renderedFrameCount += 1;

@@ -207,7 +207,8 @@
     function buildSliceSignature(id: string, bundle: SceneBundle | null, view: SceneConfigView): string {
         return JSON.stringify({
             sceneId: id,
-            sceneGlsl: bundle?.files[SCENE_GLSL_FILE] ?? '',
+            // Every file: a shape program's structure lives in scene.ts.
+            sceneFiles: bundle?.files ?? {},
             uniformValues: view.uniformValues,
             settings: view.settings,
         });

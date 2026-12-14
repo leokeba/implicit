@@ -21,6 +21,8 @@ export interface BodyProgram {
     glsl: string;
     entry: string;
     uniformNames: string[];
+    /** vec4 array uniforms: name and element count. */
+    uniformArrays: Array<{ name: string; length: number }>;
 }
 
 export interface TraceBody {
@@ -32,6 +34,8 @@ export interface TraceBody {
     program: BodyProgram;
     /** Uniform values by the module's own (unprefixed) names. */
     uniforms: Record<string, number>;
+    /** vec4 array values (flat) by the module's own names. */
+    uniformArrays: Record<string, number[]>;
     unitsToMm: number;
     form: typeof BODY_FORM_SOLID | typeof BODY_FORM_PRINTED | typeof BODY_FORM_SHEET;
     halfThicknessMm: number;
@@ -91,8 +95,17 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
             id: body.id,
             followsScene,
             sceneTitle: scene.title,
-            program: { label: scene.id, glsl: scene.glsl, entry: scene.entry, uniformNames: Object.keys(scene.uniforms).sort() },
+            program: {
+                label: scene.id,
+                glsl: scene.glsl,
+                entry: scene.entry,
+                uniformNames: Object.keys(scene.uniforms).sort(),
+                uniformArrays: Object.entries(scene.uniformArrays)
+                    .map(([name, values]) => ({ name, length: Math.max(1, Math.ceil(values.length / 4)) }))
+                    .sort((left, right) => left.name.localeCompare(right.name)),
+            },
             uniforms: scene.uniforms,
+            uniformArrays: scene.uniformArrays,
             unitsToMm: scene.unitsToMm,
             form: printed ? BODY_FORM_PRINTED : BODY_FORM_SOLID,
             halfThicknessMm: scene.form.kind === 'shell' ? scene.form.thicknessMm / 2 : 0,
@@ -102,7 +115,8 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
             translateMm: body.transform.translateMm,
             rows,
             material: body.material,
-            lipschitz: body.lipschitz,
+            // The study's bound and the scene's own, whichever is larger.
+            lipschitz: Math.max(body.lipschitz, scene.lipschitz),
             provenance: `${scene.id} ${scene.hash} (${body.source.form}${followsScene ? ', followed' : ''}) uniforms ${JSON.stringify(scene.uniforms)}`,
         };
     }
@@ -112,8 +126,9 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
         id: body.id,
         followsScene: false,
         sceneTitle: null,
-        program: { label: `study body '${body.id}'`, glsl: source.glsl, entry: source.entry, uniformNames: Object.keys(source.uniforms).sort() },
+        program: { label: `study body '${body.id}'`, glsl: source.glsl, entry: source.entry, uniformNames: Object.keys(source.uniforms).sort(), uniformArrays: [] },
         uniforms: source.uniforms,
+        uniformArrays: {},
         unitsToMm: 1,
         form: source.shellMm === null ? BODY_FORM_SOLID : BODY_FORM_SHEET,
         halfThicknessMm: source.shellMm === null ? 0 : source.shellMm / 2,
