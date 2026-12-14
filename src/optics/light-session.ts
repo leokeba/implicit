@@ -13,6 +13,7 @@
 import type {
     GeometryBounds,
     GeometryFeed,
+    GeometryLibrary,
     GeometryModule,
     GeometrySubscription,
     GeometryValues,
@@ -24,7 +25,7 @@ import { renderFalseColour, type MapScale } from './sensors/false-colour';
 import { readWorld, type PlaneReadout, type SensorReadout, type WorldReadout } from './sensors/readout';
 import type { StudyCatalog, StudyEntry } from './study/catalog';
 import { clampStudyParam, resolveStudyParams, type StudyParamSpec, type StudyParamValues } from './study/params';
-import { normalizeStudyWorld, type StudySceneInfo } from './study/runtime';
+import { normalizeStudyWorld, type StudySceneInfo, type StudyScenes } from './study/runtime';
 import { LightTracer, PHOTONS_PER_BATCH, type OverlayCamera } from './tracer/light-tracer';
 import { bodiesBounds, resolveBodies, scaleBounds, type TraceBody } from './world/bodies';
 import { composeTraceFragmentSource, traceProgramKey } from './world/compose';
@@ -34,6 +35,8 @@ import type { BodyFormRequest, LightWorld, PlaneSensorSpec, SensorSpec } from '.
 export interface LightSessionHost {
     studies: StudyCatalog;
     geometryFeed(form: BodyFormRequest): GeometryFeed;
+    /** Scenes by id, for pinnedScene() bodies. */
+    geometryLibrary: GeometryLibrary;
     camera(): OverlayCamera | null;
     /** The element the viewport canvases live in; the overlay canvas is added to it. */
     viewportElement(): HTMLElement | null;
@@ -94,8 +97,8 @@ export interface LightSessionState {
     params: StudyParamValues;
     paramSpecs: StudyParamSpec[];
     overriddenKeys: string[];
-    geometryTitle: string | null;
-    geometryHash: string | null;
+    /** Which scenes the world traces: the followed one and any pinned ones. */
+    geometryLabel: string | null;
     emission: EmissionSummary | null;
     readout: WorldReadout | null;
     photonBudget: number;
@@ -143,6 +146,7 @@ export class LightSession {
     private disposed = false;
 
     private subscription: GeometrySubscription | null = null;
+    private libraryUnsubscribe: (() => void) | null = null;
     private subscribedForm: BodyFormRequest | null = null;
     private module: GeometryModule | null = null;
     /** Errors by source; any of them stops tracing until it clears. */
@@ -185,8 +189,7 @@ export class LightSession {
             params: {},
             paramSpecs: [],
             overriddenKeys: [],
-            geometryTitle: null,
-            geometryHash: null,
+            geometryLabel: null,
             emission: null,
             readout: null,
             photonBudget: 0,
@@ -245,6 +248,8 @@ export class LightSession {
         // Studies first, so the geometry's first delivery builds the real study.
         this.catalogUnsubscribe = this.host.studies.subscribe((entries) => this.onCatalog(entries));
         this.subscribeGeometry('printed');
+        // A pinned scene's files (or the presets) changed: build again.
+        this.libraryUnsubscribe = this.host.geometryLibrary.subscribe(() => this.rebuild());
         this.frameHandle = requestAnimationFrame(this.frame);
     }
 
@@ -258,6 +263,8 @@ export class LightSession {
         this.catalogUnsubscribe = null;
         this.subscription?.close();
         this.subscription = null;
+        this.libraryUnsubscribe?.();
+        this.libraryUnsubscribe = null;
         this.tracer?.dispose();
         this.tracer = null;
         this.overlayCanvas?.remove();
@@ -592,16 +599,13 @@ export class LightSession {
             return;
         }
 
-        const boundsMm = scaleBounds(this.module.bounds, this.module.unitsToMm);
-        const scene: StudySceneInfo = {
-            title: this.module.title,
-            boundsMm,
-            centerMm: [0, 1, 2].map((axis) => (boundsMm.min[axis] + boundsMm.max[axis]) / 2) as Vec3,
-            sizeMm: [0, 1, 2].map((axis) => boundsMm.max[axis] - boundsMm.min[axis]) as Vec3,
+        const library = this.host.geometryLibrary;
+        const scenes: StudyScenes = {
+            info: (sceneId, options) => sceneInfo(library.resolve({ sceneId, form: 'solid', uniforms: { ...(options?.uniforms ?? {}) } })),
         };
         let world: LightWorld;
         try {
-            world = normalizeStudyWorld(definition.build({ params: { ...params }, scene }));
+            world = normalizeStudyWorld(definition.build({ params: { ...params }, scene: sceneInfo(this.module), scenes }));
         } catch (error) {
             this.studyError = `studies/${this.study?.id}: build() ${error instanceof Error ? error.message : String(error)}`;
             this.dropWorld();
@@ -618,8 +622,15 @@ export class LightSession {
             return;
         }
 
+        try {
+            this.bodies = resolveBodies(world.bodies, this.module, (source) => library.resolve(source));
+        } catch (error) {
+            this.studyError = `studies/${this.study?.id}: ${error instanceof Error ? error.message : String(error)}`;
+            this.dropWorld();
+            this.publish({ status: 'error', message: this.studyError, checks: [], results: [] });
+            return;
+        }
         this.world = world;
-        this.bodies = resolveBodies(world.bodies, this.module);
         this.updateWorldBounds(world, bodiesBounds(this.bodies));
 
         const key = spectrumKey(world.emitter.spectrum);
@@ -646,8 +657,7 @@ export class LightSession {
             ? this.state.selectedSensorId
             : world.sensors[0]?.id ?? null;
         this.publish({
-            geometryTitle: this.module.title,
-            geometryHash: this.module.hash,
+            geometryLabel: geometryLabel(this.bodies),
             emission: this.emission,
             photonBudget: world.trace.photonBudget,
             sensors: world.sensors,
@@ -988,6 +998,27 @@ export class LightSession {
         this.fatalError = message;
         this.publish({ status: 'error', message });
     }
+}
+
+/** "following Sphere · pinned Light Trap": the scenes a world traces, for the panel header. */
+function geometryLabel(bodies: TraceBody[]): string | null {
+    const parts = new Set<string>();
+    for (const body of bodies) {
+        if (body.sceneTitle !== null) {
+            parts.add(`${body.followsScene ? 'following' : 'pinned'} ${body.sceneTitle}`);
+        }
+    }
+    return parts.size > 0 ? [...parts].join(' · ') : null;
+}
+
+function sceneInfo(module: GeometryModule): StudySceneInfo {
+    const boundsMm = scaleBounds(module.bounds, module.unitsToMm);
+    return {
+        title: module.title,
+        boundsMm,
+        centerMm: [0, 1, 2].map((axis) => (boundsMm.min[axis] + boundsMm.max[axis]) / 2) as Vec3,
+        sizeMm: [0, 1, 2].map((axis) => boundsMm.max[axis] - boundsMm.min[axis]) as Vec3,
+    };
 }
 
 function formatError(error: number): string {

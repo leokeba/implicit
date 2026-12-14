@@ -71,6 +71,25 @@ export interface GeometryFeed {
     subscribe(listener: GeometryListener): GeometrySubscription;
 }
 
+/**
+ * A scene a study names, resolved from its committed files: the manifest's
+ * defaults (through its preprocess()) with only these uniforms set, so the
+ * result does not depend on what is open in the studio.
+ */
+export interface PinnedGeometryRequest {
+    sceneId: string;
+    form: 'printed' | 'solid';
+    uniforms: Record<string, number>;
+}
+
+/** Every scene by id; the provider lives on the core side. */
+export interface GeometryLibrary {
+    /** Throws with a readable message when the scene is missing or broken. */
+    resolve(request: PinnedGeometryRequest): GeometryModule;
+    /** Called whenever scene sources or presets change, so resolutions may differ. */
+    subscribe(listener: () => void): () => void;
+}
+
 /** Fields of a module that require recompiling when they change. */
 export function geometryStructureKey(module: GeometryModule): string {
     return `${module.entry}\n${Object.keys(module.uniforms).sort().join(',')}\n${module.glsl}`;

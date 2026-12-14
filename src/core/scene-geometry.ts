@@ -9,13 +9,23 @@
 import type {
     GeometryFeed,
     GeometryForm,
+    GeometryLibrary,
     GeometryListener,
     GeometryModule,
     GeometrySubscription,
+    PinnedGeometryRequest,
 } from '../optics/geometry/contract';
 import { geometryStructureKey } from '../optics/geometry/contract';
+import type { FilamentProfile } from './filament-profiles';
+import type { PrinterModel } from './printer-models';
+import { NO_SCENE_OVERRIDES, resolveSceneConfiguration } from './scene-configuration';
 import { hashString } from './script-host';
-import { composeActiveSceneGeometrySource } from './shader-pipeline';
+import {
+    composeActiveSceneGeometrySource,
+    composeSceneGeometrySource,
+    getSceneManifestById,
+    type SceneGeometrySource,
+} from './shader-pipeline';
 import type { VaseSlicerSettings } from './slicer';
 
 /** How a scene is read by optics: the printed vase wall, or the filled solid. */
@@ -80,7 +90,7 @@ export class SceneGeometryFeed {
 
         let module: GeometryModule;
         try {
-            module = buildSceneGeometryModule(form, this.inputs);
+            module = buildSceneGeometryModule(form, composeActiveSceneGeometrySource(), this.inputs);
         } catch (error) {
             subscriber.listener.onError(error instanceof Error ? error.message : String(error));
             return;
@@ -102,8 +112,64 @@ export class SceneGeometryFeed {
     }
 }
 
-function buildSceneGeometryModule(form: SceneGeometryForm, inputs: SceneGeometryInputs): GeometryModule {
-    const source = composeActiveSceneGeometrySource();
+/**
+ * Scenes by id for studies that pin one (`pinnedScene()`): each is resolved
+ * through the configuration ladder with its manifest's defaults, the
+ * presets it names, and only the uniforms the study sets. The studio calls
+ * `changed()` when scene sources or presets change.
+ */
+export class SceneGeometryLibrary implements GeometryLibrary {
+    private readonly listeners = new Set<() => void>();
+
+    public constructor(private readonly presets: () => { printerModels: PrinterModel[]; filamentProfiles: FilamentProfile[] }) {}
+
+    public resolve(request: PinnedGeometryRequest): GeometryModule {
+        const scene = getSceneManifestById(request.sceneId);
+        const source = composeSceneGeometrySource(request.sceneId);
+        if (!scene || !source) {
+            throw new Error(`There is no scene '${request.sceneId}'.`);
+        }
+        if (scene.manifestError) {
+            throw new Error(`Scene '${request.sceneId}' manifest: ${scene.manifestError}`);
+        }
+        const known = new Set(scene.manifest.uniforms.map((spec) => spec.key));
+        for (const key of Object.keys(request.uniforms)) {
+            if (!known.has(key)) {
+                throw new Error(`Scene '${request.sceneId}' has no uniform '${key}' (it has ${[...known].join(', ') || 'none'}).`);
+            }
+        }
+        const { printerModels, filamentProfiles } = this.presets();
+        const configuration = resolveSceneConfiguration({
+            manifest: scene.manifest,
+            printerModels,
+            filamentProfiles,
+            overrides: { ...NO_SCENE_OVERRIDES, uniforms: { ...request.uniforms } },
+        });
+        if (configuration.preprocessError) {
+            throw new Error(`Scene '${request.sceneId}' preprocess(): ${configuration.preprocessError}`);
+        }
+        return buildSceneGeometryModule(request.form, source, {
+            settings: configuration.settings,
+            uniformValues: configuration.uniformValues,
+            manifestError: null,
+        });
+    }
+
+    public subscribe(listener: () => void): () => void {
+        this.listeners.add(listener);
+        return () => {
+            this.listeners.delete(listener);
+        };
+    }
+
+    public changed(): void {
+        for (const listener of this.listeners) {
+            listener();
+        }
+    }
+}
+
+function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometrySource, inputs: SceneGeometryInputs): GeometryModule {
     const { settings } = inputs;
 
     // Engine uniforms a scene may read (SCENE_DOMAIN_UNIFORMS), with the

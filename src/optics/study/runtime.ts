@@ -77,13 +77,21 @@ export interface StudySceneInfo {
     sizeMm: Vec3;
 }
 
+/** Scenes by id, for placing a pinnedScene() body. */
+export interface StudyScenes {
+    /** Where a scene sits and how big it is, resolved with these uniforms (as pinnedScene() would). Throws for an unknown scene. */
+    info(sceneId: string, options?: { uniforms?: Record<string, number> }): StudySceneInfo;
+}
+
 export interface StudyBuildContext {
     params: Record<string, number>;
+    /** The scene open in the studio (followedScene()). */
     scene: StudySceneInfo;
+    scenes: StudyScenes;
 }
 
 export interface StudyWorldInput {
-    /** Up to eight bodies from followedScene() and glslBody(), ids distinct; omit for an empty world. */
+    /** Up to eight bodies from followedScene(), pinnedScene() and glslBody(), ids distinct; omit for an empty world. */
     bodies?: BodySpec[];
     emitter: EmitterSpec;
     /** Up to four plane() sensors and at most one farField(), with distinct ids. */
@@ -223,6 +231,30 @@ export function followedScene(options: {
     return {
         id: options.id ?? 'scene',
         source: { kind: 'scene', form: options.form ?? 'printed' },
+        material: options.material ?? absorber(),
+        transform: toTransform(options.transform),
+        lipschitz: options.lipschitz ?? 1,
+    };
+}
+
+/**
+ * A scene named by id (a folder under scenes/), traced whatever is open in
+ * the studio: resolved from its files with the manifest's defaults and the
+ * `uniforms` given here, so the study reproduces from committed files. Use
+ * `scenes.info(id, { uniforms })` in build() to place things around it.
+ */
+export function pinnedScene(options: {
+    scene: string;
+    id?: string;
+    form?: 'printed' | 'solid';
+    uniforms?: Record<string, number>;
+    material?: BodyMaterial;
+    transform?: TransformInput;
+    lipschitz?: number;
+}): BodySpec {
+    return {
+        id: options.id ?? options.scene,
+        source: { kind: 'pinnedScene', sceneId: options.scene, form: options.form ?? 'printed', uniforms: { ...(options.uniforms ?? {}) } },
         material: options.material ?? absorber(),
         transform: toTransform(options.transform),
         lipschitz: options.lipschitz ?? 1,
@@ -647,12 +679,26 @@ export function normalizeStudyWorld(input: unknown): LightWorld {
     };
 }
 
+function normalizeUniforms(input: Record<string, number> | undefined, label: string): Record<string, number> {
+    const uniforms: Record<string, number> = {};
+    for (const [name, value] of Object.entries(input ?? {})) {
+        if (!/^[A-Za-z_]\w*$/.test(name)) {
+            throw new Error(`${label}: '${name}' is not a GLSL uniform name.`);
+        }
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+            throw new Error(`${label}: uniform ${name} must be a finite number.`);
+        }
+        uniforms[name] = value;
+    }
+    return uniforms;
+}
+
 function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
     if (bodies === undefined) {
         return [];
     }
     if (!Array.isArray(bodies)) {
-        throw new Error('bodies must be an array of followedScene() and glslBody().');
+        throw new Error('bodies must be an array of followedScene(), pinnedScene() and glslBody().');
     }
     if (bodies.length > MAX_BODIES) {
         throw new Error(`A world holds at most ${MAX_BODIES} bodies (got ${bodies.length}).`);
@@ -661,7 +707,7 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
     let scenes = 0;
     return bodies.map((body, index) => {
         if (!body || typeof body !== 'object' || !body.source) {
-            throw new Error(`bodies[${index}] must come from followedScene() or glslBody().`);
+            throw new Error(`bodies[${index}] must come from followedScene(), pinnedScene() or glslBody().`);
         }
         const label = `body '${String(body.id)}'`;
         if (typeof body.id !== 'string' || !body.id.trim()) {
@@ -698,8 +744,17 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
             }
             return { ...common, source: { kind: 'scene', form: source.form } };
         }
+        if (source.kind === 'pinnedScene') {
+            if (typeof source.sceneId !== 'string' || !source.sceneId.trim()) {
+                throw new Error(`${label}: scene must be a scene id.`);
+            }
+            if (source.form !== 'printed' && source.form !== 'solid') {
+                throw new Error(`${label}: form must be 'printed' or 'solid', not '${String(source.form)}'.`);
+            }
+            return { ...common, source: { kind: 'pinnedScene', sceneId: source.sceneId, form: source.form, uniforms: normalizeUniforms(source.uniforms, label) } };
+        }
         if (source.kind !== 'glsl') {
-            throw new Error(`bodies[${index}] must come from followedScene() or glslBody().`);
+            throw new Error(`bodies[${index}] must come from followedScene(), pinnedScene() or glslBody().`);
         }
         if (typeof source.glsl !== 'string' || !source.glsl.trim()) {
             throw new Error(`${label}: glsl must be GLSL source.`);
@@ -710,16 +765,7 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
         if (typeof source.entry !== 'string' || !/^[A-Za-z_]\w*$/.test(source.entry)) {
             throw new Error(`${label}: entry must be the name of a GLSL function.`);
         }
-        const uniforms: Record<string, number> = {};
-        for (const [name, value] of Object.entries(source.uniforms ?? {})) {
-            if (!/^[A-Za-z_]\w*$/.test(name)) {
-                throw new Error(`${label}: '${name}' is not a GLSL uniform name.`);
-            }
-            if (typeof value !== 'number' || !Number.isFinite(value)) {
-                throw new Error(`${label}: uniform ${name} must be a finite number.`);
-            }
-            uniforms[name] = value;
-        }
+        const uniforms = normalizeUniforms(source.uniforms, label);
         requireVec(source.boundsMm?.min, `${label}: boundsMm.min`);
         requireVec(source.boundsMm?.max, `${label}: boundsMm.max`);
         if (![0, 1, 2].every((axis) => source.boundsMm.min[axis] < source.boundsMm.max[axis])) {

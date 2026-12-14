@@ -1,7 +1,6 @@
 import { get, writable, type Readable, type Writable } from 'svelte/store';
-import { applyFilamentProfile, bundledFilamentProfiles, type FilamentProfile } from './core/filament-profiles';
-import { applyPrinterModel, bundledPrinterModels, type PrinterModel } from './core/printer-models';
-import { snapToNearestOptionValue } from './core/control-options';
+import { bundledFilamentProfiles, type FilamentProfile } from './core/filament-profiles';
+import { bundledPrinterModels, type PrinterModel } from './core/printer-models';
 import {
     resolvePipelineSteps,
     type ResolvedPipelineStep,
@@ -9,8 +8,9 @@ import {
 import Renderer from './core/renderer';
 import type { AnimationParams, RaymarchParams, ViewportParams } from './core/renderer';
 import { hashString } from './core/script-host';
-import { SceneGeometryFeed, type SceneGeometryForm } from './core/scene-geometry';
-import type { GeometryFeed } from './optics/geometry/contract';
+import { resolveSceneConfiguration } from './core/scene-configuration';
+import { SceneGeometryFeed, SceneGeometryLibrary, type SceneGeometryForm } from './core/scene-geometry';
+import type { GeometryFeed, GeometryLibrary } from './optics/geometry/contract';
 import type { CameraState } from './core/renderer/types';
 import {
     getActiveSceneFiles,
@@ -21,6 +21,7 @@ import {
     getSceneBundles,
     getSceneControlDefinitions,
     getSceneFieldDefinitions,
+    getSceneRegistryVersion,
     getSceneUniformContractWarnings,
     replaceSceneBundles,
     setActiveSceneById,
@@ -37,7 +38,6 @@ import {
     type SliceProgressUpdate,
     type VaseSlicerSettings,
 } from './core/slicer';
-import type { ScalarControlSpec, SceneManifest } from './scene-runtime';
 import type {
     PresetChangeResult,
     SceneChangeResult,
@@ -86,6 +86,12 @@ export class StudioController {
     private toolpathAutoScaleDomain = true;
     /** The active scene as optics geometry (src/core/scene-geometry.ts). */
     private readonly sceneGeometry = new SceneGeometryFeed();
+    private readonly sceneLibrary = new SceneGeometryLibrary(() => ({
+        printerModels: this.printerModels,
+        filamentProfiles: this.filamentProfiles,
+    }));
+    /** What pinned scene resolutions depend on, as of the last notification. */
+    private sceneLibraryKey = '';
 
     /**
      * Single published source of truth for everything the UI mirrors:
@@ -206,6 +212,11 @@ export class StudioController {
     /** The active scene, followed live, as geometry for the light workbench. */
     public getSceneGeometryFeed(form: SceneGeometryForm): GeometryFeed {
         return this.sceneGeometry.forForm(form);
+    }
+
+    /** Every scene by id, for light studies that pin one. */
+    public getSceneGeometryLibrary(): GeometryLibrary {
+        return this.sceneLibrary;
     }
 
     /** The viewport camera, for overlays drawn by other engines. */
@@ -369,6 +380,8 @@ export class StudioController {
             this.resolveConfiguration();
             result = await this.reloadRendererShaders();
         } else {
+            // A study may pin this scene.
+            this.refreshSceneLibrary();
             this.publishState();
         }
 
@@ -661,62 +674,22 @@ export class StudioController {
      */
     private resolveConfiguration(): void {
         const manifest = getActiveSceneManifest();
-
-        // Settings base: defaults + presets + manifest static block.
-        let settings = this.slicer.getDefaultVaseSettings();
-        const printer = this.resolvePrinterModel(manifest);
-        if (printer) {
-            settings = applyPrinterModel(settings, printer);
-        }
-        const filament = this.resolveFilamentProfile(manifest);
-        if (filament) {
-            settings = applyFilamentProfile(settings, filament);
-        }
-        settings = { ...settings, ...manifest.slicer };
-
-        // Param and uniform bases from manifest defaults + overrides.
-        const paramValues = this.resolveScalarValues(manifest.params, this.overrides.params);
-        const uniformDefaults = this.resolveScalarValues(manifest.uniforms, this.overrides.uniforms);
-
-        // Preprocess: sees override-adjusted inputs, loses to explicit overrides.
-        this.preprocessError = null;
-        let preprocessSlicer: Partial<VaseSlicerSettings> = {};
-        let preprocessUniforms: Record<string, number> = {};
-        if (manifest.preprocess) {
-            try {
-                const output = manifest.preprocess({
-                    params: { ...paramValues },
-                    uniforms: { ...uniformDefaults },
-                    slicer: { ...settings, ...this.overrides.slicer },
-                }) ?? {};
-                preprocessSlicer = output.slicer ?? {};
-                preprocessUniforms = output.uniforms ?? {};
-            } catch (error) {
-                this.preprocessError = error instanceof Error ? error.message : String(error);
-            }
-        }
-
-        this.resolvedSettings = this.slicer.normalizeVaseSettings({
-            ...settings,
-            ...preprocessSlicer,
-            ...this.overrides.slicer,
+        const configuration = resolveSceneConfiguration({
+            manifest,
+            printerModels: this.printerModels,
+            filamentProfiles: this.filamentProfiles,
+            overrides: this.overrides,
         });
-        if (this.resolvedSettings.maxY <= this.resolvedSettings.minY) {
-            this.resolvedSettings.maxY = this.resolvedSettings.minY + Math.max(0.001, this.resolvedSettings.layerHeight);
-        }
-
-        this.resolvedUniformValues = {
-            ...uniformDefaults,
-            ...preprocessUniforms,
-            ...this.overrides.uniforms,
-        };
-        this.resolvedParamValues = paramValues;
+        this.preprocessError = configuration.preprocessError;
+        this.resolvedSettings = configuration.settings;
+        this.resolvedUniformValues = configuration.uniformValues;
+        this.resolvedParamValues = configuration.paramValues;
 
         this.resolvedPipeline = resolvePipelineSteps({
             manifest,
             sceneId: getActiveSceneId(),
             sceneFiles: getActiveSceneFiles(),
-            sceneParams: { ...paramValues },
+            sceneParams: { ...configuration.paramValues },
             stepParamOverrides: this.overrides.stepParams,
             disabledSteps: new Set(this.overrides.disabledSteps),
         });
@@ -725,43 +698,21 @@ export class StudioController {
         this.publishState();
     }
 
-    private resolveScalarValues(specs: ScalarControlSpec[], overrides: Record<string, number>): Record<string, number> {
-        const values: Record<string, number> = {};
-        for (const spec of specs) {
-            const override = overrides[spec.key];
-            values[spec.key] = typeof override === 'number' && Number.isFinite(override)
-                ? clampScalarValue(override, spec)
-                : spec.defaultValue;
+    /** Tells studies that pin scenes when scene sources or presets changed. */
+    private refreshSceneLibrary(): void {
+        const libraryKey = [
+            getSceneRegistryVersion(),
+            ...this.printerModels.map((model) => hashString(JSON.stringify(model))),
+            ...this.filamentProfiles.map((profile) => hashString(JSON.stringify(profile))),
+        ].join(':');
+        if (libraryKey !== this.sceneLibraryKey) {
+            this.sceneLibraryKey = libraryKey;
+            this.sceneLibrary.changed();
         }
-
-        return values;
-    }
-
-    private resolvePrinterModel(manifest: SceneManifest): PrinterModel | null {
-        const targetId = this.overrides.printerId ?? manifest.printer;
-        if (targetId) {
-            const match = this.printerModels.find((model) => model.id === targetId);
-            if (match) {
-                return match;
-            }
-        }
-
-        return this.printerModels[0] ?? null;
-    }
-
-    private resolveFilamentProfile(manifest: SceneManifest): FilamentProfile | null {
-        const targetId = this.overrides.filamentId ?? manifest.filament;
-        if (targetId) {
-            const match = this.filamentProfiles.find((profile) => profile.id === targetId);
-            if (match) {
-                return match;
-            }
-        }
-
-        return this.filamentProfiles[0] ?? null;
     }
 
     private pushSceneStateToEngines(): void {
+        this.refreshSceneLibrary();
         this.sceneGeometry.publish({
             settings: this.resolvedSettings,
             uniformValues: this.resolvedUniformValues,
@@ -975,18 +926,6 @@ function buildSlicerSettingsValidationMessage(
     }
 
     return `Slice half-extent must be at least ${actual.maxRadius.toFixed(1)} SDF units. Requested ${requestedMaxRadius.toFixed(2)}; using ${actual.maxRadius.toFixed(2)}.`;
-}
-
-function clampScalarValue(value: number, spec: ScalarControlSpec): number {
-    if (spec.options && spec.options.length > 0) {
-        return snapToNearestOptionValue(value, spec.options);
-    }
-
-    if (!spec.hasControl) {
-        return value;
-    }
-
-    return Math.min(spec.max, Math.max(spec.min, value));
 }
 
 function formatHeaderNumber(value: number): string {

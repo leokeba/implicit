@@ -93,6 +93,9 @@ const sceneEntries: SceneEntry[] = sortSceneEntries(
 
 let activeSceneId: string = resolveInitialActiveSceneId();
 
+/** Bumped whenever any scene's files or the shared GLSL libraries change. */
+let sceneRegistryVersion = 0;
+
 let activeSources: ShaderSources = {
     rendererVertex: rendererVertexSource,
     rendererFragmentTemplate: rendererFragmentTemplateSource,
@@ -127,6 +130,16 @@ export function getActiveSceneManifestError(): string | null {
 
 export function getActiveSceneFiles(): SceneFiles {
     return { ...requireActiveEntry().files };
+}
+
+/** A scene's manifest by id (any scene, not only the active one), or null when there is no such scene. */
+export function getSceneManifestById(sceneId: string): { manifest: SceneManifest; manifestError: string | null } | null {
+    const entry = resolveSceneEntryById(sceneId);
+    return entry ? { manifest: entry.manifest, manifestError: entry.manifestError } : null;
+}
+
+export function getSceneRegistryVersion(): number {
+    return sceneRegistryVersion;
 }
 
 export function getSceneControlDefinitions(sceneId: string = activeSceneId): SceneControlDefinition[] {
@@ -213,6 +226,7 @@ export function replaceSceneBundles(bundles: SceneBundle[]): SceneBundle[] {
 
     sceneEntries.length = 0;
     sceneEntries.push(...sortSceneEntries(nextEntries));
+    sceneRegistryVersion++;
 
     const resolvedActive = resolveSceneEntryById(activeSceneId) ?? sceneEntries[0];
     activeSceneId = resolvedActive?.id ?? activeSceneId;
@@ -232,6 +246,7 @@ export function upsertSceneFile(sceneId: string, fileName: string, source: strin
         sceneEntries.push(nextEntry);
         sortSceneEntriesInPlace();
     }
+    sceneRegistryVersion++;
 
     return toSceneBundle(nextEntry);
 }
@@ -248,6 +263,7 @@ export function setActiveSceneById(sceneId: string): boolean {
 }
 
 export function applyShaderSourceUpdates(updates: ShaderSourceUpdates): void {
+    sceneRegistryVersion++;
     activeSources = {
         rendererVertex: updates.rendererVertex ?? activeSources.rendererVertex,
         rendererFragmentTemplate: updates.rendererFragmentTemplate ?? activeSources.rendererFragmentTemplate,
@@ -368,13 +384,29 @@ function fieldComponentCount(type: SceneFieldDefinition['type']): number {
     }
 }
 
+export interface SceneGeometrySource {
+    id: string;
+    title: string;
+    glsl: string;
+    sceneUniforms: string[];
+}
+
 /**
  * The active scene as a standalone GLSL unit for other engines (the optics
  * adapter): the SDF libraries plus scene.glsl, without uniform declarations
  * (the consumer declares `sceneUniforms` and the engine's domain uniforms).
  */
-export function composeActiveSceneGeometrySource(): { id: string; title: string; glsl: string; sceneUniforms: string[] } {
-    const entry = requireActiveEntry();
+export function composeActiveSceneGeometrySource(): SceneGeometrySource {
+    return composeGeometrySourceForEntry(requireActiveEntry());
+}
+
+/** Any scene as a standalone GLSL unit (pinned optics targets); null when there is no such scene. */
+export function composeSceneGeometrySource(sceneId: string): SceneGeometrySource | null {
+    const entry = resolveSceneEntryById(sceneId);
+    return entry ? composeGeometrySourceForEntry(entry) : null;
+}
+
+function composeGeometrySourceForEntry(entry: SceneEntry): SceneGeometrySource {
     return {
         id: entry.id,
         title: entry.name,

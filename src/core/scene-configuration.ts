@@ -1,0 +1,122 @@
+/**
+ * The configuration ladder as a pure function (OPTICS-PLAN.md Phase 0 item
+ * 1), lowest to highest precedence: slicer defaults -> printer/filament
+ * presets -> manifest slicer block -> manifest preprocess() -> overrides.
+ *
+ * The studio runs it for the active scene with the session's overrides;
+ * the optics geometry library runs it for any scene by id, with only the
+ * uniforms a study sets, so a pinned scene is reproducible from its files.
+ */
+
+import { snapToNearestOptionValue } from './control-options';
+import { applyFilamentProfile, type FilamentProfile } from './filament-profiles';
+import { applyPrinterModel, type PrinterModel } from './printer-models';
+import { getDefaultVaseSettings, resolveVaseSettings, type VaseSlicerSettings } from './slicer/config';
+import type { ScalarControlSpec, SceneManifest } from '../scene-runtime';
+
+export interface SceneConfigurationOverrides {
+    slicer: Partial<VaseSlicerSettings>;
+    uniforms: Record<string, number>;
+    params: Record<string, number>;
+    printerId: string | null;
+    filamentId: string | null;
+}
+
+export interface SceneConfigurationInput {
+    manifest: SceneManifest;
+    printerModels: PrinterModel[];
+    filamentProfiles: FilamentProfile[];
+    overrides: SceneConfigurationOverrides;
+}
+
+export interface SceneConfiguration {
+    settings: VaseSlicerSettings;
+    uniformValues: Record<string, number>;
+    paramValues: Record<string, number>;
+    /** Set when the manifest's preprocess() threw; its output is then ignored. */
+    preprocessError: string | null;
+}
+
+export const NO_SCENE_OVERRIDES: SceneConfigurationOverrides = {
+    slicer: {},
+    uniforms: {},
+    params: {},
+    printerId: null,
+    filamentId: null,
+};
+
+export function resolveSceneConfiguration(input: SceneConfigurationInput): SceneConfiguration {
+    const { manifest, overrides } = input;
+
+    // Settings base: defaults + presets + manifest static block.
+    let settings = getDefaultVaseSettings();
+    const printer = pickById(input.printerModels, overrides.printerId ?? manifest.printer);
+    if (printer) {
+        settings = applyPrinterModel(settings, printer);
+    }
+    const filament = pickById(input.filamentProfiles, overrides.filamentId ?? manifest.filament);
+    if (filament) {
+        settings = applyFilamentProfile(settings, filament);
+    }
+    settings = { ...settings, ...manifest.slicer };
+
+    // Param and uniform bases from manifest defaults + overrides.
+    const paramValues = resolveScalarValues(manifest.params, overrides.params);
+    const uniformDefaults = resolveScalarValues(manifest.uniforms, overrides.uniforms);
+
+    // Preprocess: sees override-adjusted inputs, loses to explicit overrides.
+    let preprocessError: string | null = null;
+    let preprocessSlicer: Partial<VaseSlicerSettings> = {};
+    let preprocessUniforms: Record<string, number> = {};
+    if (manifest.preprocess) {
+        try {
+            const output = manifest.preprocess({
+                params: { ...paramValues },
+                uniforms: { ...uniformDefaults },
+                slicer: { ...settings, ...overrides.slicer },
+            }) ?? {};
+            preprocessSlicer = output.slicer ?? {};
+            preprocessUniforms = output.uniforms ?? {};
+        } catch (error) {
+            preprocessError = error instanceof Error ? error.message : String(error);
+        }
+    }
+
+    const resolved = resolveVaseSettings({ ...settings, ...preprocessSlicer, ...overrides.slicer });
+    if (resolved.maxY <= resolved.minY) {
+        resolved.maxY = resolved.minY + Math.max(0.001, resolved.layerHeight);
+    }
+
+    return {
+        settings: resolved,
+        uniformValues: { ...uniformDefaults, ...preprocessUniforms, ...overrides.uniforms },
+        paramValues,
+        preprocessError,
+    };
+}
+
+/** The preset with this id, else the first one. */
+function pickById<T extends { id: string }>(items: T[], id: string | null | undefined): T | null {
+    return (id ? items.find((item) => item.id === id) : undefined) ?? items[0] ?? null;
+}
+
+function resolveScalarValues(specs: ScalarControlSpec[], overrides: Record<string, number>): Record<string, number> {
+    const values: Record<string, number> = {};
+    for (const spec of specs) {
+        const override = overrides[spec.key];
+        values[spec.key] = typeof override === 'number' && Number.isFinite(override)
+            ? clampScalarValue(override, spec)
+            : spec.defaultValue;
+    }
+    return values;
+}
+
+export function clampScalarValue(value: number, spec: ScalarControlSpec): number {
+    if (spec.options && spec.options.length > 0) {
+        return snapToNearestOptionValue(value, spec.options);
+    }
+    if (!spec.hasControl) {
+        return value;
+    }
+    return Math.min(spec.max, Math.max(spec.min, value));
+}

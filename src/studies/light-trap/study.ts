@@ -1,4 +1,4 @@
-import { absorber, defineStudy, farField, farFieldReadout, filament, followedScene, lambert, led, measure, plane, planeReadout, planeSensor, type Vec3 } from 'implicit/study';
+import { absorber, defineStudy, farField, farFieldReadout, filament, lambert, led, measure, pinnedScene, plane, planeReadout, planeSensor, type Vec3 } from 'implicit/study';
 
 // The light-trap benchmark (OPTICS-PLAN.md, Phase 1d): a source inside the
 // Light Trap scene, light leaving through the neck onto a receiver above,
@@ -6,16 +6,20 @@ import { absorber, defineStudy, farField, farFieldReadout, filament, followedSce
 // die: how much light gets out (aperture efficiency), how sharp the spot is
 // (penumbra width) and how much a coil keeps to itself.
 //
-// The study follows the open scene; open "Light Trap" in the top bar. Its
-// aperture, body and height are scene parameters: sweep them in the Scene
-// tab while the light updates.
-const TRAP_TITLE = 'Light Trap';
+// The trap is pinned: scenes/light_trap with this study's dimensions, traced
+// whatever scene is open in the studio, so the study reproduces from its
+// files. The dimensions are uniforms of that scene, so sweeping them updates
+// the light without a recompile.
 
 export default defineStudy({
     title: 'Light trap: source comparison',
-    description: 'A source inside the Light Trap scene (open it in the top bar), light leaving through the neck onto a receiver above. Reports aperture efficiency, penumbra width and what a coil keeps to itself. Sweep the aperture in the Scene tab.',
+    description: 'A source inside the Light Trap scene (scenes/light_trap, pinned), light leaving through the neck onto a receiver above. Reports aperture efficiency, penumbra width and what a coil keeps to itself.',
 
     params: {
+        apertureMm: { default: 8, min: 1, max: 60, step: 0.5, unit: 'mm', label: 'Aperture Ø', section: 'Trap' },
+        bodyDiameterMm: { default: 70, min: 20, max: 200, step: 1, unit: 'mm', label: 'Body Ø', section: 'Trap' },
+        heightMm: { default: 110, min: 30, max: 240, step: 1, unit: 'mm', label: 'Height', section: 'Trap' },
+        neckMm: { default: 6, min: 0.5, max: 40, step: 0.5, unit: 'mm', label: 'Neck length', section: 'Trap' },
         source: { default: 1, options: ['Straight filament', 'Coiled filament', 'LED die'], label: 'Source', section: 'Source' },
         sourceHeightMm: { default: 40, min: 2, max: 200, step: 1, unit: 'mm', label: 'Height above the floor', section: 'Source', description: 'Centre of the source, on the trap\'s axis.' },
         filamentAxis: { default: 0, options: ['Vertical', 'Horizontal'], label: 'Filament axis', section: 'Source' },
@@ -35,12 +39,16 @@ export default defineStudy({
         seed: { default: 1, min: 0, max: 100000, step: 1, label: 'Seed', section: 'Trace' },
     },
 
-    build({ params, scene }) {
-        if (scene.title !== TRAP_TITLE) {
-            throw new Error(`this study traces the '${TRAP_TITLE}' scene; open it in the top bar (the open scene is '${scene.title}').`);
-        }
-        const floor = scene.boundsMm.min[1];
-        const top = scene.boundsMm.max[1];
+    build({ params, scenes }) {
+        const uniforms = {
+            uTrapApertureMm: params.apertureMm,
+            uTrapBodyDiameterMm: params.bodyDiameterMm,
+            uTrapHeightMm: params.heightMm,
+            uTrapNeckMm: params.neckMm,
+        };
+        const trap = scenes.info('light_trap', { uniforms });
+        const floor = trap.boundsMm.min[1];
+        const top = trap.boundsMm.max[1];
         const center: Vec3 = [0, floor + params.sourceHeightMm, 0];
         const half = params.filamentLengthMm / 2;
         const axis: Vec3 = params.filamentAxis === 1 ? [1, 0, 0] : [0, 1, 0];
@@ -58,7 +66,10 @@ export default defineStudy({
         const white = params.wall === 1;
         return {
             bodies: [
-                followedScene({
+                pinnedScene({
+                    scene: 'light_trap',
+                    id: 'trap',
+                    uniforms,
                     form: 'printed',
                     material: white ? lambert({ reflectance: params.wallReflectance }) : absorber(),
                 }),

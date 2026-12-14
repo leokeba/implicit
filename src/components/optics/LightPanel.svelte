@@ -192,7 +192,7 @@
                     {/each}
                 </select>
                 <span class="light-subtitle">
-                    {view.studyId ? `studies/${view.studyId}/study.ts` : ''}{view.geometryTitle ? ` · following ${view.geometryTitle}` : ''}
+                    {view.studyId ? `studies/${view.studyId}/study.ts` : ''}{view.geometryLabel ? ` · ${view.geometryLabel}` : ''}
                 </span>
             </div>
             <span class="light-status" data-status={view.status}>{statusLabel}</span>
@@ -462,7 +462,8 @@
 
         <p class="group-caption">
             The study file holds the defaults; changes here are session overrides. Copy them as code to commit an
-            exploration. Scene parameters (the Scene tab) apply here live.
+            exploration. Scene parameters (the Scene tab) apply live to a body that follows the open scene; a pinned
+            scene takes its uniforms from the study.
         </p>
         {#if view.overriddenKeys.length > 0}
             <div class="action-row">

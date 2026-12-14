@@ -5,7 +5,10 @@
  */
 
 import type { GeometryBounds, GeometryModule, Vec3 } from '../geometry/contract';
-import type { BodyMaterial, BodySpec } from './types';
+import type { BodyMaterial, BodySource, BodySpec } from './types';
+
+/** Resolves a pinned scene's module (the geometry library, on the core side). */
+export type PinnedSceneResolver = (source: Extract<BodySource, { kind: 'pinnedScene' }>) => GeometryModule;
 
 /** Form codes of trace.frag.glsl's optBodyField. */
 export const BODY_FORM_SOLID = 0;
@@ -24,6 +27,8 @@ export interface TraceBody {
     id: string;
     /** The followed scene (drawn by the viewport) rather than study GLSL (outlined by the overlay). */
     followsScene: boolean;
+    /** The scene's title for a followed or pinned scene, null for study GLSL. */
+    sceneTitle: string | null;
     program: BodyProgram;
     /** Uniform values by the module's own (unprefixed) names. */
     uniforms: Record<string, number>;
@@ -49,13 +54,14 @@ const BOX_MARGIN_MM = 0.01;
 
 /**
  * Resolves every body; `scene` is the followed scene's module, needed when a
- * body follows it. Throws with a readable message when it is missing.
+ * body follows it, and `pinned` resolves scenes named by id. Throws with a
+ * readable message when a scene is missing or broken.
  */
-export function resolveBodies(bodies: BodySpec[], scene: GeometryModule | null): TraceBody[] {
-    return bodies.map((body) => resolveBody(body, scene));
+export function resolveBodies(bodies: BodySpec[], scene: GeometryModule | null, pinned: PinnedSceneResolver): TraceBody[] {
+    return bodies.map((body) => resolveBody(body, scene, pinned));
 }
 
-function resolveBody(body: BodySpec, scene: GeometryModule | null): TraceBody {
+function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: PinnedSceneResolver): TraceBody {
     const rotation = rotationMatrix(body.transform.rotateDeg);
     const rows: [Vec3, Vec3, Vec3] = [
         [rotation[0][0], rotation[1][0], rotation[2][0]],
@@ -64,15 +70,27 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null): TraceBody {
     ];
     const place = (localBounds: GeometryBounds): GeometryBounds => placedBounds(localBounds, rotation, body.transform.translateMm);
 
-    if (body.source.kind === 'scene') {
-        if (!scene) {
+    if (body.source.kind === 'scene' || body.source.kind === 'pinnedScene') {
+        const followsScene = body.source.kind === 'scene';
+        if (followsScene && !scene) {
             throw new Error(`Body '${body.id}' follows the scene, but no scene geometry is available.`);
+        }
+        if (body.source.kind === 'pinnedScene') {
+            try {
+                scene = pinned(body.source);
+            } catch (error) {
+                throw new Error(`body '${body.id}': ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+        if (!scene) {
+            throw new Error(`Body '${body.id}' has no geometry.`);
         }
         const localBounds = scaleBounds(scene.bounds, scene.unitsToMm);
         const printed = scene.form.kind === 'shell';
         return {
             id: body.id,
-            followsScene: true,
+            followsScene,
+            sceneTitle: scene.title,
             program: { label: scene.id, glsl: scene.glsl, entry: scene.entry, uniformNames: Object.keys(scene.uniforms).sort() },
             uniforms: scene.uniforms,
             unitsToMm: scene.unitsToMm,
@@ -85,7 +103,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null): TraceBody {
             rows,
             material: body.material,
             lipschitz: body.lipschitz,
-            provenance: `${scene.id} ${scene.hash} (${body.source.form})`,
+            provenance: `${scene.id} ${scene.hash} (${body.source.form}${followsScene ? ', followed' : ''}) uniforms ${JSON.stringify(scene.uniforms)}`,
         };
     }
 
@@ -93,6 +111,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null): TraceBody {
     return {
         id: body.id,
         followsScene: false,
+        sceneTitle: null,
         program: { label: `study body '${body.id}'`, glsl: source.glsl, entry: source.entry, uniformNames: Object.keys(source.uniforms).sort() },
         uniforms: source.uniforms,
         unitsToMm: 1,

@@ -1,8 +1,8 @@
 import { defineScene } from 'implicit/scene';
 
 // The light-trap benchmark's enclosure (OPTICS-PLAN.md, Phase 1d), traced by
-// the light-trap study. Sizes are in millimetres; the aperture is a uniform,
-// so sweeping it in the Scene tab updates the light without a recompile.
+// the light-trap study, which pins this scene and sets these uniforms from its
+// own params. Sizes are in millimetres.
 export default defineScene({
     title: 'Light Trap',
 

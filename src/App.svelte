@@ -1557,6 +1557,7 @@
         const session = new lightMode.LightSession({
             studies: studyLibrary,
             geometryFeed: (form) => studio.getSceneGeometryFeed(form),
+            geometryLibrary: studio.getSceneGeometryLibrary(),
             camera: () => studio.getCameraState(),
             viewportElement: () => document.getElementById('preview'),
         });
