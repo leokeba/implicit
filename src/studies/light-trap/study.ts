@@ -1,0 +1,98 @@
+import { absorber, defineStudy, farField, farFieldReadout, filament, followedScene, lambert, led, measure, plane, planeReadout, planeSensor, type Vec3 } from 'implicit/study';
+
+// The light-trap benchmark (OPTICS-PLAN.md, Phase 1d): a source inside the
+// Light Trap scene, light leaving through the neck onto a receiver above,
+// and the far field. Compares a straight filament, a coiled one and an LED
+// die: how much light gets out (aperture efficiency), how sharp the spot is
+// (penumbra width) and how much a coil keeps to itself.
+//
+// The study follows the open scene; open "Light Trap" in the top bar. Its
+// aperture, body and height are scene parameters: sweep them in the Scene
+// tab while the light updates.
+const TRAP_TITLE = 'Light Trap';
+
+export default defineStudy({
+    title: 'Light trap: source comparison',
+    description: 'A source inside the Light Trap scene (open it in the top bar), light leaving through the neck onto a receiver above. Reports aperture efficiency, penumbra width and what a coil keeps to itself. Sweep the aperture in the Scene tab.',
+
+    params: {
+        source: { default: 1, options: ['Straight filament', 'Coiled filament', 'LED die'], label: 'Source', section: 'Source' },
+        sourceHeightMm: { default: 40, min: 2, max: 200, step: 1, unit: 'mm', label: 'Height above the floor', section: 'Source', description: 'Centre of the source, on the trap\'s axis.' },
+        filamentAxis: { default: 0, options: ['Vertical', 'Horizontal'], label: 'Filament axis', section: 'Source' },
+        filamentLengthMm: { default: 12, min: 1, max: 40, step: 0.5, unit: 'mm', label: 'Filament length', section: 'Source', description: 'Straight wire, or the coil along its axis.' },
+        temperatureK: { default: 2700, min: 1800, max: 3200, step: 50, unit: 'K', label: 'Filament temperature', section: 'Source' },
+        electricalW: { default: 25, min: 1, max: 200, step: 1, unit: 'W', label: 'Electrical power', section: 'Source', description: 'Filaments; 90 % of it radiated.' },
+        ledLumens: { default: 250, min: 10, max: 5000, step: 10, unit: 'lm', label: 'LED flux', section: 'Source' },
+
+        wall: { default: 0, options: ['Black (absorber)', 'White (diffuse)'], label: 'Trap inside', section: 'Trap' },
+        wallReflectance: { default: 0.85, min: 0, max: 0.98, step: 0.01, label: 'White reflectance', section: 'Trap' },
+
+        receiverDistanceMm: { default: 300, min: 20, max: 2000, step: 10, unit: 'mm', label: 'Receiver above the neck', section: 'Receiver' },
+        receiverSizeMm: { default: 400, min: 20, max: 4000, step: 10, unit: 'mm', label: 'Receiver size', section: 'Receiver' },
+        receiverBins: { default: 128, min: 32, max: 512, step: 16, label: 'Bins', section: 'Receiver' },
+
+        photonBudgetM: { default: 300, min: 1, max: 5000, step: 1, unit: 'M', label: 'Photon budget', section: 'Trace' },
+        seed: { default: 1, min: 0, max: 100000, step: 1, label: 'Seed', section: 'Trace' },
+    },
+
+    build({ params, scene }) {
+        if (scene.title !== TRAP_TITLE) {
+            throw new Error(`this study traces the '${TRAP_TITLE}' scene; open it in the top bar (the open scene is '${scene.title}').`);
+        }
+        const floor = scene.boundsMm.min[1];
+        const top = scene.boundsMm.max[1];
+        const center: Vec3 = [0, floor + params.sourceHeightMm, 0];
+        const half = params.filamentLengthMm / 2;
+        const axis: Vec3 = params.filamentAxis === 1 ? [1, 0, 0] : [0, 1, 0];
+        const from: Vec3 = [center[0] - axis[0] * half, center[1] - axis[1] * half, center[2] - axis[2] * half];
+        const to: Vec3 = [center[0] + axis[0] * half, center[1] + axis[1] * half, center[2] + axis[2] * half];
+        const power = { electricalW: params.electricalW, radiatedFraction: 0.9 };
+
+        const emitter = params.source === 2
+            ? led.die({ center, normal: [0, 1, 0], diameterMm: 3, cct: 2700, power: { luminousLm: params.ledLumens } })
+            : params.source === 1
+                // A typical incandescent coil: thin wire, tight winding.
+                ? filament.helix({ from, to, wireDiameterMm: 0.03, coilDiameterMm: 0.25, pitchMm: 0.06, temperatureK: params.temperatureK, power })
+                : filament.straight({ from, to, wireDiameterMm: 0.08, temperatureK: params.temperatureK, power });
+
+        const white = params.wall === 1;
+        return {
+            bodies: [
+                followedScene({
+                    form: 'printed',
+                    material: white ? lambert({ reflectance: params.wallReflectance }) : absorber(),
+                }),
+            ],
+            emitter,
+            sensors: [
+                plane({
+                    center: [0, top + params.receiverDistanceMm, 0],
+                    normal: [0, -1, 0],
+                    sizeMm: [params.receiverSizeMm, params.receiverSizeMm],
+                    bins: [params.receiverBins, params.receiverBins],
+                }),
+                farField(),
+            ],
+            trace: { maxBounces: white ? 32 : 1, photonBudget: params.photonBudgetM * 1e6, seed: params.seed },
+        };
+    },
+
+    results({ params, world, readout, emission }) {
+        const receiver = planeReadout(readout, 'receiver');
+        const far = farFieldReadout(readout);
+        const emitted = emission.luminousLm;
+        const share = (key: string) => readout.events.find((event) => event.key === key);
+        const caught = share('emitter');
+        const profile = measure.radialProfile(receiver, planeSensor(world, 'receiver'), (2 * params.receiverSizeMm) / params.receiverBins);
+        const edge = measure.edgeWidth(profile);
+        const half = measure.edgeWidth(profile, { high: 0.5, low: 0.5 });
+        return [
+            { label: 'Aperture efficiency (on the receiver)', value: (100 * receiver.lumens) / emitted, sigma: (100 * receiver.lumensSigma) / emitted, unit: '%' },
+            { label: 'Out of the trap (receiver + far field)', value: (100 * (receiver.lumens + far.lumens)) / emitted, sigma: (100 * Math.hypot(receiver.lumensSigma, far.lumensSigma)) / emitted, unit: '%' },
+            { label: 'Caught by the source itself', value: 100 * (caught?.fraction ?? 0), unit: '%' },
+            { label: 'Centre illuminance', value: receiver.centreLux, sigma: receiver.centreLuxSigma, unit: 'lx' },
+            { label: 'Spot radius (50 % of centre)', value: half.innerMm, unit: 'mm' },
+            { label: 'Penumbra width (90 → 10 %)', value: edge.widthMm, unit: 'mm' },
+        ];
+    },
+});

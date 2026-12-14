@@ -101,6 +101,15 @@ export interface StudyCheck {
     unit: string;
 }
 
+/** One measured figure a study reports (benchmarks): no expectation, just the value and its error. */
+export interface StudyResult {
+    label: string;
+    value: number;
+    /** Standard error of `value`, when the study can state one. */
+    sigma?: number;
+    unit: string;
+}
+
 export interface StudyCheckContext {
     params: Record<string, number>;
     world: LightWorld;
@@ -114,6 +123,8 @@ export interface StudyInput {
     params?: Record<string, StudyParamInput>;
     build(context: StudyBuildContext): StudyWorldInput;
     checks?(context: StudyCheckContext): StudyCheck[];
+    /** Figures to report at every fold, from the same context as checks(). */
+    results?(context: StudyCheckContext): StudyResult[];
 }
 
 export interface StudyDefinition {
@@ -123,6 +134,7 @@ export interface StudyDefinition {
     params: StudyParamSpec[];
     build(context: StudyBuildContext): StudyWorldInput;
     checks: ((context: StudyCheckContext) => StudyCheck[]) | null;
+    results: ((context: StudyCheckContext) => StudyResult[]) | null;
 }
 
 export function defineStudy(input: StudyInput): StudyDefinition {
@@ -138,6 +150,9 @@ export function defineStudy(input: StudyInput): StudyDefinition {
     if (input.checks !== undefined && typeof input.checks !== 'function') {
         throw new Error('defineStudy(): checks must be a function when given.');
     }
+    if (input.results !== undefined && typeof input.results !== 'function') {
+        throw new Error('defineStudy(): results must be a function when given.');
+    }
     return {
         kind: 'implicit-study',
         title: input.title.trim(),
@@ -145,6 +160,7 @@ export function defineStudy(input: StudyInput): StudyDefinition {
         params: Object.entries(input.params ?? {}).map(([key, spec]) => normalizeParam(key, spec)),
         build: input.build,
         checks: input.checks ?? null,
+        results: input.results ?? null,
     };
 }
 
@@ -438,6 +454,23 @@ export function farFieldReadout(readout: WorldReadout, id = 'far-field'): FarFie
     return sensor;
 }
 
+/** Ring averages of a plane's illuminance around its centre. */
+export interface RadialProfile {
+    /** Ring centres, mm. */
+    radiusMm: number[];
+    lux: number[];
+    luxSigma: number[];
+}
+
+/** Where a profile falls from `high` to `low` of its centre value. */
+export interface EdgeWidth {
+    /** Centre illuminance the fractions refer to (mean of the innermost rings). */
+    centreLux: number;
+    innerMm: number;
+    outerMm: number;
+    widthMm: number;
+}
+
 export const measure = {
     /**
      * Mean intensity (cd) and flux over the γ rows wholly inside
@@ -446,6 +479,75 @@ export const measure = {
      */
     farFieldBand(readout: FarFieldReadout, gamma0Deg: number, gamma1Deg: number): FarFieldBand {
         return farFieldBand(readout, gamma0Deg, gamma1Deg);
+    },
+    /**
+     * Illuminance averaged over rings `ringMm` wide around the plane's
+     * centre, out to the largest circle inside it, with standard errors
+     * (bins are independent).
+     */
+    radialProfile(readout: PlaneReadout, sensor: PlaneSensorSpec, ringMm: number): RadialProfile {
+        if (!(ringMm > 0)) {
+            throw new Error('radialProfile() needs a ring width above 0 mm.');
+        }
+        const binU = sensor.sizeMm[0] / readout.binsU;
+        const binV = sensor.sizeMm[1] / readout.binsV;
+        const rings = Math.max(1, Math.floor(Math.min(sensor.sizeMm[0], sensor.sizeMm[1]) / 2 / ringMm));
+        const sum = new Float64Array(rings);
+        const variance = new Float64Array(rings);
+        const count = new Float64Array(rings);
+        for (let v = 0; v < readout.binsV; v++) {
+            for (let u = 0; u < readout.binsU; u++) {
+                const radius = Math.hypot((u + 0.5) * binU - sensor.sizeMm[0] / 2, (v + 0.5) * binV - sensor.sizeMm[1] / 2);
+                const ring = Math.floor(radius / ringMm);
+                if (ring >= rings) {
+                    continue;
+                }
+                const bin = v * readout.binsU + u;
+                const lux = readout.lux[bin];
+                const error = Number.isFinite(readout.relativeError[bin]) ? readout.relativeError[bin] * lux : 0;
+                sum[ring] += lux;
+                variance[ring] += error * error;
+                count[ring]++;
+            }
+        }
+        const profile: RadialProfile = { radiusMm: [], lux: [], luxSigma: [] };
+        for (let ring = 0; ring < rings; ring++) {
+            if (count[ring] === 0) {
+                continue;
+            }
+            profile.radiusMm.push((ring + 0.5) * ringMm);
+            profile.lux.push(sum[ring] / count[ring]);
+            profile.luxSigma.push(Math.sqrt(variance[ring]) / count[ring]);
+        }
+        return profile;
+    },
+    /**
+     * The edge of a lit spot: the radii where the profile first falls below
+     * `high` and then below `low` of its centre value (linear between
+     * rings), and their difference, the penumbra width. The centre value is
+     * the mean of the innermost `centreRings` rings. NaN when the profile
+     * never falls that far.
+     */
+    edgeWidth(profile: RadialProfile, options: { high?: number; low?: number; centreRings?: number } = {}): EdgeWidth {
+        const high = options.high ?? 0.9;
+        const low = options.low ?? 0.1;
+        const centreRings = Math.max(1, Math.min(options.centreRings ?? 3, profile.lux.length));
+        const centreLux = profile.lux.slice(0, centreRings).reduce((total, value) => total + value, 0) / centreRings;
+        const crossing = (fraction: number): number => {
+            const level = fraction * centreLux;
+            for (let ring = 1; ring < profile.lux.length; ring++) {
+                if (profile.lux[ring] < level) {
+                    const a = profile.lux[ring - 1];
+                    const b = profile.lux[ring];
+                    const f = a === b ? 0 : (a - level) / (a - b);
+                    return profile.radiusMm[ring - 1] + f * (profile.radiusMm[ring] - profile.radiusMm[ring - 1]);
+                }
+            }
+            return Number.NaN;
+        };
+        const innerMm = crossing(high);
+        const outerMm = crossing(low);
+        return { centreLux, innerMm, outerMm, widthMm: outerMm - innerMm };
     },
 };
 

@@ -52,6 +52,13 @@ export interface CheckResult {
     deviationSigma: number;
 }
 
+export interface ResultValue {
+    label: string;
+    unit: string;
+    value: number;
+    sigma: number | null;
+}
+
 export interface StudyOption {
     id: string;
     title: string;
@@ -97,6 +104,9 @@ export interface LightSessionState {
     checks: CheckResult[];
     /** Set when the study's checks() threw; tracing goes on. */
     checksError: string | null;
+    /** The study's reported figures (results()), and the error when it threw. */
+    results: ResultValue[];
+    resultsError: string | null;
     /** The world's sensors, as built. */
     sensors: SensorSpec[];
     /** The sensor the panel shows (and whose plane carries the viewport map). */
@@ -184,6 +194,8 @@ export class LightSession {
             scale: 'linear',
             checks: [],
             checksError: null,
+            results: [],
+            resultsError: null,
             sensors: [],
             selectedSensorId: null,
             suite: null,
@@ -522,6 +534,7 @@ export class LightSession {
             `# emitted_in_band_w = ${this.emission?.inBandW ?? 0}`,
             `# emitted_lm = ${this.emission?.luminousLm ?? 0}`,
             `# sensor = ${JSON.stringify(sensor)}`,
+            ...this.state.results.map((result) => `# result = ${result.label}: ${result.value}${result.sigma !== null ? ` ± ${result.sigma}` : ''} ${result.unit}`.trimEnd()),
         ];
         if (readout.kind === 'plane' && sensor.kind === 'plane') {
             lines.push('u_mm,v_mm,lux,relative_error');
@@ -568,7 +581,7 @@ export class LightSession {
         if (!definition) {
             this.studyError = this.study ? `Study '${this.study.id}': ${this.study.error ?? 'not loaded.'}` : 'No light studies were found.';
             this.dropWorld();
-            this.publish({ status: 'error', message: this.studyError, paramSpecs: [], params: {}, overriddenKeys: [], checks: [] });
+            this.publish({ status: 'error', message: this.studyError, paramSpecs: [], params: {}, overriddenKeys: [], checks: [], results: [] });
             return;
         }
         const overrides = this.activeOverrides();
@@ -592,7 +605,7 @@ export class LightSession {
         } catch (error) {
             this.studyError = `studies/${this.study?.id}: build() ${error instanceof Error ? error.message : String(error)}`;
             this.dropWorld();
-            this.publish({ status: 'error', message: this.studyError, checks: [] });
+            this.publish({ status: 'error', message: this.studyError, checks: [], results: [] });
             return;
         }
         this.studyError = null;
@@ -626,7 +639,7 @@ export class LightSession {
         } catch (error) {
             this.studyError = `studies/${this.study?.id}: ${error instanceof Error ? error.message : String(error)}`;
             this.dropWorld();
-            this.publish({ status: 'error', message: this.studyError, checks: [] });
+            this.publish({ status: 'error', message: this.studyError, checks: [], results: [] });
             return;
         }
         const selected = world.sensors.some((sensor) => sensor.id === this.state.selectedSensorId)
@@ -726,7 +739,7 @@ export class LightSession {
         this.pixels = null;
         this.overlayKey = '';
         this.tracer?.clearMap();
-        this.publish({ readout: null, sensors: [], emission: null, photonsPerSecond: 0, checksError: null, mapVersion: this.state.mapVersion + 1 });
+        this.publish({ readout: null, sensors: [], emission: null, photonsPerSecond: 0, checksError: null, results: [], resultsError: null, mapVersion: this.state.mapVersion + 1 });
     }
 
     private resetAccumulation(): void {
@@ -749,6 +762,8 @@ export class LightSession {
             readout: null,
             checks: [],
             checksError: null,
+            results: [],
+            resultsError: null,
             photonsPerSecond: 0,
             status: this.currentStatus(),
             message: this.statusMessage(),
@@ -863,6 +878,7 @@ export class LightSession {
             readout,
             photonsPerSecond: accumulator.photons / elapsedS,
             ...this.runChecks(readout, world),
+            ...this.runResults(readout, world),
             status: this.currentStatus(),
             message: this.statusMessage(),
         });
@@ -883,6 +899,33 @@ export class LightSession {
         }
         this.overlayKey = '';
         this.publish({ mapVersion: this.state.mapVersion + 1 });
+    }
+
+    /** The study's reported figures (benchmarks). */
+    private runResults(readout: WorldReadout, world: LightWorld): Pick<LightSessionState, 'results' | 'resultsError'> {
+        const results = this.study?.definition?.results;
+        if (!results || !this.emission) {
+            return { results: [], resultsError: null };
+        }
+        try {
+            const values = results({ params: { ...this.state.params }, world, readout, emission: this.emission });
+            if (!Array.isArray(values)) {
+                return { results: [], resultsError: 'results() must return an array.' };
+            }
+            return {
+                results: values
+                    .filter((value) => value && typeof value.value === 'number')
+                    .map((value) => ({
+                        label: String(value.label),
+                        unit: String(value.unit ?? ''),
+                        value: value.value,
+                        sigma: typeof value.sigma === 'number' && Number.isFinite(value.sigma) ? value.sigma : null,
+                    })),
+                resultsError: null,
+            };
+        } catch (error) {
+            return { results: [], resultsError: `results(): ${error instanceof Error ? error.message : String(error)}` };
+        }
     }
 
     /** The study's own checks (validation studies), judged in units of σ. */

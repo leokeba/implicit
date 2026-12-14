@@ -345,6 +345,25 @@
             {/if}
         </section>
 
+        {#if view.results.length > 0 || view.resultsError}
+            <section class="inspector-group">
+                <h3>Results</h3>
+                {#if view.resultsError}
+                    <p class="light-error" role="alert">{view.resultsError}</p>
+                {/if}
+                <table class="light-events">
+                    <tbody>
+                        {#each view.results as result}
+                            <tr>
+                                <th scope="row">{result.label}</th>
+                                <td>{Number.isFinite(result.value) ? result.value.toPrecision(4) : '–'}{result.sigma !== null && Number.isFinite(result.value) ? ` ± ${result.sigma.toPrecision(2)}` : ''} {result.unit}</td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+            </section>
+        {/if}
+
         {#if view.checks.length > 0 || view.checksError}
             <section class="inspector-group">
                 <h3>Checks</h3>
