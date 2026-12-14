@@ -10,6 +10,9 @@ import type { AnimationParams, RaymarchParams, ViewportParams } from './core/ren
 import { hashString } from './core/script-host';
 import { SHAPE_SLOT_ARRAY } from './core/gl/shape-slots';
 import { measureSceneBound, measureSceneParity, type ParityOptions, type ParityReport } from './core/shape/parity';
+import { buildShapeFeatureList, type ShapeFeatureList } from './core/shape/features';
+import { getShapeProgramRecord } from './core/scene-manifest';
+import type { ShaderReloadResult } from './core/renderer';
 import type { CurvePoint } from './core/curves';
 import { resolveSceneConfiguration } from './core/scene-configuration';
 import { SceneGeometryFeed, SceneGeometryLibrary, type SceneGeometryForm } from './core/scene-geometry';
@@ -23,6 +26,7 @@ import {
     getAvailableScenes,
     getSceneBundles,
     getActiveSceneGeneratedGlsl,
+    getActiveScenePickSteps,
     getSceneControlDefinitions,
     getSceneFieldDefinitions,
     getSceneRegistryVersion,
@@ -118,6 +122,12 @@ export class StudioController {
     private resolvedCurvePoints: Record<string, CurvePoint[]>;
     /** Curve points being dragged, ahead of the manifest until the edit is written. */
     private curveDrafts: Record<string, CurvePoint[]>;
+    /** Shape-program slot values being dragged in the feature list, ahead of scene.ts. */
+    private slotDrafts: Record<number, number> = {};
+    /** Whether the viewport draws the pick variant (the Shape tab is open). */
+    private shapePicking = false;
+    /** Feature-list selection and hover, by step name, tinted in the viewport while picking. */
+    private shapeMarks: { selected: string | null; hovered: string | null } = { selected: null, hovered: null };
 
     constructor() {
         this.renderer = new Renderer();
@@ -228,6 +238,7 @@ export class StudioController {
                 max: curve.max,
                 points: (this.resolvedCurvePoints[curve.key] ?? curve.points).map(([t, value]): CurvePoint => [t, value]),
             })),
+            shapeFeatures: this.getShapeFeatures(),
         };
     }
 
@@ -336,6 +347,8 @@ export class StudioController {
         const previousOverrides = this.overrides;
         this.overrides = { ...emptyOverrides(), ...(overrides ?? {}) } as SceneOverrides;
         this.curveDrafts = {};
+        this.slotDrafts = {};
+        this.shapeMarks = { selected: null, hovered: null };
         this.cachedBaseToolpath = null;
         this.preview.setToolpathData(null);
         this.resolveConfiguration();
@@ -536,6 +549,86 @@ export class StudioController {
         this.resolveConfiguration();
     }
 
+    /** Shows dragged shape-program numbers live (slots only) until the edit is written to scene.ts. */
+    public previewSlots(values: Record<number, number>): void {
+        this.slotDrafts = { ...this.slotDrafts, ...values };
+        this.resolveConfiguration();
+    }
+
+    public clearSlotDrafts(): void {
+        if (Object.keys(this.slotDrafts).length === 0) {
+            return;
+        }
+        this.slotDrafts = {};
+        this.resolveConfiguration();
+    }
+
+    /** The active scene's feature list, or null for a GLSL scene. */
+    public getShapeFeatures(): ShapeFeatureList | null {
+        const record = getShapeProgramRecord(getActiveSceneManifest());
+        return record ? buildShapeFeatureList(record) : null;
+    }
+
+    /**
+     * Switches the viewport to the pick variant of a shape program (or back).
+     * The variant compiles on the first switch, not with every edit.
+     */
+    public async setShapePicking(enabled: boolean): Promise<ShaderReloadResult> {
+        this.shapePicking = enabled;
+        const result = await this.renderer.setPickEnabled(enabled);
+        this.pushShapeMarks();
+        return result;
+    }
+
+    public setShapeMarks(selected: string | null, hovered: string | null): void {
+        this.shapeMarks = { selected, hovered };
+        this.pushShapeMarks();
+    }
+
+    /**
+     * Calls `onPick` with the step under a viewport click: its name, or null
+     * when the surface there belongs to no named shape step (or nothing was hit).
+     */
+    public setShapePickHandler(onPick: ((step: string | null, hit: boolean) => void) | null): void {
+        this.renderer.setClickHandler(onPick
+            ? (x, y) => {
+                const result = this.shapePicking ? this.renderer.pickAt(x, y) : null;
+                if (!result) {
+                    return;
+                }
+                const steps = getActiveScenePickSteps()?.steps ?? [];
+                onPick(result.step >= 0 ? steps[result.step] ?? null : null, result.hit);
+            }
+            : null);
+    }
+
+    /** Marks per pick index: a marked step and every named shape step below it. */
+    private pushShapeMarks(): void {
+        if (!this.shapePicking) {
+            return;
+        }
+        let pick: ReturnType<typeof getActiveScenePickSteps>;
+        try {
+            pick = getActiveScenePickSteps();
+        } catch (error) {
+            console.error('[shape] The pick variant failed to compile.', error);
+            return;
+        }
+        if (!pick) {
+            return;
+        }
+        const marks = pick.steps.map(() => 0);
+        const mark = (name: string | null, bit: number): void => {
+            const index = name ? pick.steps.indexOf(name) : -1;
+            for (const below of index >= 0 ? pick.descendants[index] : []) {
+                marks[below] |= bit;
+            }
+        };
+        mark(this.shapeMarks.hovered, 1);
+        mark(this.shapeMarks.selected, 2);
+        this.renderer.setPickMarks(marks);
+    }
+
     public resetStepParamOverride(stepIndex: number, key: string): void {
         const stepOverrides = { ...(this.overrides.stepParams[stepIndex] ?? {}) };
         delete stepOverrides[key];
@@ -716,7 +809,7 @@ export class StudioController {
             manifest,
             printerModels: this.printerModels,
             filamentProfiles: this.filamentProfiles,
-            overrides: { ...this.overrides, curves: this.curveDrafts },
+            overrides: { ...this.overrides, curves: this.curveDrafts, slots: this.slotDrafts },
         });
         this.preprocessError = configuration.preprocessError;
         this.resolvedCurvePoints = configuration.curvePoints;
@@ -760,6 +853,7 @@ export class StudioController {
         });
         const controlDefinitions = getSceneControlDefinitions();
         this.renderer.setSceneControlState(controlDefinitions, this.resolvedUniformValues);
+        this.pushShapeMarks();
         this.slicer.setSceneControlState(controlDefinitions, this.resolvedUniformValues);
         this.renderer.setSceneSlicerUniformState({
             minY: this.resolvedSettings.minY,

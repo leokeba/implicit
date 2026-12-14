@@ -28,6 +28,11 @@ export interface SceneConfigurationOverrides {
      * dragged; ignored unless they keep the manifest's point count.
      */
     curves?: Record<string, CurvePoint[]>;
+    /**
+     * Shape-program slot values (by slot index) that stand in for scene.ts's
+     * while a literal is being dragged in the feature list.
+     */
+    slots?: Record<number, number>;
 }
 
 export interface SceneConfigurationInput {
@@ -108,7 +113,8 @@ export function resolveSceneConfiguration(input: SceneConfigurationInput): Scene
     // A shape program's numbers, as written in scene.ts (`uShapeSlots.<i>`).
     const slotValues: Record<string, number> = {};
     for (const slot of getShapeProgram(manifest)?.slots ?? []) {
-        slotValues[shapeSlotKey(slot.index)] = slot.value;
+        const draft = overrides.slots?.[slot.index];
+        slotValues[shapeSlotKey(slot.index)] = typeof draft === 'number' && Number.isFinite(draft) ? draft : slot.value;
     }
 
     const resolved = resolveVaseSettings({ ...settings, ...preprocessSlicer, ...overrides.slicer });

@@ -43,7 +43,8 @@
     } from './ui/inspector-schema';
     import { createPostprocessDocument } from './ui/postprocess-documents';
     import { createPostprocessDocumentSet, createSceneDocumentSet, hasUnsavedSceneEdits, isSceneBundleEqual } from './ui/documents';
-    import { planCommitToSource, planCurveEdit, type CommitToSourcePlan, type CommitToSourceScope } from './app/commit-to-source';
+    import { planCommitToSource, planCurveEdit, planLiteralEdit, type CommitToSourcePlan, type CommitToSourceScope } from './app/commit-to-source';
+    import type { ShapePanelHandlers, ShapePanelState } from './ui/shape-panel';
     import type { CurvePoint } from './core/curves';
     import {
         bundledWorkspaceBackend,
@@ -132,6 +133,11 @@
     let postprocessStatus = $state('Postprocess scripts ready.');
     let activePostprocessScriptId = $state(postprocessDocs.current().documents[0]?.id ?? '');
     let editorDocumentMode: 'scene' | 'postprocess' = $state('scene');
+    /** Feature-list selection and hover (shape programs), by step name. */
+    let shapeSelected: string | null = $state(null);
+    let shapeHovered: string | null = $state(null);
+    /** A span for the code editor to select and scroll to; the nonce makes a repeat reveal count. */
+    let editorReveal: { fileName: string; start: number; end: number; nonce: number } | null = $state(null);
     let postprocessAutoUpdate = $state(false);
 
     // Session overrides per scene, persisted in the runtime snapshot.
@@ -501,7 +507,7 @@
     }
 
     async function selectTab(tabId: ControlTabId): Promise<void> {
-        if (tabId === 'scene') {
+        if (tabId === 'scene' || tabId === 'shape') {
             editorDocumentMode = 'scene';
         } else if (tabId === 'postprocess') {
             editorDocumentMode = 'postprocess';
@@ -1380,6 +1386,75 @@
         }
     }
 
+    /**
+     * Shows a step's declaration in the code editor: always when `open`,
+     * otherwise only when the editor is already showing.
+     */
+    async function revealShapeStep(name: string, open: boolean): Promise<void> {
+        const features = config.shapeFeatures;
+        const feature = features?.features.find((candidate) => candidate.name === name);
+        if (!features || !feature) {
+            return;
+        }
+        const editorShowing = showEditorColumn
+            || (layoutMode !== 'wide' && showSidePanel && $workspace.dockPane === 'editor');
+        if (!editorShowing && !open) {
+            return;
+        }
+        if (open) {
+            revealEditor();
+        }
+        editorDocumentMode = 'scene';
+        activeSceneFileName = features.fileName;
+        await tick();
+        editorReveal = { fileName: features.fileName, start: feature.span.start, end: feature.span.end, nonce: (editorReveal?.nonce ?? 0) + 1 };
+    }
+
+    async function commitShapeLiteral(...[target, value, step]: Parameters<ShapePanelHandlers['commitLiteral']>): Promise<void> {
+        const planned = planLiteralEdit(activeSceneBundle, config.shapeFeatures, target, value, step);
+        if (!planned.ok) {
+            studio.clearSlotDrafts();
+            status.setWorkspaceStatus(planned.reason);
+            return;
+        }
+        await applyManifestEdit(planned.plan, () => studio.clearSlotDrafts());
+    }
+
+    const shapeHandlers: ShapePanelHandlers = {
+        select: (name, reveal) => {
+            shapeSelected = name;
+            if (name && reveal) {
+                void revealShapeStep(name, false);
+            }
+        },
+        hover: (name) => {
+            shapeHovered = name;
+        },
+        previewLiteral: (slots, value) => {
+            if (slots.length > 0) {
+                studio.previewSlots(Object.fromEntries(slots.map((slot) => [slot, value])));
+            }
+        },
+        commitLiteral: commitShapeLiteral,
+        cancelPreview: () => studio.clearSlotDrafts(),
+        showCode: (name) => revealShapeStep(name, true),
+        resetUniform: (key) => resetFieldOverride('uniform', key),
+        commitUniform: (key) => commitFieldToSource('uniform', key),
+    };
+
+    /** A click on the model while the Shape tab is open selects the step that owns the surface there. */
+    function handleShapePick(step: string | null, hit: boolean): void {
+        if (!shapePanelOpen) {
+            return;
+        }
+        shapeSelected = step;
+        if (step) {
+            void revealShapeStep(step, false);
+        } else if (hit) {
+            status.setWorkspaceStatus('That surface comes from code outside any named shape step.');
+        }
+    }
+
     const inspectorHandlers: InspectorSchemaHandlers = {
         commitViewMode,
         commitScene,
@@ -1562,6 +1637,7 @@
                 }
 
                 studio.init();
+                studio.setShapePickHandler(handleShapePick);
                 printerTarget = readPrinterTarget();
                 if (!isPrinterConfigured(printerTarget)) {
                     await applyPrinterModelConnectionDefaults($studioState.config.settings.printerModelId);
@@ -1692,9 +1768,51 @@
         // The shared side panel closes as a whole; only the wide layout's
         // dedicated editor column has its own close button.
         onClose: layoutMode === 'wide' ? toggleEditor : null,
+        reveal: editorDocumentMode === 'scene' ? editorReveal : null,
     }));
     const showEditorColumn = $derived(layoutMode === 'wide' && $workspace.editorVisible && !viewerFullscreen);
     const showSidePanel = $derived(!$workspace.inspectorCollapsed && !viewerFullscreen);
+
+    const shapeState: ShapePanelState | null = $derived(config.shapeFeatures
+        ? {
+            features: config.shapeFeatures,
+            selected: shapeSelected,
+            hovered: shapeHovered,
+            uniformControls: config.uniformControls,
+            uniformValues: config.uniformValues,
+            overriddenUniformKeys: config.overriddenUniformKeys,
+        }
+        : null);
+    // The viewport draws the pick variant only while the Shape tab is open. It
+    // stays asked for while a GLSL scene shows the Scene tab in its place
+    // (GLSL scenes have no variant), so switching back costs no extra compile.
+    const shapePanelOpen = $derived.by(() => $workspace.activeTab === 'shape'
+        && showSidePanel
+        && (workbench === 'light' ? lightPane === 'scene' : layoutMode === 'wide' || $workspace.dockPane === 'inspector'));
+
+    $effect(() => {
+        const open = shapePanelOpen;
+        void studio.setShapePicking(open).then((result) => {
+            if (!result.ok && !result.superseded) {
+                status.setShaderStatus('error', `Pick shader: ${result.message}`);
+            }
+        });
+    });
+
+    $effect(() => {
+        studio.setShapeMarks(shapeSelected, shapeHovered);
+    });
+
+    // A selection the program no longer has (renamed, deleted, another scene) is dropped.
+    $effect(() => {
+        const features = config.shapeFeatures?.features ?? [];
+        if (shapeSelected !== null && !features.some((feature) => feature.name === shapeSelected)) {
+            shapeSelected = null;
+        }
+        if (shapeHovered !== null && !features.some((feature) => feature.name === shapeHovered)) {
+            shapeHovered = null;
+        }
+    });
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
@@ -1786,7 +1904,7 @@
                         </div>
                     </div>
                     {#if lightPane === 'scene'}
-                        <InspectorPanel activeTab={$workspace.activeTab} state={inspectorState} handlers={inspectorHandlers} onSelectTab={selectTab} />
+                        <InspectorPanel activeTab={$workspace.activeTab} state={inspectorState} handlers={inspectorHandlers} onSelectTab={selectTab} {shapeState} {shapeHandlers} />
                     {:else if lightMode && lightSession}
                         {@const LightPanel = lightMode.LightPanel}
                         <LightPanel session={lightSession} />
@@ -1803,7 +1921,7 @@
                         </div>
                     {/if}
                     {#if layoutMode === 'wide' || $workspace.dockPane === 'inspector'}
-                        <InspectorPanel activeTab={$workspace.activeTab} state={inspectorState} handlers={inspectorHandlers} onSelectTab={selectTab} />
+                        <InspectorPanel activeTab={$workspace.activeTab} state={inspectorState} handlers={inspectorHandlers} onSelectTab={selectTab} {shapeState} {shapeHandlers} />
                     {:else}
                         <DocumentEditorPanel {...documentEditorProps} />
                     {/if}

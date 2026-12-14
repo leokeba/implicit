@@ -1,3 +1,4 @@
+import type { ShapeFeatureList } from '../core/shape/features';
 import type { CurveInterpolation, CurvePoint } from '../core/curves';
 import type { FilamentProfile } from '../core/filament-profiles';
 import type { PrinterModel } from '../core/printer-models';
@@ -72,6 +73,8 @@ export interface SceneConfigView {
     /** Uniforms preprocess() sets: their manifest default never shows, so it cannot be committed to. */
     preprocessUniformKeys: string[];
     curves: SceneCurveView[];
+    /** The shape program's feature list; null for a GLSL scene. Shared, never mutated. */
+    shapeFeatures: ShapeFeatureList | null;
 }
 
 /** A manifest curve with the points in effect (a drag's draft, else the file's). */

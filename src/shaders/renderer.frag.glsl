@@ -19,8 +19,16 @@ __ENVIRONMENT_GLSL__
 
 __MATERIALS_GLSL__
 
+__PICK_GLSL__
+
 void main() {
-    vec2 uv = (gl_FragCoord.xy / uResolution.xy) * 2.0 - 1.0;
+#ifdef IMPLICIT_PICK
+    // Pick readback draws one pixel standing in for the canvas pixel uPickPixel.
+    vec2 fragCoord = uPickMode == 1 ? uPickPixel : gl_FragCoord.xy;
+#else
+    vec2 fragCoord = gl_FragCoord.xy;
+#endif
+    vec2 uv = (fragCoord / uResolution.xy) * 2.0 - 1.0;
 
     vec3 ro = uCameraPos;
     vec3 target = uCameraTarget;
@@ -36,10 +44,26 @@ void main() {
     vec3 hitPos = vec3(0.0);
     float t = raymarch(ro, rd, hitPos);
 
+#ifdef IMPLICIT_PICK
+    int pickedStep = t > 0.0 ? mapSceneStep(hitPos) : -1;
+    if (uPickMode == 1) {
+        // Red: the pick index + 1 (0 for an unnamed surface), green: whether the ray hit.
+        fragColor = vec4(float(pickedStep + 1) / 255.0, t > 0.0 ? 1.0 : 0.0, 0.0, 1.0);
+        return;
+    }
+#endif
+
     vec3 color;
     if (t > 0.0) {
         vec3 normal = estimateNormal(hitPos);
         color = shadeByMode(uViewMode, hitPos, normal, rd);
+#ifdef IMPLICIT_PICK
+        float mark = pickMark(pickedStep);
+        float hovered = mod(mark, 2.0);
+        float selected = step(1.5, mark);
+        color = mix(color, vec3(1.0, 0.58, 0.16), 0.45 * selected);
+        color = mix(color, vec3(0.35, 0.75, 1.0), 0.3 * hovered);
+#endif
     } else {
         if (uViewMode == 2) {
             color = sampleEnvironment(rd);

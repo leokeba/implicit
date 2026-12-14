@@ -34,6 +34,27 @@
     export let onSwitchDocument: () => void | Promise<void>;
     /** Null where the surrounding panel owns closing (the shared side panel). */
     export let onClose: (() => void) | null = null;
+    /** Selects and scrolls to a span of `documentFileName`; a new nonce repeats it. */
+    export let reveal: { fileName: string; start: number; end: number; nonce: number } | null = null;
+
+    let view: EditorView | null = null;
+    let revealedNonce = 0;
+
+    $: applyReveal(view, reveal, documentFileName);
+
+    function applyReveal(editor: EditorView | null, request: typeof reveal, fileName: string | null): void {
+        if (!editor || !request || request.nonce === revealedNonce || request.fileName !== fileName) {
+            return;
+        }
+        revealedNonce = request.nonce;
+        const length = editor.state.doc.length;
+        const start = Math.min(request.start, length);
+        const end = Math.min(request.end, length);
+        editor.dispatch({
+            selection: { anchor: start, head: end },
+            effects: EditorView.scrollIntoView(start, { y: 'center' }),
+        });
+    }
 
     const editorThemeStyles = {
         '&': {
@@ -208,6 +229,7 @@
                 tabSize={4}
                 styles={editorThemeStyles}
                 onchange={onChangeSource}
+                onready={(editor) => { view = editor; }}
             />
         </div>
     {:else}

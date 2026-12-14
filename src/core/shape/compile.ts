@@ -11,6 +11,11 @@
  * - Fields read the point of the shape that uses them, after every domain
  *   operation above it; `world()` reads the scene point. Every generated
  *   shape function takes both (`_p`, `_w`).
+ * - The pick variant (`{ pick: true }`) is the same code with the winner of
+ *   every `min`/`max` tracked: each shape step's function leaves in
+ *   `_pickStep` the deepest named shape step whose surface won, and
+ *   `int mapSceneStep(vec3 p)` returns it. Its slots are the normal
+ *   program's, so both bind the same values.
  */
 
 import { buildCurveFunctionGlsl, CURVE_GLSL_HELPERS, type CurveInterpolation } from '../curves';
@@ -45,6 +50,15 @@ export interface ShapeSlot {
 export interface ShapeUniform {
     key: string;
     spec: UniformSpec;
+}
+
+/** The pick variant: the program's GLSL with winner tracking, plus `mapSceneStep`. */
+export interface CompiledShapePickProgram {
+    glsl: string;
+    /** Named shape steps by the index `mapSceneStep` returns. */
+    steps: string[];
+    /** For each pick index, the pick indices of the named shape steps below it (itself included). */
+    descendants: number[][];
 }
 
 export interface CompiledShapeProgram {
@@ -91,7 +105,10 @@ class Body {
     private readonly names = new Set<string>();
     private counter = 0;
 
-    public local(type: 'float' | 'vec2' | 'vec3', expression: string, prefix = '_l'): string {
+    /** Pick variant: the `_pickStep` value that goes with a shape distance local. */
+    public readonly ids = new Map<string, string>();
+
+    public local(type: 'float' | 'vec2' | 'vec3' | 'int', expression: string, prefix = '_l'): string {
         const name = `${prefix}${++this.counter}`;
         this.lines.push(`    ${type} ${name} = ${expression};`);
         return name;
@@ -125,7 +142,19 @@ class Body {
 }
 
 export function compileShapeProgram(input: ShapeProgramInput): CompiledShapeProgram {
-    return new ShapeCompiler(input).compile();
+    return new ShapeCompiler(input, false).compile();
+}
+
+/** The pick variant of `program` (compiled from the same input), for the viewport's picking. */
+export function compileShapePickProgram(input: ShapeProgramInput, program: CompiledShapeProgram): CompiledShapePickProgram {
+    const compiler = new ShapeCompiler(input, true);
+    const pick = compiler.compile();
+    const sameSlots = pick.slots.length === program.slots.length
+        && pick.slots.every((slot, index) => slot.step === program.slots[index].step && slot.path === program.slots[index].path);
+    if (!sameSlots) {
+        throw new Error('The pick variant of the shape program allocated different slots (a compiler bug).');
+    }
+    return { glsl: pick.glsl, steps: compiler.pickStepNames(), descendants: compiler.pickDescendants() };
 }
 
 class ShapeCompiler {
@@ -138,8 +167,35 @@ class ShapeCompiler {
     private readonly output: string[] = [];
     private readonly slots: ShapeSlot[] = [];
     private readonly uniforms: ShapeUniform[] = [];
+    /** Pick variant: named shape steps in pick-index order. */
+    private readonly pickNodes: ShapeNode[] = [];
 
-    public constructor(private readonly input: ShapeProgramInput) {}
+    public constructor(private readonly input: ShapeProgramInput, private readonly pick: boolean) {}
+
+    public pickStepNames(): string[] {
+        return this.pickNodes.map((node) => this.stepNames.get(node) as string);
+    }
+
+    public pickDescendants(): number[][] {
+        const indexOf = new Map(this.pickNodes.map((node, index) => [node, index]));
+        return this.pickNodes.map((root) => {
+            const found = new Set<number>();
+            const seen = new Set<ShapeNode>();
+            const visit = (node: ShapeNode): void => {
+                if (seen.has(node) || node.kind !== 'shape') {
+                    return;
+                }
+                seen.add(node);
+                const index = indexOf.get(node);
+                if (index !== undefined) {
+                    found.add(index);
+                }
+                forEachChild(node.args, visit);
+            };
+            visit(root);
+            return [...found].sort((a, b) => a - b);
+        });
+    }
 
     public compile(): CompiledShapeProgram {
         this.nameSteps();
@@ -150,7 +206,14 @@ class ShapeCompiler {
 
         const mapBody = new Body();
         const distance = this.emit(this.input.shape, { p: '_p', w: '_p' }, mapBody, { owner: this.ownerOf(this.input.shape), path: '' });
+        if (this.pick) {
+            mapBody.lines.push(`    _pickStep = ${this.idOf(mapBody, distance)};`);
+        }
         this.output.push(renderFunction('float mapScene(vec3 _p)', mapBody, distance));
+        if (this.pick) {
+            this.output.unshift('int _pickStep = -1;');
+            this.output.push('int mapSceneStep(vec3 _p) {\n    mapScene(_p);\n    return _pickStep;\n}');
+        }
 
         const fieldFunctions: Record<string, string> = {};
         for (const { key, field } of this.input.fields) {
@@ -251,7 +314,13 @@ class ShapeCompiler {
         }
         if (node.kind === 'shape') {
             const call = `${this.ensureFunction(node)}(${frame.p}, ${frame.w})`;
-            return body.cached(call, () => body.local('float', call));
+            return body.cached(call, () => {
+                const distance = body.local('float', call);
+                if (this.pick) {
+                    body.ids.set(distance, body.local('int', '_pickStep', '_k'));
+                }
+                return distance;
+            });
         }
         const step = this.stepNames.get(node);
         const key = `${this.nodeId(node)}|${frame.p}|${frame.w}|${q ?? ''}`;
@@ -272,10 +341,32 @@ class ShapeCompiler {
         const name = this.uniqueName(`s_${sanitize(step ?? node.op)}`);
         this.functionNames.set(node, name);
 
+        // A named step's pick index is taken before its children's, so parents read first.
+        const self = this.pick && step ? this.pickNodes.push(node) - 1 : null;
         const body = new Body();
         const value = this.emitInline(node, { p: '_p', w: '_w' }, body, { owner: step ?? name, path: '' });
+        if (this.pick) {
+            const id = this.idOf(body, value);
+            body.lines.push(self === null || id === '-1'
+                ? `    _pickStep = ${self ?? id};`
+                : `    _pickStep = ${id} >= 0 ? ${id} : ${self};`);
+        }
         this.output.push(renderFunction(`float ${name}(vec3 _p, vec3 _w)`, body, value));
         return name;
+    }
+
+    /** Pick variant: a shape distance as a local carrying its winner's id; the normal variant returns it as is. */
+    private tag(body: Body, distance: string, id: string): string {
+        if (!this.pick) {
+            return distance;
+        }
+        const local = body.ids.has(distance) ? distance : body.local('float', distance);
+        body.ids.set(local, id);
+        return local;
+    }
+
+    private idOf(body: Body, distance: string): string {
+        return body.ids.get(distance) ?? '-1';
     }
 
     /** A number argument: a slot, or a field evaluated at `frame`. */
@@ -322,6 +413,11 @@ class ShapeCompiler {
     }
 
     private emitInline(node: ShapeNode, frame: Frame, body: Body, site: Site, q?: string): string {
+        const value = this.emitOp(node, frame, body, site, q);
+        return node.kind === 'shape' && !body.ids.has(value) ? this.tag(body, value, '-1') : value;
+    }
+
+    private emitOp(node: ShapeNode, frame: Frame, body: Body, site: Site, q?: string): string {
         const a = node.args;
         const n = (value: unknown, path: string): string => this.num(value, frame, body, site, path);
         const options = (index: number): Record<string, unknown> => (a[index] ?? {}) as Record<string, unknown>;
@@ -438,22 +534,43 @@ class ShapeCompiler {
                 return this.emit(a[0] as ShapeNode, { p: moved, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
             }
             case 'union':
-                return a.map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(index)) }))
-                    .reduce((left, right) => `min(${left}, ${right})`);
-            case 'subtract':
-                return a.map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(index)) }))
-                    .reduce((left, right) => `max(${left}, -${right})`);
+            case 'subtract': {
+                const distances = a.map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(index)) }));
+                const combine = node.op === 'union'
+                    ? (left: string, right: string) => `min(${left}, ${right})`
+                    : (left: string, right: string) => `max(${left}, -${right})`;
+                if (!this.pick) {
+                    return distances.reduce(combine);
+                }
+                // The winner: the nearer shape of a union, the cutter where it cuts.
+                let distance = distances[0];
+                let id = this.idOf(body, distance);
+                for (const next of distances.slice(1)) {
+                    const wins = node.op === 'union' ? `${next} < ${distance}` : `-${next} > ${distance}`;
+                    const nextId = body.local('int', `${wins} ? ${this.idOf(body, next)} : ${id}`, '_k');
+                    distance = body.local('float', combine(distance, next));
+                    id = nextId;
+                }
+                body.ids.set(distance, id);
+                return distance;
+            }
             case 'displace': {
                 const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
-                return `(${distance} + ${n(a[1], '1')})`;
+                return this.tag(body, `(${distance} + ${n(a[1], '1')})`, this.idOf(body, distance));
             }
             case 'clipY': {
                 const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
                 const clip = options(1);
-                if ('halfHeight' in clip) {
-                    return `max(${distance}, abs(${p}.y) - ${n(clip.halfHeight, '1.halfHeight')})`;
+                const plane = 'halfHeight' in clip
+                    ? `abs(${p}.y) - ${n(clip.halfHeight, '1.halfHeight')}`
+                    : `max(${n(clip.min, '1.min')} - ${p}.y, ${p}.y - ${n(clip.max, '1.max')})`;
+                if (!this.pick) {
+                    return `max(${distance}, ${plane})`;
                 }
-                return `max(${distance}, max(${n(clip.min, '1.min')} - ${p}.y, ${p}.y - ${n(clip.max, '1.max')}))`;
+                // The cut faces belong to the step that clips.
+                const planeLocal = body.local('float', plane);
+                const id = body.local('int', `${distance} >= ${planeLocal} ? ${this.idOf(body, distance)} : -1`, '_k');
+                return this.tag(body, `max(${distance}, ${planeLocal})`, id);
             }
 
             // 2D shapes ------------------------------------------------------

@@ -171,6 +171,30 @@ export function setManifestCurvePoints(options: {
 }
 
 /**
+ * Replaces one number literal at a known span (from the shape program's
+ * source analysis), refusing when the text there is no longer `expected`:
+ * the file changed since the span was read.
+ */
+export function setNumberLiteral(options: {
+    source: string;
+    fileName: string;
+    span: SourceSpan;
+    expected: string;
+    value: number;
+    /** Resolution of the edit; sets how many decimals the literal gets. */
+    step?: number;
+}): SourceEditResult {
+    const { source, fileName, span, expected, value } = options;
+    if (!Number.isFinite(value)) {
+        return { ok: false, reason: `${value} is not a finite number.` };
+    }
+    if (source.slice(span.start, span.end) !== expected) {
+        return { ok: false, reason: `${fileName} changed since this value was read; try again.` };
+    }
+    return { ok: true, source: replaceSpan(source, span, formatNumberLiteral(value, expected, options.step)) };
+}
+
+/**
  * Formats a number for a literal that replaces `previous`, keeping the
  * author's style: at least as many decimals as `previous` had (`0.10` stays
  * two decimals), and no more than the step needs.

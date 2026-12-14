@@ -1,6 +1,6 @@
 import type { SceneManifest } from '../scene-runtime';
 import { buildCurveGlsl, CURVE_GLSL_HELPERS, curveUniformName, curveUniformNames } from './curves';
-import { evaluateSceneManifest, getShapeProgram } from './scene-manifest';
+import { evaluateSceneManifest, getShapePickProgram, getShapeProgram } from './scene-manifest';
 import { SHAPE_SLOT_ARRAY, shapeSlotDeclaration, shapeSlotKey } from './gl/shape-slots';
 import {
     buildEngineUniformBlock,
@@ -330,8 +330,15 @@ export function getRendererVertexSource(): string {
     return activeSources.rendererVertex;
 }
 
-export function composeRendererFragmentSource(): string {
+/**
+ * The viewport's fragment shader. With `pick` and a shape-program scene, the
+ * scene code is the program's pick variant and the shader defines
+ * IMPLICIT_PICK: it tints marked steps and can read back the step under a
+ * pixel (see Renderer.pickStepAt).
+ */
+export function composeRendererFragmentSource(options: { pick?: boolean } = {}): string {
     const entry = requireActiveEntry();
+    const pick = options.pick ? getShapePickProgram(entry.manifest) : null;
     // The Modifier Values view visualizes exactly one field; by convention it
     // is the manifest's first. All declared fields are still sampled for
     // postprocess scripts — this choice only affects the debug view.
@@ -340,12 +347,34 @@ export function composeRendererFragmentSource(): string {
         __ENGINE_UNIFORMS_GLSL__: buildEngineUniformBlock(RENDERER_ENGINE_UNIFORMS),
         __SDF_PRIMITIVES_GLSL__: activeSources.sdfPrimitives,
         __UTILS_GLSL__: activeSources.utils,
-        __SCENE_GLSL__: composeSceneGlsl(entry),
+        __SCENE_GLSL__: composeSceneGlsl(entry, pick?.glsl),
+        __PICK_GLSL__: pick ? buildPickDeclarations(pick.steps.length) : '',
         __RAYMARCH_GLSL__: activeSources.raymarch,
         __ENVIRONMENT_GLSL__: activeSources.environment,
         __MATERIALS_GLSL__: activeSources.materials,
         __MODIFIER_VIEW_GLSL__: buildModifierViewSource(activeField),
     });
+}
+
+/** The active scene's pick steps (names by pick index, and what lies below each), or null. */
+export function getActiveScenePickSteps(): { steps: string[]; descendants: number[][] } | null {
+    const pick = getShapePickProgram(requireActiveEntry().manifest);
+    return pick ? { steps: pick.steps, descendants: pick.descendants } : null;
+}
+
+/** Packed marks per pick step (1 hover, 2 selection), bound as `uPickMarks`. */
+export const PICK_MARKS_UNIFORM = 'uPickMarks';
+
+function buildPickDeclarations(stepCount: number): string {
+    return [
+        '#define IMPLICIT_PICK 1',
+        'uniform int uPickMode;',
+        'uniform vec2 uPickPixel;',
+        `uniform vec4 ${PICK_MARKS_UNIFORM}[${Math.max(1, Math.ceil(stepCount / 4))}];`,
+        'float pickMark(int index) {',
+        `    return index < 0 || index >= ${stepCount} ? 0.0 : ${PICK_MARKS_UNIFORM}[index >> 2][index & 3];`,
+        '}',
+    ].join('\n');
 }
 
 export function getSlicerVertexSource(): string {
@@ -512,7 +541,8 @@ function substituteTokens(template: string, replacements: Record<string, string>
     return source;
 }
 
-function composeSceneGlsl(entry: SceneEntry): string {
+/** `programGlsl` replaces the shape program's code (the pick variant). */
+function composeSceneGlsl(entry: SceneEntry, programGlsl?: string): string {
     const glsl = entry.files[SCENE_GLSL_FILE] ?? '';
     const program = getShapeProgram(entry.manifest);
     const uniformBlock = buildSceneUniformBlock(entry.manifest);
@@ -527,7 +557,7 @@ function composeSceneGlsl(entry: SceneEntry): string {
         buildSceneCurveGlsl(entry.manifest),
         markedGlsl,
         // A shape program's mapScene comes after scene.glsl, whose helpers it calls.
-        program?.glsl ?? '',
+        programGlsl ?? program?.glsl ?? '',
     ]
         .filter((part) => part.length > 0)
         .join('\n\n');

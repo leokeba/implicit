@@ -2,7 +2,7 @@
 
 ## Status (2026-12-14)
 
-**Phases S1 and S2 done (2026-12-14); S3 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
+**Phases S1, S2 and S3 done (2026-12-14); S4 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
 
 Revised 2026-12-14 after a review:
 
@@ -285,11 +285,11 @@ All structured edits go through the same document layer as the code editor. An e
 - Value steps are listed with the steps that use them.
 - Opaque statements appear as collapsed code.
 
-**Picking.** The compiler also emits `mapSceneStep(p)`, which returns the index of the step that won the nearest `min`/`max`.
+**Picking.** The compiler also emits a pick variant of the program: the same code with the winner of every `min`/`max` tracked, and `int mapSceneStep(p)` returning the deepest named shape step whose surface won.
 
-- It is a second shader variant, compiled on the first click rather than with every structural change.
+- The viewport draws the pick variant only while the Shape tab is open, so it compiles when the tab opens, not with every structural change elsewhere.
 - Clicking the surface selects that step in the list and reveals its line in the code editor.
-- Hovering highlights the step's contribution in the viewport.
+- Hovering a step in the list highlights its contribution in the viewport.
 
 **Structural edits** (each one a text edit):
 
@@ -365,11 +365,23 @@ Measured bounds, and why S2 does not feed them to the raymarcher: the coupler an
 
 Known limits: only `scene.ts`'s own consts are named, so steps in a helper module are anonymous and a `uniform()` there is an error; the curve editor does not yet edit `curve.y` steps (S5).
 
-### Phase S3: feature list and picking
+### Phase S3: feature list and picking (done 2026-12-14)
 
-Includes the feature list panel, literal write-back through `source-edit`, picking and source reveal.
+- **The Shape tab** (shape-program scenes only; GLSL scenes don't show it) lists `scene.ts`'s top-level statements in source order (`src/core/shape/features.ts`, `ShapeFeatureList.svelte`):
+  - shape steps, 2D sections, fields, value steps (`halfHeight = 1.55`) and opaque code (collapsed to its first line), each with its line number, what reads it, and badges for the scene's `shape:` and manifest fields
+  - each argument shown as written: the source text with whitespace collapsed, number literals as inline inputs, references to other consts as chips that select them (a value step's chip shows its value)
+  - `uniform()` steps in a collapsed Uniforms group, with their numeric spec (`default`, `min`, `max`, `step`) editable and the usual override reset and commit when a session value is set
+- **Literal write-back.** A literal can be dragged (Shift ×10, Alt ÷10), typed, or stepped with the arrow keys.
+  - While dragging, the slots it feeds take the new value as session drafts (the "patch only slots fed by a literal" route from "Risks"), so the viewport follows with no evaluation and no compile.
+  - On release, the literal's span is replaced through `source-edit` (`setNumberLiteral`, refused if the text there changed) and saved like commit-to-source; the drafts are dropped once the file holds the value.
+  - A literal that feeds no slot (a uniform's spec, a number inside a helper call) is written on release without a live preview.
+- **Picking.** The pick variant (`compileShapePickProgram`) has the normal program's slots, checked on compile; the renderer's fragment shader takes it under `#define IMPLICIT_PICK`.
+  - A click (a press that moves under 4 px) draws one pixel offscreen in readback mode and reads the step back.
+  - The selected step and every named shape step below it are tinted orange, a hovered one blue, from a packed `uPickMarks` array.
+  - In a union the nearer surface wins; in a subtract the cutter wins where it cuts; a `clipY`'s cut faces belong to the clipping step.
+- **Source reveal.** Selecting a step selects its statement in the code editor when the editor is showing; the line number on each row opens it.
 
-Exit: every editable argument of the three migrated scenes can be changed from the panel, with the diff touching only that literal.
+Exit, as measured: every editable literal of the three migrated scenes (69 in `threaded_coupler`, 23 in `lamp_shade`, 59 in `isolator_shade`, uniform specs included) was changed by one unit from the panel. Each time, the file's diff was exactly that literal, the restore gave back the identical file, and no program was linked. Picking on the coupler selects `plugBody`, `head`, `nose`, `outer` and `grip` where expected.
 
 ### Phase S4: structural edits
 

@@ -121,6 +121,13 @@ function formatPartEnvelope(settings: VaseSlicerSettings): string {
 
 export const INSPECTOR_TABS: InspectorTabSchema[] = [
     {
+        // Shape programs only: the feature list (ShapeFeatureList.svelte), not a schema tab.
+        id: 'shape',
+        label: 'Shape',
+        summary: [],
+        sections: [],
+    },
+    {
         id: 'scene',
         label: 'Scene',
         summary: [],

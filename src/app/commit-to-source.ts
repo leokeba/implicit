@@ -1,7 +1,9 @@
 import { SCENE_ENTRY_FILES } from '../core/scene-manifest';
 import type { SceneBundle } from '../core/shader-pipeline';
 import type { CurvePoint } from '../core/curves';
-import { setManifestCurvePoints, setManifestScalarDefault } from '../core/source-edit';
+import { setManifestCurvePoints, setManifestScalarDefault, setNumberLiteral } from '../core/source-edit';
+import type { ShapeFeatureList } from '../core/shape/features';
+import type { SourceSpan } from '../core/shape/steps';
 import type { SceneConfigView } from '../studio/types';
 
 export type CommitToSourceScope = 'uniform' | 'param';
@@ -134,4 +136,46 @@ function resolutionOf(span: number): number {
 
 function formatSummaryValue(value: number): string {
     return String(Number(value.toPrecision(6)));
+}
+
+/** One number literal of a shape program, as the feature list holds it. */
+export interface LiteralEditTarget {
+    /** For the status message: 'nose · halfHeight'. */
+    label: string;
+    span: SourceSpan;
+    text: string;
+}
+
+/**
+ * Plans writing one number literal of a shape program (the feature list's
+ * edits). The edit applies to the scene's working copy, which must still
+ * hold the text the feature list was built from.
+ */
+export function planLiteralEdit(
+    bundle: SceneBundle | null,
+    features: ShapeFeatureList | null,
+    target: LiteralEditTarget,
+    value: number,
+    step?: number,
+): { ok: true; plan: CommitToSourcePlan } | { ok: false; reason: string } {
+    if (!bundle || !features) {
+        return { ok: false, reason: 'The active scene is not a shape program.' };
+    }
+    const source = bundle.files[features.fileName];
+    if (typeof source !== 'string' || source !== features.source) {
+        return { ok: false, reason: `${features.fileName} changed since the feature list was built; try again.` };
+    }
+    const edit = setNumberLiteral({ source, fileName: features.fileName, span: target.span, expected: target.text, value, step });
+    if (!edit.ok) {
+        return { ok: false, reason: edit.reason };
+    }
+    return {
+        ok: true,
+        plan: {
+            sceneId: bundle.id,
+            fileName: features.fileName,
+            source: edit.source,
+            summary: `${target.label} = ${formatSummaryValue(value)}`,
+        },
+    };
 }

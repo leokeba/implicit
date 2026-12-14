@@ -11,7 +11,7 @@ import type { CurvePoint } from '../../core/curves';
 import type { PipelineStepView, SceneCurveView } from '../../studio/types';
 import type { ScalarControlSpec } from '../../scene-runtime';
 
-export type ControlTabId = 'scene' | 'view' | 'slice' | 'printer' | 'postprocess' | 'output';
+export type ControlTabId = 'shape' | 'scene' | 'view' | 'slice' | 'printer' | 'postprocess' | 'output';
 
 export type NumericSlicerKey =
     | 'minY'

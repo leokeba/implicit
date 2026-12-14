@@ -2,6 +2,7 @@ import {
     applyShaderSourceUpdates,
     composeRendererFragmentSource,
     getRendererVertexSource,
+    PICK_MARKS_UNIFORM,
     type SceneControlDefinition,
     type SceneControlValueMap,
     type ShaderSourceUpdates,
@@ -39,6 +40,18 @@ export interface ShaderReloadResult {
 /** How often a pending compile is polled; the old program keeps drawing meanwhile. */
 const COMPILE_POLL_INTERVAL_MS = 8;
 
+/** A press that moves less than this (CSS pixels) and lifts within CLICK_MAX_MS is a click, not an orbit. */
+const CLICK_SLOP_PX = 4;
+const CLICK_MAX_MS = 500;
+
+/** What lies under one viewport pixel, read from the pick variant. */
+export interface PickResult {
+    /** Whether the ray hit the surface. */
+    hit: boolean;
+    /** The pick index of the named shape step that owns the surface there, or -1. */
+    step: number;
+}
+
 class Renderer {
     private gl: WebGL2RenderingContext | null;
     private canvas: HTMLCanvasElement | null;
@@ -69,6 +82,18 @@ class Renderer {
     private parallelCompile: object | null = null;
     /** Bumped by every reload (and dispose) so stale compiles discard themselves. */
     private reloadGeneration = 0;
+    /** Whether the next compile should be the pick variant (shape programs only). */
+    private pickRequested = false;
+    /** hotReloadShaders calls still compiling; a pick toggle meanwhile rides on them. */
+    private reloadsInFlight = 0;
+    /** Whether `program` is the pick variant. */
+    private programPicks = false;
+    /** Packed per-step marks for the pick variant's tint (1 hover, 2 selection). */
+    private pickMarks = new Float32Array(4);
+    private pickFramebuffer: WebGLFramebuffer | null = null;
+    private pickRenderbuffer: WebGLRenderbuffer | null = null;
+    private clickHandler: ((x: number, y: number) => void) | null = null;
+    private detachClick: (() => void) | null = null;
 
     constructor() {
         this.gl = null;
@@ -145,9 +170,10 @@ class Renderer {
 
         this.parallelCompile = this.gl.getExtension('KHR_parallel_shader_compile');
         const vertexSource = getRendererVertexSource();
-        const fragmentSource = composeRendererFragmentSource();
+        const fragmentSource = composeRendererFragmentSource({ pick: this.pickRequested });
         this.program = createProgram(this.gl, vertexSource, fragmentSource);
         this.programSource = `${vertexSource}\0${fragmentSource}`;
+        this.programPicks = fragmentSource.includes('#define IMPLICIT_PICK');
         this.positionBuffer = this.gl.createBuffer();
         this.uniforms = new UniformBinder(this.gl, this.program);
 
@@ -169,6 +195,7 @@ class Renderer {
 
         this.resize();
         this.camera.attach(canvas);
+        this.detachClick = this.attachClickDetection(canvas);
         this.theme.attach(this.gl);
         this.startTimeMs = performance.now();
         this.lastRenderTimeMs = 0;
@@ -182,6 +209,8 @@ class Renderer {
     public dispose(): void {
         this.reloadGeneration += 1;
         this.camera.detach();
+        this.detachClick?.();
+        this.detachClick = null;
         this.theme.detach();
         if (this.reducedMotionQuery && this.handleReducedMotionChange) {
             this.reducedMotionQuery.removeEventListener?.('change', this.handleReducedMotionChange);
@@ -193,7 +222,12 @@ class Renderer {
             if (this.positionBuffer) {
                 this.gl.deleteBuffer(this.positionBuffer);
             }
+            this.gl.deleteFramebuffer(this.pickFramebuffer);
+            this.gl.deleteRenderbuffer(this.pickRenderbuffer);
         }
+        this.pickFramebuffer = null;
+        this.pickRenderbuffer = null;
+        this.programPicks = false;
         this.program = null;
         this.programSource = null;
         this.positionBuffer = null;
@@ -241,8 +275,24 @@ class Renderer {
         }
 
         const generation = ++this.reloadGeneration;
+        this.reloadsInFlight += 1;
+        try {
+            for (;;) {
+                const pick = this.pickRequested;
+                const result = await this.compileProgram(gl, generation, pick);
+                if (!result.ok || this.pickRequested === pick) {
+                    return result;
+                }
+                // The pick variant was toggled mid-compile: compile the one now asked for.
+            }
+        } finally {
+            this.reloadsInFlight -= 1;
+        }
+    }
+
+    private async compileProgram(gl: WebGL2RenderingContext, generation: number, pick: boolean): Promise<ShaderReloadResult> {
         const vertexSource = getRendererVertexSource();
-        const fragmentSource = composeRendererFragmentSource();
+        const fragmentSource = composeRendererFragmentSource({ pick });
         const source = `${vertexSource}\0${fragmentSource}`;
         if (this.program && source === this.programSource) {
             // A manifest-only edit: same GLSL, so the program stands. The
@@ -269,6 +319,7 @@ class Renderer {
             const previousProgram = this.program;
             this.program = nextProgram;
             this.programSource = source;
+            this.programPicks = fragmentSource.includes('#define IMPLICIT_PICK');
             this.uniforms = new UniformBinder(gl, nextProgram);
             if (previousProgram) {
                 gl.deleteProgram(previousProgram);
@@ -327,16 +378,26 @@ class Renderer {
         gl.enableVertexAttribArray(positionLocation);
         gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
 
+        this.bindFrameUniforms(nowMs, 0);
+
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        this.renderedFrameCount += 1;
+        return true;
+    }
+
+    /** Every uniform of one frame; `pickMode` 1 makes the pick variant write the step under uPickPixel. */
+    private bindFrameUniforms(nowMs: number, pickMode: number): void {
+        const canvas = this.canvas!;
         const framePeriod = this.animationParams.framePeriod;
         const frameModulo = this.renderedFrameCount % framePeriod;
         const cameraPos = this.camera.getPosition();
         const cameraTarget = this.camera.getTarget();
-        const uniforms = this.uniforms;
+        const uniforms = this.uniforms!;
 
         uniforms.set1f('uTime', (nowMs - this.startTimeMs - this.pausedDurationMs) * 0.001);
         uniforms.set1f('uFrameModulo', frameModulo);
         uniforms.set1f('uFramePeriod', framePeriod);
-        uniforms.set2f('uResolution', this.canvas.width, this.canvas.height);
+        uniforms.set2f('uResolution', canvas.width, canvas.height);
         uniforms.set3f('uCameraPos', cameraPos.x, cameraPos.y, cameraPos.z);
         uniforms.set3f('uCameraTarget', cameraTarget.x, cameraTarget.y, cameraTarget.z);
         uniforms.set1i('uViewMode', this.viewMode);
@@ -364,9 +425,8 @@ class Renderer {
             vec4Array: (name, data) => uniforms.set4fv(name, data),
         });
 
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        this.renderedFrameCount += 1;
-        return true;
+        uniforms.set1i('uPickMode', pickMode);
+        uniforms.set4fv(PICK_MARKS_UNIFORM, this.pickMarks);
     }
 
     public setViewMode(mode: number): void {
@@ -524,6 +584,107 @@ class Renderer {
         }
 
         this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    }
+
+    /**
+     * Asks for the pick variant of the scene program (or the plain one) and
+     * recompiles. Only shape programs have a pick variant; for other scenes
+     * the program stays the plain one and pickStepAt returns null.
+     */
+    public async setPickEnabled(enabled: boolean): Promise<ShaderReloadResult> {
+        if (this.pickRequested === enabled) {
+            return { ok: true, message: 'Updated' };
+        }
+        this.pickRequested = enabled;
+        // Before init() the flag is enough: init compiles whichever variant is asked for.
+        // During a reload, that reload compiles the variant asked for and reports it.
+        if (!this.gl || this.reloadsInFlight > 0) {
+            return { ok: true, message: 'Updated' };
+        }
+        return this.hotReloadShaders({});
+    }
+
+    /** Sets the per-step tint marks (by pick index: 1 hover, 2 selection, 3 both). */
+    public setPickMarks(marks: number[]): void {
+        const packed = new Float32Array(Math.max(4, Math.ceil(marks.length / 4) * 4));
+        packed.set(marks);
+        this.pickMarks = packed;
+        this.needsRender = true;
+    }
+
+    /** Called with canvas-relative CSS coordinates when the viewport is clicked (not dragged). */
+    public setClickHandler(handler: ((x: number, y: number) => void) | null): void {
+        this.clickHandler = handler;
+    }
+
+    /**
+     * What lies under a viewport point (canvas-relative CSS pixels): one
+     * pixel of the pick variant, drawn offscreen and read back. Null while
+     * the program is not the pick variant.
+     */
+    public pickAt(x: number, y: number): PickResult | null {
+        const gl = this.gl;
+        const canvas = this.canvas;
+        if (!gl || !canvas || !this.program || !this.positionBuffer || !this.uniforms || !this.programPicks) {
+            return null;
+        }
+        if (!this.pickFramebuffer) {
+            this.pickRenderbuffer = gl.createRenderbuffer();
+            gl.bindRenderbuffer(gl.RENDERBUFFER, this.pickRenderbuffer);
+            gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 1, 1);
+            this.pickFramebuffer = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFramebuffer);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, this.pickRenderbuffer);
+        }
+
+        const scaleX = canvas.width / Math.max(1, canvas.clientWidth);
+        const scaleY = canvas.height / Math.max(1, canvas.clientHeight);
+        const pixel = new Uint8Array(4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFramebuffer);
+        gl.viewport(0, 0, 1, 1);
+        try {
+            gl.useProgram(this.program);
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+            const positionLocation = gl.getAttribLocation(this.program, 'aPosition');
+            gl.enableVertexAttribArray(positionLocation);
+            gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+            this.bindFrameUniforms(performance.now(), 1);
+            this.uniforms.set2f('uPickPixel', (Math.floor(x * scaleX) + 0.5), canvas.height - (Math.floor(y * scaleY) + 0.5));
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        } finally {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.viewport(0, 0, canvas.width, canvas.height);
+        }
+        return { hit: pixel[1] > 127, step: pixel[0] - 1 };
+    }
+
+    private attachClickDetection(canvas: HTMLCanvasElement): () => void {
+        let press: { id: number; x: number; y: number; time: number } | null = null;
+        const onDown = (event: PointerEvent): void => {
+            press = event.button === 0 && !event.shiftKey
+                ? { id: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now() }
+                : null;
+        };
+        const onUp = (event: PointerEvent): void => {
+            const start = press;
+            press = null;
+            if (!start || start.id !== event.pointerId || !this.clickHandler) {
+                return;
+            }
+            const moved = Math.hypot(event.clientX - start.x, event.clientY - start.y);
+            if (moved > CLICK_SLOP_PX || performance.now() - start.time > CLICK_MAX_MS) {
+                return;
+            }
+            const rect = canvas.getBoundingClientRect();
+            this.clickHandler(event.clientX - rect.left, event.clientY - rect.top);
+        };
+        canvas.addEventListener('pointerdown', onDown);
+        canvas.addEventListener('pointerup', onUp);
+        return () => {
+            canvas.removeEventListener('pointerdown', onDown);
+            canvas.removeEventListener('pointerup', onUp);
+        };
     }
 
     /** Mark the next frame dirty; static scenes skip rendering otherwise. */

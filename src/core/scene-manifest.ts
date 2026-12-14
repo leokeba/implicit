@@ -3,7 +3,13 @@ import { defineScene, emptySceneManifest, isSceneManifest, normalizeUniformSpec 
 import type { SceneManifest, SceneManifestInput } from '../scene-runtime';
 import * as shapeRuntime from '../shape-runtime';
 import { evaluateFolderModule, resolveFolderSpecifier } from './script-host';
-import { compileShapeProgram, type CompiledShapeProgram } from './shape/compile';
+import {
+    compileShapePickProgram,
+    compileShapeProgram,
+    type CompiledShapePickProgram,
+    type CompiledShapeProgram,
+    type ShapeProgramInput,
+} from './shape/compile';
 import { analyzeShapeSource, appendStepTable, readStepTable } from './shape/steps';
 
 export interface SceneManifestEvaluation {
@@ -16,11 +22,37 @@ export interface SceneManifestEvaluation {
 export const SCENE_ENTRY_FILES = ['scene.ts', 'scene.js'];
 const SCENE_RUNTIMES = { 'implicit/scene': sceneRuntime, 'implicit/shape': shapeRuntime };
 
-const shapePrograms = new WeakMap<SceneManifest, CompiledShapeProgram>();
+/** A shape program as evaluated: what it compiled from, and where its source is. */
+export interface ShapeProgramRecord {
+    program: CompiledShapeProgram;
+    input: ShapeProgramInput;
+    /** The entry file (scene.ts) and its text as evaluated. */
+    fileName: string;
+    source: string;
+    /** Compiled on first use (the viewport's picking). */
+    pick: CompiledShapePickProgram | null;
+}
+
+const shapePrograms = new WeakMap<SceneManifest, ShapeProgramRecord>();
 
 /** The compiled shape program of a manifest that has `shape`, else null. */
 export function getShapeProgram(manifest: SceneManifest): CompiledShapeProgram | null {
+    return shapePrograms.get(manifest)?.program ?? null;
+}
+
+/** Everything known about a manifest's shape program, else null. */
+export function getShapeProgramRecord(manifest: SceneManifest): ShapeProgramRecord | null {
     return shapePrograms.get(manifest) ?? null;
+}
+
+/** The pick variant of a manifest's shape program, compiled once on first use. */
+export function getShapePickProgram(manifest: SceneManifest): CompiledShapePickProgram | null {
+    const record = shapePrograms.get(manifest);
+    if (!record) {
+        return null;
+    }
+    record.pick ??= compileShapePickProgram(record.input, record.program);
+    return record.pick;
 }
 
 /**
@@ -58,18 +90,19 @@ export function evaluateSceneManifest(sceneId: string, moduleSources: Record<str
             if (definesMapScene(moduleSources['scene.glsl'] ?? '')) {
                 throw new Error(`'${sceneId}' has both \`shape\` in ${entryFileName} and mapScene in scene.glsl: keep one. With \`shape\`, scene.glsl holds only helpers for glsl.* steps.`);
             }
-            const program = compileShapeProgram({
+            const input: ShapeProgramInput = {
                 shape: manifest.shape,
                 fields: manifest.fieldSteps,
                 steps: readStepTable(exports),
                 analysis,
-            });
+            };
+            const program = compileShapeProgram(input);
             const compiled: SceneManifest = {
                 ...manifest,
                 uniforms: program.uniforms.map(({ key, spec }) => normalizeUniformSpec(key, spec)),
                 fields: manifest.fields.map((field) => ({ ...field, fn: field.fn || program.fieldFunctions[field.key] })),
             };
-            shapePrograms.set(compiled, program);
+            shapePrograms.set(compiled, { program, input, fileName: entryFileName, source: entrySource, pick: null });
             return { manifest: compiled, error: null };
         }
 
