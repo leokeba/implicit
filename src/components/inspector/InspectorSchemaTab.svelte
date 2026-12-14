@@ -1,7 +1,9 @@
 <script lang="ts">
     import SliceDebugView from './SliceDebugView.svelte';
     import {
+        canCommitFieldToSource,
         canResetField,
+        commitFieldToSource,
         commitFieldValue,
         formatNumberFieldValue,
         isFieldDisabled,
@@ -56,6 +58,15 @@
                                     aria-label={`Reset ${field.label} override to scene-defined value`}
                                     on:click={() => resetFieldOverride(field, handlers)}
                                 >&#8634;</button>
+                            {/if}
+                            {#if overridden && canCommitFieldToSource(field)}
+                                <button
+                                    class="field-override-reset"
+                                    type="button"
+                                    title="Write this value into scene.ts as the scene's default."
+                                    aria-label={`Commit ${field.label} to scene.ts`}
+                                    on:click={() => commitFieldToSource(field, handlers)}
+                                >&#8615;</button>
                             {/if}
                         </label>
 

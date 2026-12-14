@@ -110,6 +110,7 @@ export class StudioController {
     private resolvedParamValues: Record<string, number>;
     private resolvedPipeline: ResolvedPipelineStep[];
     private preprocessError: string | null;
+    private preprocessUniformKeys: string[];
 
     constructor() {
         this.renderer = new Renderer();
@@ -130,6 +131,7 @@ export class StudioController {
         this.resolvedParamValues = {};
         this.resolvedPipeline = [];
         this.preprocessError = null;
+        this.preprocessUniformKeys = [];
 
         this.resolveConfiguration();
         this.stateStore = writable(this.getSnapshot());
@@ -206,6 +208,7 @@ export class StudioController {
             filamentOverridden: this.overrides.filamentId !== null,
             manifestError: getActiveSceneManifestError(),
             preprocessError: this.preprocessError,
+            preprocessUniformKeys: [...this.preprocessUniformKeys],
         };
     }
 
@@ -681,6 +684,7 @@ export class StudioController {
             overrides: this.overrides,
         });
         this.preprocessError = configuration.preprocessError;
+        this.preprocessUniformKeys = configuration.preprocessUniformKeys;
         this.resolvedSettings = configuration.settings;
         this.resolvedUniformValues = configuration.uniformValues;
         this.resolvedParamValues = configuration.paramValues;

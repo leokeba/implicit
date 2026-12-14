@@ -68,6 +68,8 @@ export interface SceneConfigView {
     filamentOverridden: boolean;
     manifestError: string | null;
     preprocessError: string | null;
+    /** Uniforms preprocess() sets: their manifest default never shows, so it cannot be committed to. */
+    preprocessUniformKeys: string[];
 }
 
 export interface StudioSnapshot {

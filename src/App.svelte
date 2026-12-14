@@ -42,7 +42,8 @@
         type NumericSlicerKey,
     } from './ui/inspector-schema';
     import { createPostprocessDocument } from './ui/postprocess-documents';
-    import { createPostprocessDocumentSet, createSceneDocumentSet } from './ui/documents';
+    import { createPostprocessDocumentSet, createSceneDocumentSet, hasUnsavedSceneEdits, isSceneBundleEqual } from './ui/documents';
+    import { planCommitToSource, type CommitToSourceScope } from './app/commit-to-source';
     import {
         bundledWorkspaceBackend,
         type WorkspaceBackend,
@@ -333,6 +334,9 @@
         activeSceneBundle && activeSceneSource !== null &&
             activeSceneSource !== (persistedActiveSceneBundle?.files[activeSceneFileName] ?? null)
     ));
+    // Any scene file with unsaved edits, not only the one in the editor: a
+    // workspace refresh replaces every working copy.
+    const sceneDocumentsDirty = $derived(hasUnsavedSceneEdits(sceneBundles, persistedSceneBundles));
     const sceneEditorModeLabel = $derived(workspaceBackend.kind === 'dev-server'
         ? 'Folder Sync'
         : workspaceBackend.kind === 'local-folder'
@@ -1041,27 +1045,76 @@
             return;
         }
 
-        sceneDocs.setSavePending(true);
         sceneEditorStatus = `Saving ${activeSceneFileName} to ${workspaceBackend.label}/scenes/${activeSceneBundle.id}...`;
-
         try {
-            const savedBundle = await workspaceBackend.saveSceneFile(
-                activeSceneBundle.id,
-                activeSceneFileName,
-                activeSceneBundle.files[activeSceneFileName] ?? ''
-            );
+            sceneEditorStatus = await persistSceneFile(activeSceneBundle.id, activeSceneFileName);
+        } catch (error) {
+            sceneEditorStatus = error instanceof Error ? error.message : 'Scene save failed.';
+        }
+        status.setWorkspaceStatus(sceneEditorStatus);
+    }
 
+    /**
+     * Saves one file of a scene's working copy and returns a status message.
+     * The saved bundle replaces the scene's whole working copy, so callers
+     * must not save while another file of the scene holds unsaved edits they
+     * mean to keep.
+     */
+    async function persistSceneFile(targetSceneId: string, fileName: string): Promise<string> {
+        const bundle = sceneDocs.current().documents.find((candidate) => candidate.id === targetSceneId);
+        sceneDocs.setSavePending(true);
+        try {
+            const savedBundle = await workspaceBackend.saveSceneFile(targetSceneId, fileName, bundle?.files[fileName] ?? '');
             sceneDocs.applySaved(overlayBundledScene(savedBundle));
             applySceneRegistryResult(await studio.syncSceneBundles(sceneDocs.current().documents));
-            sceneEditorStatus = `Saved ${activeSceneFileName} to ${workspaceBackend.label}/scenes/${savedBundle.id}.`;
-            status.setWorkspaceStatus(sceneEditorStatus);
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'Scene save failed.';
-            sceneEditorStatus = message;
-            status.setWorkspaceStatus(message);
+            return `Saved ${fileName} to ${workspaceBackend.label}/scenes/${savedBundle.id}.`;
         } finally {
             sceneDocs.setSavePending(false);
         }
+    }
+
+    /**
+     * Writes an overridden uniform's or param's session value into the scene
+     * manifest as its default, then drops the override. The file is saved
+     * when the scene has no other unsaved edits; otherwise the change waits
+     * in the working copy with them.
+     */
+    async function commitFieldToSource(scope: CommitToSourceScope, key: string): Promise<void> {
+        const planned = planCommitToSource(activeSceneBundle, config, scope, key);
+        if (!planned.ok) {
+            status.setWorkspaceStatus(planned.reason);
+            return;
+        }
+
+        const { plan } = planned;
+        const documents = sceneDocs.current();
+        const bundle = documents.documents.find((candidate) => candidate.id === plan.sceneId);
+        const saved = documents.persisted.find((candidate) => candidate.id === plan.sceneId);
+        if (!bundle) {
+            return;
+        }
+        const bundleWasClean = Boolean(saved) && isSceneBundleEqual(bundle, saved!);
+
+        sceneDocs.upsertWorking({ ...bundle, files: { ...bundle.files, [plan.fileName]: plan.source } });
+        const result = await studio.updateSceneFile(plan.sceneId, plan.fileName, plan.source);
+        studio.resetOverride(scope, key);
+        applySceneRegistryResult(result);
+
+        let message: string;
+        if (!workspaceBackend.writable) {
+            message = `${plan.summary} written into ${plan.fileName} in memory; connect a project folder or run the dev server to save it.`;
+        } else if (!bundleWasClean || documents.savePending) {
+            message = `${plan.summary} written into ${plan.fileName}, next to unsaved edits; save the scene to keep it.`;
+        } else {
+            try {
+                await persistSceneFile(plan.sceneId, plan.fileName);
+                message = `${plan.summary} committed to ${workspaceBackend.label}/scenes/${plan.sceneId}/${plan.fileName}.`;
+            } catch (error) {
+                message = error instanceof Error ? error.message : 'Scene save failed.';
+            }
+        }
+        sceneEditorStatus = message;
+        status.setWorkspaceStatus(message);
     }
 
     function revertActiveSceneFile(): void {
@@ -1309,6 +1362,7 @@
         resetFieldOverride,
         resetStepParamOverride,
         resetAllOverrides,
+        commitFieldToSource,
         updateViewportField,
         resetView,
         updateRaymarchField,
@@ -1372,7 +1426,7 @@
             }
         }
 
-        if (!sceneEditorDirty) {
+        if (!sceneDocumentsDirty) {
             const scenes = mergeWithBundledScenes(contents.scenes);
             if (sceneDocs.replaceAll(scenes)) {
                 void studio.syncSceneBundles(scenes).then(applySceneRegistryResult);

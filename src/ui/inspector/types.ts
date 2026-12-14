@@ -120,6 +120,8 @@ export interface InspectorSchemaHandlers {
     resetFieldOverride: (scope: 'slicer' | 'uniform' | 'param', key: string) => void;
     resetStepParamOverride: (stepIndex: number, key: string) => void;
     resetAllOverrides: () => void;
+    /** Writes an overridden uniform's or param's session value into scene.ts as its default. */
+    commitFieldToSource: (scope: 'uniform' | 'param', key: string) => void | Promise<void>;
     updateViewportField: (key: keyof ViewportParams, value: number) => void;
     resetView: () => void;
     updateRaymarchField: (key: keyof RaymarchParams, value: number) => void;

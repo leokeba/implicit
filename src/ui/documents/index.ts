@@ -4,21 +4,32 @@ import { createDocumentSet, type DocumentSet } from './document-set';
 
 export type { DocumentSet, DocumentSetState } from './document-set';
 
+/** Same file names with the same contents. */
+export function isSceneBundleEqual(left: SceneBundle, right: SceneBundle): boolean {
+    const leftNames = Object.keys(left.files).sort();
+    const rightNames = Object.keys(right.files).sort();
+    if (leftNames.length !== rightNames.length) {
+        return false;
+    }
+    return leftNames.every((name, index) => (
+        name === rightNames[index] && left.files[name] === right.files[name]
+    ));
+}
+
+/** True when any working scene differs from its persisted copy (or has none). */
+export function hasUnsavedSceneEdits(working: SceneBundle[], persisted: SceneBundle[]): boolean {
+    return working.some((bundle) => {
+        const saved = persisted.find((candidate) => candidate.id === bundle.id);
+        return !saved || !isSceneBundleEqual(bundle, saved);
+    });
+}
+
 export function createSceneDocumentSet(initial: SceneBundle[]): DocumentSet<SceneBundle> {
     return createDocumentSet<SceneBundle>({
         initial,
         getId: (bundle) => bundle.id,
         sort: (bundles) => bundles.slice().sort((left, right) => left.id.localeCompare(right.id)),
-        isDocumentEqual: (left, right) => {
-            const leftNames = Object.keys(left.files).sort();
-            const rightNames = Object.keys(right.files).sort();
-            if (leftNames.length !== rightNames.length) {
-                return false;
-            }
-            return leftNames.every((name, index) => (
-                name === rightNames[index] && left.files[name] === right.files[name]
-            ));
-        },
+        isDocumentEqual: isSceneBundleEqual,
     });
 }
 

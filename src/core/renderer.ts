@@ -43,6 +43,8 @@ class Renderer {
     private gl: WebGL2RenderingContext | null;
     private canvas: HTMLCanvasElement | null;
     private program: WebGLProgram | null;
+    /** Vertex and fragment source of `program`, so an unchanged reload skips the compile. */
+    private programSource: string | null = null;
     private positionBuffer: WebGLBuffer | null;
     private uniforms: UniformBinder | null;
     private startTimeMs: number;
@@ -142,7 +144,10 @@ class Renderer {
         }
 
         this.parallelCompile = this.gl.getExtension('KHR_parallel_shader_compile');
-        this.program = createProgram(this.gl, getRendererVertexSource(), composeRendererFragmentSource());
+        const vertexSource = getRendererVertexSource();
+        const fragmentSource = composeRendererFragmentSource();
+        this.program = createProgram(this.gl, vertexSource, fragmentSource);
+        this.programSource = `${vertexSource}\0${fragmentSource}`;
         this.positionBuffer = this.gl.createBuffer();
         this.uniforms = new UniformBinder(this.gl, this.program);
 
@@ -190,6 +195,7 @@ class Renderer {
             }
         }
         this.program = null;
+        this.programSource = null;
         this.positionBuffer = null;
         this.uniforms = null;
         this.gl = null;
@@ -235,8 +241,17 @@ class Renderer {
         }
 
         const generation = ++this.reloadGeneration;
+        const vertexSource = getRendererVertexSource();
+        const fragmentSource = composeRendererFragmentSource();
+        const source = `${vertexSource}\0${fragmentSource}`;
+        if (this.program && source === this.programSource) {
+            // A manifest-only edit: same GLSL, so the program stands. The
+            // generation bump above still discards any compile in flight.
+            return { ok: true, message: 'Updated' };
+        }
+
         try {
-            const pending = startProgram(gl, getRendererVertexSource(), composeRendererFragmentSource());
+            const pending = startProgram(gl, vertexSource, fragmentSource);
             while (!isProgramReady(gl, pending, this.parallelCompile)) {
                 await new Promise((resolve) => setTimeout(resolve, COMPILE_POLL_INTERVAL_MS));
                 if (generation !== this.reloadGeneration || this.gl !== gl) {
@@ -253,6 +268,7 @@ class Renderer {
 
             const previousProgram = this.program;
             this.program = nextProgram;
+            this.programSource = source;
             this.uniforms = new UniformBinder(gl, nextProgram);
             if (previousProgram) {
                 gl.deleteProgram(previousProgram);

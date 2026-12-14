@@ -118,6 +118,15 @@ export function commitFieldValue(field: InspectorFieldSchema, rawValue: string, 
     }
 }
 
+export function commitFieldToSource(field: InspectorFieldSchema, handlers: InspectorSchemaHandlers): void | Promise<void> {
+    if (field.target === 'uniform') {
+        return handlers.commitFieldToSource('uniform', field.key);
+    }
+    if (field.target === 'sceneParam') {
+        return handlers.commitFieldToSource('param', field.key);
+    }
+}
+
 export function resetFieldOverride(field: InspectorFieldSchema, handlers: InspectorSchemaHandlers): void {
     switch (field.target) {
         case 'slicer':

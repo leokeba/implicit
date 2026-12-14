@@ -114,6 +114,11 @@ export function isFieldOverridden(field: InspectorFieldSchema, state: InspectorS
     }
 }
 
+/** True when an overridden field's value can be written into the scene manifest as its default. */
+export function canCommitFieldToSource(field: InspectorFieldSchema): boolean {
+    return field.target === 'uniform' || field.target === 'sceneParam';
+}
+
 /** True when an overridden field supports one-click reset back to the scene value. */
 export function canResetField(field: InspectorFieldSchema): boolean {
     return field.target === 'slicer'

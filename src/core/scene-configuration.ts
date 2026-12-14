@@ -33,6 +33,8 @@ export interface SceneConfiguration {
     settings: VaseSlicerSettings;
     uniformValues: Record<string, number>;
     paramValues: Record<string, number>;
+    /** Uniforms whose value preprocess() computed, above their manifest default. */
+    preprocessUniformKeys: string[];
     /** Set when the manifest's preprocess() threw; its output is then ignored. */
     preprocessError: string | null;
 }
@@ -91,6 +93,7 @@ export function resolveSceneConfiguration(input: SceneConfigurationInput): Scene
         settings: resolved,
         uniformValues: { ...uniformDefaults, ...preprocessUniforms, ...overrides.uniforms },
         paramValues,
+        preprocessUniformKeys: Object.keys(preprocessUniforms),
         preprocessError,
     };
 }

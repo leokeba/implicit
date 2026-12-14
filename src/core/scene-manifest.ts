@@ -9,7 +9,8 @@ export interface SceneManifestEvaluation {
     error: string | null;
 }
 
-const SCENE_ENTRY_FILES = ['scene.ts', 'scene.js'];
+/** File names a scene's manifest may live in, in lookup order. */
+export const SCENE_ENTRY_FILES = ['scene.ts', 'scene.js'];
 const SCENE_RUNTIMES = { 'implicit/scene': sceneRuntime };
 
 /**
