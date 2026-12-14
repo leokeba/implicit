@@ -1,11 +1,13 @@
 import type { LiteralEditTarget } from '../app/commit-to-source';
+import type { ShapeMenuAction } from '../core/shape/edit-menu';
 import type { ShapeFeatureList } from '../core/shape/features';
 import type { SceneControlDefinition } from '../core/shader-pipeline';
 
 /** What the Shape tab (the feature list) shows. */
 export interface ShapePanelState {
     features: ShapeFeatureList;
-    selected: string | null;
+    /** Selected steps, in the order they were selected (a subtract's base first). */
+    selected: string[];
     hovered: string | null;
     uniformControls: SceneControlDefinition[];
     uniformValues: Record<string, number>;
@@ -13,14 +15,19 @@ export interface ShapePanelState {
 }
 
 export interface ShapePanelHandlers {
-    /** Selects a step (null clears); `reveal` also shows its line in the code editor when it is open. */
-    select: (name: string | null, reveal: boolean) => void;
+    /**
+     * Selects a step (null clears); `extend` adds it to the selection or takes
+     * it out. `reveal` also shows its line in the code editor when it is open.
+     */
+    select: (name: string | null, options?: { extend?: boolean; reveal?: boolean }) => void;
     hover: (name: string | null) => void;
     /** A literal being dragged: live slot values, nothing written. */
     previewLiteral: (slots: number[], value: number) => void;
     /** A finished literal edit, written into scene.ts. */
     commitLiteral: (target: LiteralEditTarget, value: number, step?: number) => void | Promise<void>;
     cancelPreview: () => void;
+    /** A structural edit from a menu, asking for a name or text first when it needs one. */
+    run: (action: ShapeMenuAction) => void | Promise<void>;
     /** Opens the code editor on a step's declaration. */
     showCode: (name: string) => void | Promise<void>;
     resetUniform: (key: string) => void;

@@ -1414,6 +1414,27 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   font-size: var(--text-sm);
 }
 
+.name-dialog-choices {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.name-dialog-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+}
+
+.name-dialog-choice strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .name-dialog-hint {
   margin: 8px 0 0;
   color: var(--ink-faint);

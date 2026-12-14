@@ -6,12 +6,18 @@
     export let initial: string;
     export let hint: string = '';
     export let confirmLabel: string = 'Create';
-    export let onSubmit: (value: string) => void;
+    /** Optional kinds to pick from (the first is preselected); the pick is passed to onSubmit. */
+    export let choices: Array<{ value: string; label: string; hint: string }> = [];
+    export let onSubmit: (value: string, choice: string) => void;
     export let onCancel: () => void;
 
     let dialogElement: HTMLDialogElement;
     let inputElement: HTMLInputElement;
     let value = initial;
+    let choice = choices[0]?.value ?? '';
+    // The close event comes after submit, as a task: it must not cancel too
+    // (by then a following dialog may be open).
+    let submitted = false;
 
     onMount(() => {
         dialogElement.showModal();
@@ -20,7 +26,9 @@
 
     function handleClose(): void {
         // Fires for Escape and any close; treat as cancel unless submit already ran.
-        onCancel();
+        if (!submitted) {
+            onCancel();
+        }
     }
 
     function handleSubmit(event: SubmitEvent): void {
@@ -29,9 +37,9 @@
         if (!trimmed) {
             return;
         }
-        dialogElement.removeEventListener('close', handleClose);
+        submitted = true;
         dialogElement.close();
-        onSubmit(trimmed);
+        onSubmit(trimmed, choice);
     }
 </script>
 
@@ -42,6 +50,16 @@
             <span>{label}</span>
             <input type="text" bind:this={inputElement} bind:value name="name" autocomplete="off" spellcheck="false">
         </label>
+        {#if choices.length > 0}
+            <fieldset class="name-dialog-choices">
+                {#each choices as option (option.value)}
+                    <label class="name-dialog-choice">
+                        <input type="radio" name="kind" value={option.value} bind:group={choice}>
+                        <span><strong>{option.label}</strong> {option.hint}</span>
+                    </label>
+                {/each}
+            </fieldset>
+        {/if}
         {#if hint}
             <p class="name-dialog-hint">{hint}</p>
         {/if}

@@ -1,6 +1,8 @@
 <script lang="ts">
     import ShapeLiteral from './ShapeLiteral.svelte';
-    import type { ShapeFeature, ShapeFeatureField, ShapeFeatureToken } from '../../core/shape/features';
+    import ShapeMenu from './ShapeMenu.svelte';
+    import { addMenu, paletteMenu, stepMenu, valueMenu, type ShapeMenuItem } from '../../core/shape/edit-menu';
+    import type { AddAction, ShapeFeature, ShapeFeatureField, ShapeFeatureToken } from '../../core/shape/features';
     import type { ShapePanelHandlers, ShapePanelState } from '../../ui/shape-panel';
 
     interface Props {
@@ -19,20 +21,92 @@
         opaque: 'code',
     };
 
+    /** Step actions shown as buttons; the rest go in the Edit menu. */
+    const QUICK_ACTIONS: Record<string, { text: string; title: string }> = {
+        'Move up': { text: '↑', title: 'Move up' },
+        'Move down': { text: '↓', title: 'Move down' },
+        'Rename…': { text: 'Rename', title: 'Rename (every reference follows)' },
+        Delete: { text: 'Delete', title: 'Delete the step' },
+    };
+
     const byName = $derived(new Map(panel.features.features.map((feature) => [feature.name, feature])));
     const uniforms = $derived(panel.features.features.filter((feature) => feature.role === 'uniform'));
     const steps = $derived(panel.features.features.filter((feature) => feature.role !== 'uniform'));
+    const selection = $derived(stepMenu(panel.features, panel.selected));
+    const quickActions = $derived(selection.filter((item) => item.label in QUICK_ACTIONS));
+    const moreActions = $derived(selection.filter((item) => !(item.label in QUICK_ACTIONS)));
 
     let listElement: HTMLElement | undefined = $state();
+    let menu: { title: string; items: ShapeMenuItem[]; x: number; y: number } | null = $state(null);
 
     // A pick in the viewport scrolls its step into view.
     $effect(() => {
-        const selected = panel.selected;
+        const selected = panel.selected[panel.selected.length - 1];
         if (!selected || !listElement) {
             return;
         }
         listElement.querySelector(`[data-step="${CSS.escape(selected)}"]`)?.scrollIntoView({ block: 'nearest' });
     });
+
+    function isSelected(name: string): boolean {
+        return panel.selected.includes(name);
+    }
+
+    function selectFrom(event: MouseEvent, name: string): void {
+        handlers.select(name, { reveal: true, extend: event.shiftKey || event.metaKey || event.ctrlKey });
+    }
+
+    function openMenu(event: MouseEvent, title: string, items: ShapeMenuItem[]): void {
+        event.preventDefault();
+        event.stopPropagation();
+        const anchor = event.currentTarget instanceof HTMLElement && event.type === 'click'
+            ? event.currentTarget.getBoundingClientRect()
+            : null;
+        menu = { title, items, x: anchor ? anchor.left : event.clientX, y: anchor ? anchor.bottom + 2 : event.clientY };
+    }
+
+    function choose(item: ShapeMenuItem): void {
+        menu = null;
+        void handlers.run(item.action);
+    }
+
+    function openValueMenu(event: MouseEvent, feature: ShapeFeature, field: ShapeFeatureField | null, token: ShapeFeatureToken): void {
+        const items = valueMenu(panel.features, feature.name, token, field?.label ?? '');
+        if (items.length > 0) {
+            openMenu(event, `${feature.name}${field?.label ? ` · ${field.label}` : ''}: ${tokenText(token)}`, items);
+        }
+    }
+
+    /** A field's whole value, as the token that spans it (or a stand-in for an array or object). */
+    function fieldToken(field: ShapeFeatureField): ShapeFeatureToken | null {
+        const slot = field.slot;
+        if (!slot) {
+            return null;
+        }
+        return field.tokens.find((token) => 'slot' in token && token.slot?.span.start === slot.span.start && token.slot.span.end === slot.span.end)
+            ?? { kind: 'code', text: slot.text, slot };
+    }
+
+    function openAdd(event: MouseEvent, feature: ShapeFeature, add: AddAction): void {
+        const items = addMenu(panel.features, feature.name, add);
+        if (items.length === 1) {
+            event.stopPropagation();
+            choose(items[0]);
+            return;
+        }
+        openMenu(event, `${feature.name}: add ${add.name}`, items);
+    }
+
+    function tokenText(token: ShapeFeatureToken): string {
+        switch (token.kind) {
+            case 'ref':
+                return token.name;
+            case 'call':
+                return `${token.name}()`;
+            default:
+                return token.text.length > 24 ? `${token.text.slice(0, 23)}…` : token.text;
+        }
+    }
 
     function uniformLabel(key: string): string {
         return panel.uniformControls.find((control) => control.key === key)?.label ?? key;
@@ -72,32 +146,80 @@
     {#each list as token, index (index)}
         {#if token.kind === 'text'}
             <span class="shape-code-text">{token.text}</span>
-        {:else if token.kind === 'ref'}
+        {:else if token.kind === 'ref' && token.step}
             {@const target = byName.get(token.name)}
             <button
                 class="shape-ref"
                 data-role={target?.role ?? 'opaque'}
                 type="button"
-                title={refTitle(token.name)}
-                onclick={(event) => { event.stopPropagation(); handlers.select(token.name, true); }}
+                title={`${refTitle(token.name)} (right-click to replace)`}
+                onclick={(event) => { event.stopPropagation(); selectFrom(event, token.name); }}
+                oncontextmenu={(event) => openValueMenu(event, feature, field, token)}
                 onmouseenter={() => handlers.hover(token.name)}
                 onmouseleave={() => handlers.hover(feature.name)}
             >{token.name}{#if target?.role === 'value' && target.value}<span class="shape-ref-value">{target.value.text}</span>{/if}</button>
+        {:else if token.kind === 'number'}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <span class="shape-slot" oncontextmenu={(event) => openValueMenu(event, feature, field, token)}>
+                <ShapeLiteral
+                    {token}
+                    label={literalLabel(feature, field)}
+                    onPreview={(value) => handlers.previewLiteral(token.slots, value)}
+                    onCommit={(value, step) => commitToken(feature, field, token, value, step)}
+                    onCancel={handlers.cancelPreview}
+                />
+            </span>
         {:else}
-            <ShapeLiteral
-                {token}
-                label={literalLabel(feature, field)}
-                onPreview={(value) => handlers.previewLiteral(token.slots, value)}
-                onCommit={(value, step) => commitToken(feature, field, token, value, step)}
-                onCancel={handlers.cancelPreview}
-            />
+            <button
+                class="shape-token"
+                data-kind={token.kind}
+                type="button"
+                disabled={!token.slot || token.slot.type === 'opaque'}
+                title={token.kind === 'call' ? `${token.name}: replace, unwrap, add an argument` : 'Replace'}
+                onclick={(event) => openValueMenu(event, feature, field, token)}
+                oncontextmenu={(event) => openValueMenu(event, feature, field, token)}
+            >{token.kind === 'call' ? `${token.name}(` : token.kind === 'ref' ? token.name : token.text}</button>
         {/if}
     {/each}
 {/snippet}
 
+{#snippet args(feature: ShapeFeature)}
+    <div class="shape-args">
+        {#each feature.fields as field, index (index)}
+            {@const whole = fieldToken(field)}
+            <div class="shape-arg">
+                {#if whole && whole.kind !== 'text' && whole.slot && whole.slot.type !== 'opaque'}
+                    <button
+                        class="shape-arg-label shape-arg-menu"
+                        type="button"
+                        title={`Replace${field.slot?.removable ? ' or remove' : ''} ${field.label || 'this argument'}`}
+                        onclick={(event) => openValueMenu(event, feature, field, whole)}
+                        oncontextmenu={(event) => openValueMenu(event, feature, field, whole)}
+                    >{field.label || '·'}</button>
+                {:else}
+                    <span class="shape-arg-label">{field.label}</span>
+                {/if}
+                <span class="shape-arg-code">{@render tokens(feature, field, field.tokens)}</span>
+            </div>
+        {/each}
+        {#if feature.adds.length > 0 && isSelected(feature.name)}
+            <div class="shape-adds">
+                {#each feature.adds as add (`${add.kind}:${add.name}:${add.target.start}`)}
+                    <button
+                        class="shape-add"
+                        type="button"
+                        title={add.kind === 'option' ? `Set ${add.name}` : `Add another ${add.name}`}
+                        onclick={(event) => openAdd(event, feature, add)}
+                    >+ {add.name}</button>
+                {/each}
+            </div>
+        {/if}
+    </div>
+{/snippet}
+
 <section class="tab-panel shape-panel" bind:this={listElement}>
     <p class="group-caption">
-        {panel.features.fileName}: drag a number to change it, click the model to find its step.
+        {panel.features.fileName}: drag a number to change it, right-click a value to replace it, click the model to find its step.
     </p>
 
     {#if uniforms.length > 0}
@@ -108,26 +230,31 @@
                     {@const overridden = panel.overriddenUniformKeys.includes(feature.name)}
                     <div
                         class="shape-uniform"
-                        class:is-selected={panel.selected === feature.name}
+                        class:is-selected={isSelected(feature.name)}
                         data-step={feature.name}
                     >
-                        <button class="shape-name" type="button" title={`${uniformLabel(feature.name)} (line ${feature.line})`} onclick={() => handlers.select(feature.name, true)}>
+                        <button class="shape-name" type="button" title={`${uniformLabel(feature.name)} (line ${feature.line})`} onclick={(event) => selectFrom(event, feature.name)}>
                             {feature.name}
                         </button>
-                        <span class="shape-args">
-                            {#each numberFields(feature) as field (field.label)}
-                                <span class="shape-arg-inline">
-                                    <span class="shape-arg-label">{field.label}</span>
-                                    {@render tokens(feature, field, field.tokens)}
-                                </span>
-                            {/each}
-                        </span>
+                        {#if !isSelected(feature.name)}
+                            <span class="shape-args">
+                                {#each numberFields(feature) as field (field.label)}
+                                    <span class="shape-arg-inline">
+                                        <span class="shape-arg-label">{field.label}</span>
+                                        {@render tokens(feature, field, field.tokens)}
+                                    </span>
+                                {/each}
+                            </span>
+                        {/if}
                         {#if overridden}
                             <span class="shape-session" title="Session value (overrides the default)">
                                 {Number(panel.uniformValues[feature.name]?.toPrecision(6))}
                                 <button class="field-override-reset" type="button" title="Reset to the default" aria-label={`Reset ${feature.name}`} onclick={() => handlers.resetUniform(feature.name)}>&#8634;</button>
                                 <button class="field-override-reset" type="button" title="Write the session value as the default" aria-label={`Commit ${feature.name} to scene.ts`} onclick={() => handlers.commitUniform(feature.name)}>&#8615;</button>
                             </span>
+                        {/if}
+                        {#if isSelected(feature.name)}
+                            <div class="shape-uniform-args">{@render args(feature)}</div>
                         {/if}
                     </div>
                 {/each}
@@ -136,19 +263,49 @@
     {/if}
 
     <section class="inspector-group shape-steps">
-        <h3>Steps</h3>
+        <div class="shape-toolbar">
+            <h3>Steps</h3>
+            <button
+                class="chrome-button chrome-button-ghost shape-tool"
+                type="button"
+                title="Add a step after the selection (or at the end)"
+                onclick={(event) => openMenu(event, 'New step', paletteMenu(panel.selected[panel.selected.length - 1] ?? null))}
+            >+ Add</button>
+            {#if panel.selected.length > 0}
+                <span class="shape-toolbar-selection" title={panel.selected.join(', ')}>
+                    {panel.selected.length === 1 ? panel.selected[0] : `${panel.selected.length} selected`}
+                </span>
+                {#each quickActions as item (item.label)}
+                    <button
+                        class="chrome-button chrome-button-ghost shape-tool"
+                        type="button"
+                        title={item.detail ? `${QUICK_ACTIONS[item.label].title} (${item.detail})` : QUICK_ACTIONS[item.label].title}
+                        onclick={() => choose(item)}
+                    >{QUICK_ACTIONS[item.label].text}</button>
+                {/each}
+                {#if moreActions.length > 0}
+                    <button
+                        class="chrome-button chrome-button-ghost shape-tool"
+                        type="button"
+                        title="Wrap, inline, use as the scene shape"
+                        onclick={(event) => openMenu(event, panel.selected.join(', '), moreActions)}
+                    >Edit ▾</button>
+                {/if}
+            {/if}
+        </div>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="shape-step-list" onmouseleave={() => handlers.hover(null)}>
             {#each steps as feature (feature.name)}
                 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
                 <div
                     class="shape-step"
-                    class:is-selected={panel.selected === feature.name}
+                    class:is-selected={isSelected(feature.name)}
                     class:is-hovered={panel.hovered === feature.name}
                     data-role={feature.role}
                     data-step={feature.name}
                     onmouseenter={() => handlers.hover(feature.name)}
-                    onclick={() => handlers.select(feature.name, true)}
+                    onclick={(event) => selectFrom(event, feature.name)}
+                    oncontextmenu={(event) => { if (!isSelected(feature.name)) handlers.select(feature.name); openMenu(event, feature.name, stepMenu(panel.features, isSelected(feature.name) ? panel.selected : [feature.name])); }}
                 >
                     <header class="shape-step-head">
                         <span class="shape-role">{ROLE_LABELS[feature.role]}</span>
@@ -179,19 +336,10 @@
                         >:{feature.line}</button>
                     </header>
 
-                    {#if feature.fields.length > 0}
-                        <div class="shape-args">
-                            {#each feature.fields as field, index (index)}
-                                <div class="shape-arg">
-                                    {#if field.label}
-                                        <span class="shape-arg-label">{field.label}</span>
-                                    {/if}
-                                    <span class="shape-arg-code">{@render tokens(feature, field, field.tokens)}</span>
-                                </div>
-                            {/each}
-                        </div>
+                    {#if feature.fields.length > 0 || feature.adds.length > 0}
+                        {@render args(feature)}
                     {:else if feature.role === 'opaque'}
-                        <pre class="shape-opaque" title={feature.code}>{panel.selected === feature.name ? feature.code : firstLine(feature.code)}</pre>
+                        <pre class="shape-opaque" title={feature.code}>{isSelected(feature.name) ? feature.code : firstLine(feature.code)}</pre>
                     {/if}
 
                     {#if feature.usedBy.length > 0}
@@ -202,7 +350,7 @@
                                     class="shape-ref"
                                     data-role={byName.get(name)?.role ?? 'opaque'}
                                     type="button"
-                                    onclick={(event) => { event.stopPropagation(); handlers.select(name, true); }}
+                                    onclick={(event) => { event.stopPropagation(); selectFrom(event, name); }}
                                     onmouseenter={() => handlers.hover(name)}
                                     onmouseleave={() => handlers.hover(feature.name)}
                                 >{name}</button>
@@ -214,6 +362,10 @@
         </div>
     </section>
 </section>
+
+{#if menu}
+    <ShapeMenu title={menu.title} items={menu.items} x={menu.x} y={menu.y} onChoose={choose} onClose={() => { menu = null; }} />
+{/if}
 
 <style>
     .shape-panel {
@@ -282,6 +434,15 @@
         cursor: pointer;
     }
 
+    .shape-uniform-args {
+        flex-basis: 100%;
+    }
+
+    .shape-uniform-args .shape-args {
+        display: grid;
+        margin: 2px 0 4px;
+    }
+
     .shape-arg-inline {
         display: inline-flex;
         align-items: baseline;
@@ -294,6 +455,98 @@
         align-items: baseline;
         color: var(--accent);
         font: var(--text-sm) var(--font-mono);
+    }
+
+    .shape-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+    }
+
+    .shape-toolbar h3 {
+        margin-right: 6px;
+    }
+
+    .shape-toolbar-selection {
+        max-width: 14ch;
+        margin-left: 6px;
+        overflow: hidden;
+        color: var(--pick-selected);
+        font: 600 var(--text-xs) var(--font-mono);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .shape-tool {
+        min-height: 22px;
+        padding: 0 7px;
+        font-size: var(--text-xs);
+    }
+
+    .shape-token {
+        margin: 0;
+        padding: 0 1px;
+        border: 0;
+        border-radius: var(--radius-sm);
+        background: none;
+        color: var(--ink);
+        font: var(--text-sm) var(--font-mono);
+        cursor: pointer;
+    }
+
+    .shape-token[data-kind='call'] {
+        color: var(--ink-muted);
+        font-weight: 600;
+    }
+
+    .shape-token[data-kind='string'] {
+        color: var(--success, #5fae6a);
+    }
+
+    .shape-token:disabled {
+        color: var(--ink-muted);
+        cursor: default;
+    }
+
+    .shape-token:not(:disabled):hover {
+        background: var(--hover);
+        color: var(--accent);
+    }
+
+    .shape-arg-menu {
+        padding: 0;
+        border: 0;
+        background: none;
+        text-align: left;
+        cursor: pointer;
+    }
+
+    .shape-arg-menu:hover {
+        color: var(--accent);
+        text-decoration: underline dotted;
+    }
+
+    .shape-adds {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 2px;
+    }
+
+    .shape-add {
+        padding: 0 6px;
+        border: 1px dashed var(--line-strong);
+        border-radius: 999px;
+        background: none;
+        color: var(--ink-faint);
+        font: var(--text-xs) var(--font-mono);
+        cursor: pointer;
+    }
+
+    .shape-add:hover {
+        border-color: var(--accent);
+        color: var(--accent);
     }
 
     .shape-step-list {

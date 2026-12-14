@@ -25,43 +25,18 @@ export type StepArgumentSource =
     /** A non-literal number expression, e.g. Math.PI or 2 * radius: read-only. */
     | { kind: 'expression'; text: string; span: SourceSpan };
 
-/** One argument of a step's call as the UI lists it: a property of an options object, or a positional argument. */
-export interface StepArgumentField {
-    /** 'radius', 'orbit.turns', or '' for a positional argument. */
-    label: string;
-    /** The argument path of the value ('0.radius', '1'). */
-    path: string;
-    span: SourceSpan;
-}
-
 export interface ShapeStepSource {
     name: string;
-    /** The whole statement (`const name = ...;`, with its leading comments' end excluded). */
-    span: SourceSpan;
-    /** 1-based line of the declaration. */
-    line: number;
-    /** The called function's name (`sweep`, `noise.simplex`), when the initializer is a call. */
-    callee: string | null;
-    /** The call's arguments as listed in the UI, in source order. */
-    fields: StepArgumentField[];
     /** `const name = 1.55` (or -1.55): the literal's span. */
     valueLiteral: { span: SourceSpan; text: string } | null;
     /** By argument path ('0.radius', '0.harmonics.1.2', '1.0.1' for a nested call's argument). */
     args: Record<string, StepArgumentSource>;
 }
 
-/** A top-level function declaration (a helper): opaque to the UI. */
-export interface ShapeHelperSource {
-    name: string;
-    span: SourceSpan;
-    line: number;
-}
-
 export interface ShapeSourceAnalysis {
     /** Top-level const names in source order. */
     stepNames: string[];
     steps: Record<string, ShapeStepSource>;
-    helpers: ShapeHelperSource[];
 }
 
 const analysisCache = new Map<string, ShapeSourceAnalysis>();
@@ -75,12 +50,7 @@ export function analyzeShapeSource(source: string, fileName: string): ShapeSourc
     const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS);
     const stepNames: string[] = [];
     const steps: Record<string, ShapeStepSource> = {};
-    const helpers: ShapeHelperSource[] = [];
     for (const statement of file.statements) {
-        if (ts.isFunctionDeclaration(statement) && statement.name) {
-            helpers.push({ name: statement.name.text, span: spanOf(statement, file), line: lineOf(statement, file) });
-            continue;
-        }
         if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) {
             continue;
         }
@@ -92,12 +62,6 @@ export function analyzeShapeSource(source: string, fileName: string): ShapeSourc
             stepNames.push(name);
             const step: ShapeStepSource = {
                 name,
-                span: statement.declarationList.declarations.length === 1
-                    ? spanOf(statement, file)
-                    : spanOf(declaration, file),
-                line: lineOf(declaration, file),
-                callee: null,
-                fields: [],
                 valueLiteral: null,
                 args: {},
             };
@@ -105,15 +69,13 @@ export function analyzeShapeSource(source: string, fileName: string): ShapeSourc
             if (initializer && readNumberLiteral(initializer) !== null) {
                 step.valueLiteral = { span: spanOf(initializer, file), text: initializer.getText(file) };
             } else if (initializer && ts.isCallExpression(initializer)) {
-                step.callee = initializer.expression.getText(file);
-                step.fields = listArgumentFields(initializer, file);
                 recordCallArguments(initializer, '', step.args, file);
             }
             steps[name] = step;
         }
     }
 
-    const analysis = { stepNames, steps, helpers };
+    const analysis = { stepNames, steps };
     if (analysisCache.size > 64) {
         analysisCache.clear();
     }
@@ -191,45 +153,6 @@ function recordValue(expression: ts.Expression, path: string, out: Record<string
         return;
     }
     out[path] = { kind: 'expression', text: node.getText(file), span: spanOf(node, file) };
-}
-
-/**
- * The call's arguments as fields: each property of an options object
- * (nested option objects flattened to 'orbit.turns'), and each positional
- * argument as an unlabelled field.
- */
-function listArgumentFields(call: ts.CallExpression, file: ts.SourceFile): StepArgumentField[] {
-    const fields: StepArgumentField[] = [];
-    const addObject = (object: ts.ObjectLiteralExpression, label: string, path: string): void => {
-        for (const property of object.properties) {
-            if (!(ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))
-                || !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) {
-                continue;
-            }
-            const name = property.name.text;
-            const value = ts.isPropertyAssignment(property) ? unwrap(property.initializer) : property.name;
-            const childLabel = label ? `${label}.${name}` : name;
-            const childPath = joinPath(path, name);
-            if (ts.isObjectLiteralExpression(value)) {
-                addObject(value, childLabel, childPath);
-            } else {
-                fields.push({ label: childLabel, path: childPath, span: spanOf(value, file) });
-            }
-        }
-    };
-    call.arguments.forEach((argument, index) => {
-        const value = unwrap(argument);
-        if (ts.isObjectLiteralExpression(value)) {
-            addObject(value, '', String(index));
-        } else {
-            fields.push({ label: '', path: String(index), span: spanOf(value, file) });
-        }
-    });
-    return fields;
-}
-
-function lineOf(node: ts.Node, file: ts.SourceFile): number {
-    return file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
 }
 
 function joinPath(prefix: string, segment: string): string {

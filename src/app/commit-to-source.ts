@@ -1,8 +1,9 @@
 import { SCENE_ENTRY_FILES } from '../core/scene-manifest';
-import type { SceneBundle } from '../core/shader-pipeline';
+import { SCENE_GLSL_FILE, type SceneBundle } from '../core/shader-pipeline';
 import type { CurvePoint } from '../core/curves';
 import { setManifestCurvePoints, setManifestScalarDefault, setNumberLiteral } from '../core/source-edit';
 import type { ShapeFeatureList } from '../core/shape/features';
+import { applyShapeEdit, type ShapeEdit } from '../core/shape/structure-edit';
 import type { SourceSpan } from '../core/shape/steps';
 import type { SceneConfigView } from '../studio/types';
 
@@ -177,5 +178,33 @@ export function planLiteralEdit(
             source: edit.source,
             summary: `${target.label} = ${formatSummaryValue(value)}`,
         },
+    };
+}
+
+/**
+ * Plans a structural edit of a shape program (the Shape tab's menus): the
+ * edit applies to the scene's working copy, which must still hold the text
+ * the feature list was built from. `select` names the steps to select after.
+ */
+export function planShapeEdit(
+    bundle: SceneBundle | null,
+    features: ShapeFeatureList | null,
+    edit: ShapeEdit,
+): { ok: true; plan: CommitToSourcePlan; select: string[] | null } | { ok: false; reason: string } {
+    if (!bundle || !features) {
+        return { ok: false, reason: 'The active scene is not a shape program.' };
+    }
+    const source = bundle.files[features.fileName];
+    if (typeof source !== 'string' || source !== features.source) {
+        return { ok: false, reason: `${features.fileName} changed since the feature list was built; try again.` };
+    }
+    const result = applyShapeEdit({ source, fileName: features.fileName, glsl: bundle.files[SCENE_GLSL_FILE] ?? '' }, edit);
+    if (!result.ok) {
+        return { ok: false, reason: result.reason };
+    }
+    return {
+        ok: true,
+        plan: { sceneId: bundle.id, fileName: features.fileName, source: result.source, summary: result.summary },
+        select: result.select,
     };
 }

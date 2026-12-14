@@ -2,7 +2,7 @@
 
 ## Status (2026-12-14)
 
-**Phases S1, S2 and S3 done (2026-12-14); S4 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
+**Phases S1 to S4 done (2026-12-14); S5 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
 
 Revised 2026-12-14 after a review:
 
@@ -296,8 +296,9 @@ All structured edits go through the same document layer as the code editor. An e
 - add a step from a palette (inserts a `const` after the selection)
 - delete (refused if other steps reference it, listing them)
 - rename (identifier rename across the file through the TS AST)
-- wrap the selection (union, subtract, smooth, translate, ...)
+- wrap the selection (union, subtract, translate, ...) in a new step, or wrap one step's value in place
 - reorder (within dependency order)
+- per value: replace it (a number, an earlier step, a new field or shape), wrap it, unwrap a call, extract it into a step, remove an optional argument; per call: add an option or another argument
 
 **Viewport handles.** Each operation can declare handles:
 
@@ -383,11 +384,19 @@ Known limits: only `scene.ts`'s own consts are named, so steps in a helper modul
 
 Exit, as measured: every editable literal of the three migrated scenes (69 in `threaded_coupler`, 23 in `lamp_shade`, 59 in `isolator_shade`, uniform specs included) was changed by one unit from the panel. Each time, the file's diff was exactly that literal, the restore gave back the identical file, and no program was linked. Picking on the coupler selects `plugBody`, `head`, `nose`, `outer` and `grip` where expected.
 
-### Phase S4: structural edits
+### Phase S4: structural edits (done 2026-12-14)
 
-Includes the palette, delete, rename, wrap and reorder, all as text edits with formatting preserved.
+- **The vocabulary as the UI edits it** (`src/core/shape/catalog.ts`): each builder's parameters and their value types (`num`, `shape`, `section`, `vec3`, `string`, options objects…), the templates new calls start from, the wraps for values and shapes, and the palette.
+- **Edits** (`src/core/shape/structure-edit.ts`) are pure text edits found through the TS AST, each checked against the text it was planned on:
+  - insert, delete (refused while read, naming the readers), rename (every reference, shorthand properties expanded, uniform keys in `uniforms:` objects; refused if `scene.glsl` reads the uniform or a local shadows the name), move (within dependency order), wrap (a new step over the selection; `union`/`subtract` follow the selection order and take over the scene's `shape:`), inline (a step read once), set the scene's shape
+  - per value: replace, remove an argument, element or option, append an argument, add an option, extract into a step, set a string. `pitch: 0.2` pointed at the step `pitch`, or an option added as its own name, is written shorthand.
+  - every edit ends by bringing the `implicit/shape` import in line with what the file calls, one name at a time in place, so a sorted, wrapped import stays as it was written (an insert then a delete gives back the identical file)
+  - typed numbers are written as typed (`0`, `0.1`); dragged ones keep the literal's decimals (S3)
+- **Typed tokens** (`features.ts`, now built from the AST): each value in an argument carries a slot (its span, the type that fits there, whether it is a shorthand or removable); call heads list their unwraps and the options and arguments they could still take.
+- **Menus** (`src/core/shape/edit-menu.ts`, `ShapeMenu.svelte`): right-click a value, or click an argument's label or a call head, for what may replace or wrap it (only steps declared earlier are offered, as a const cannot be read before it); `+ option` chips on the selected step; `+ Add` opens the palette; the toolbar has rename, ↑ ↓, delete, and an Edit menu (wrap, wrap in place, inline, use as the scene shape). Shift- or ⌘-click selects several steps. Names and texts are asked in the name dialog, which asks again with the reason when a name is refused.
+- **New Scene** offers a shape program (only `scene.ts`, one starter `cylinder`) next to the GLSL template, and opens the Shape tab.
 
-Exit: build the `threaded_coupler` plug from an empty program without touching the code editor. The resulting file reads like a hand-written one.
+Exit, as measured: the `threaded_coupler` plug (seven uniforms with their labels, sections, descriptions and options; `crest`, `ends`, `plugBody`, `head`, `nose`, `plug`) was built from New Scene's starter by 90 DOM events (clicks, context menus, the name dialog, typed numbers), none in the code editor. The plug's statements came out identical to the hand-written ones except the order of one product (`mul(add(coreRadius, 0.02), 2)`, since wrapping puts the wrapped value first), the uniforms identical except `label` before `options` in `handedness` (an added option goes last), and the import a single sorted line. Against a copy of the coupler whose `shape:` is `plug`, `implicitDev.parity` reports a maximum distance difference of 0 in both directions.
 
 ### Phase S5: handles
 

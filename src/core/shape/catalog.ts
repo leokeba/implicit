@@ -1,0 +1,399 @@
+/**
+ * The shape language's vocabulary as the UI edits it: what each builder
+ * takes, where a value of which kind fits, and the code a new call starts
+ * from. The runtime (`src/shape-runtime`) checks values; this describes
+ * them, so the palette, the argument menus and wraps write valid code.
+ */
+
+export interface OptionsType {
+    options: ParamSpec[];
+}
+
+/**
+ * - num: a number literal, or anything numeric (a value step, a uniform, a field)
+ * - number: a number literal only (a uniform's spec)
+ * - shape, section: a 3D shape or a 2D section
+ * - vec3: `[num, num, num]`
+ * - string: a string literal
+ * - handedness: 'right', 'left', or num
+ * - points, harmonics: arrays of number pairs or `[k, amplitude, phase]` triples
+ * - strings: an array of string literals (a uniform's options)
+ * - opaque: written by hand only
+ */
+export type ValueType = 'num' | 'number' | 'shape' | 'section' | 'vec3' | 'string' | 'handedness' | 'points' | 'harmonics' | 'strings' | 'opaque' | OptionsType;
+
+export interface ParamSpec {
+    name: string;
+    type: ValueType;
+    optional?: boolean;
+    /** The code a new value starts as. */
+    template: string;
+}
+
+export type BuilderKind = 'shape' | 'section' | 'field' | 'uniform';
+
+export interface BuilderSpec {
+    /** As called: 'radial', 'noise.simplex'. */
+    name: string;
+    /** The binding imported from 'implicit/shape': 'radial', 'noise'. */
+    importName: string;
+    kind: BuilderKind;
+    description: string;
+    /** Positional parameters; an options object is one parameter of type OptionsType. */
+    params: ParamSpec[];
+    /** The last parameter repeats, with at least `min` arguments in all. */
+    variadic?: { type: ValueType; min: number; template: string };
+}
+
+const num = (name: string, template: string, optional = false): ParamSpec => ({ name, type: 'num', template, optional });
+const options = (params: ParamSpec[]): ParamSpec => ({ name: 'options', type: { options: params }, template: '' });
+
+export const BUILDERS: BuilderSpec[] = [
+    // Uniforms -------------------------------------------------------------
+    {
+        name: 'uniform',
+        importName: 'uniform',
+        kind: 'uniform',
+        description: 'A scene uniform: a slider in the inspector, named after its const.',
+        params: [options([
+            { name: 'default', type: 'number', template: '0.5' },
+            { name: 'min', type: 'number', template: '0', optional: true },
+            { name: 'max', type: 'number', template: '1', optional: true },
+            { name: 'step', type: 'number', template: '0.01', optional: true },
+            { name: 'label', type: 'string', template: "''", optional: true },
+            { name: 'section', type: 'string', template: "''", optional: true },
+            { name: 'description', type: 'string', template: "''", optional: true },
+            { name: 'options', type: 'strings', template: "['Off', 'On']", optional: true },
+        ])],
+    },
+
+    // Shapes ---------------------------------------------------------------
+    {
+        name: 'cylinder',
+        importName: 'cylinder',
+        kind: 'shape',
+        description: 'A capped cylinder around the y axis.',
+        params: [options([num('radius', '0.5'), num('halfHeight', '1')])],
+    },
+    {
+        name: 'roundCylinder',
+        importName: 'roundCylinder',
+        kind: 'shape',
+        description: 'A cylinder with rounded edges (outer radius and half-height).',
+        params: [options([num('radius', '0.5'), num('halfHeight', '1'), num('rounding', '0.05')])],
+    },
+    {
+        name: 'radial',
+        importName: 'radial',
+        kind: 'shape',
+        description: 'A solid of revolution: radius may be a field of height and angle.',
+        params: [options([num('radius', '0.5'), num('halfHeight', '1')])],
+    },
+    {
+        name: 'sweep',
+        importName: 'sweep',
+        kind: 'shape',
+        description: 'Sweeps a 2D section up the y axis, optionally orbiting and spinning.',
+        params: [
+            { name: 'section', type: 'section', template: '' },
+            options([
+                num('halfHeight', '1'),
+                { name: 'orbit', type: { options: [num('radius', '0.2'), num('turns', '1')] }, template: '{ radius: 0.2, turns: 1 }', optional: true },
+                num('spin', '0', true),
+            ]),
+        ],
+    },
+    {
+        name: 'translate',
+        importName: 'translate',
+        kind: 'shape',
+        description: 'Moves a shape.',
+        params: [
+            { name: 'shape', type: 'shape', template: '' },
+            { name: 'offset', type: 'vec3', template: '[0, 0, 0]' },
+        ],
+    },
+    {
+        name: 'union',
+        importName: 'union',
+        kind: 'shape',
+        description: 'Everything inside any of the shapes.',
+        params: [],
+        variadic: { type: 'shape', min: 2, template: '' },
+    },
+    {
+        name: 'subtract',
+        importName: 'subtract',
+        kind: 'shape',
+        description: 'The first shape minus the others.',
+        params: [],
+        variadic: { type: 'shape', min: 2, template: '' },
+    },
+    {
+        name: 'displace',
+        importName: 'displace',
+        kind: 'shape',
+        description: 'Offsets a surface by a field (positive grows it).',
+        params: [
+            { name: 'shape', type: 'shape', template: '' },
+            num('amount', '0'),
+        ],
+    },
+    {
+        name: 'clipY',
+        importName: 'clipY',
+        kind: 'shape',
+        description: 'Cuts a shape flat at ±halfHeight (or between min and max).',
+        params: [
+            { name: 'shape', type: 'shape', template: '' },
+            options([num('halfHeight', '1')]),
+        ],
+    },
+
+    // 2D sections ----------------------------------------------------------
+    {
+        name: 'polar',
+        importName: 'polar',
+        kind: 'section',
+        description: 'A 2D section: a circle, optionally shaped by harmonics [k, amplitude, phase].',
+        params: [options([
+            num('radius', '0.3'),
+            { name: 'harmonics', type: 'harmonics', template: '[[3, 0.1, 0]]', optional: true },
+        ])],
+    },
+
+    // Fields ---------------------------------------------------------------
+    {
+        name: 'height01',
+        importName: 'height01',
+        kind: 'field',
+        description: '0 at -halfHeight, 1 at +halfHeight.',
+        params: [options([num('halfHeight', '1')])],
+    },
+    {
+        name: 'thread',
+        importName: 'thread',
+        kind: 'field',
+        description: 'A helical thread profile, 0 to 1.',
+        params: [options([
+            num('pitch', '0.2'),
+            num('crest', '1', true),
+            { name: 'handedness', type: 'handedness', template: "'left'", optional: true },
+        ])],
+    },
+    {
+        name: 'endFade',
+        importName: 'endFade',
+        kind: 'field',
+        description: '1 in the middle, fading to 0 over `length` at both ends.',
+        params: [options([num('halfHeight', '1'), num('length', '0.2')])],
+    },
+    {
+        name: 'noise.simplex',
+        importName: 'noise',
+        kind: 'field',
+        description: 'Simplex noise, -1 to 1.',
+        params: [options([
+            { name: 'scale', type: 'num', template: '1', optional: true },
+            { name: 'offset', type: 'vec3', template: '[0, 0, 0]', optional: true },
+        ])],
+    },
+    {
+        name: 'curve.y',
+        importName: 'curve',
+        kind: 'field',
+        description: 'A profile curve over height: points are [t, value] with t from 0 (bottom) to 1 (top).',
+        params: [options([
+            { name: 'points', type: 'points', template: '[[0, 1], [0.5, 1], [1, 1]]' },
+            num('halfHeight', '1'),
+            { name: 'interpolation', type: 'string', template: "'linear'", optional: true },
+        ])],
+    },
+    {
+        name: 'glsl.field',
+        importName: 'glsl',
+        kind: 'field',
+        description: 'Calls a GLSL function from scene.glsl.',
+        params: [
+            { name: 'name', type: 'string', template: "'myField'" },
+            options([
+                { name: 'space', type: 'string', template: "'surface'", optional: true },
+                num('halfHeight', '1', true),
+            ]),
+        ],
+    },
+    {
+        name: 'world',
+        importName: 'world',
+        kind: 'field',
+        description: 'Reads a field at the scene point instead of the shape\'s.',
+        params: [num('field', '')],
+    },
+
+    // Field maths ----------------------------------------------------------
+    { name: 'add', importName: 'add', kind: 'field', description: 'a + b + …', params: [], variadic: { type: 'num', min: 2, template: '0' } },
+    { name: 'mul', importName: 'mul', kind: 'field', description: 'a × b × …', params: [], variadic: { type: 'num', min: 2, template: '1' } },
+    { name: 'sub', importName: 'sub', kind: 'field', description: 'a − b', params: [num('a', '0'), num('b', '0')] },
+    { name: 'div', importName: 'div', kind: 'field', description: 'a ÷ b', params: [num('a', '0'), num('b', '1')] },
+    { name: 'neg', importName: 'neg', kind: 'field', description: '−value', params: [num('value', '0')] },
+    { name: 'mix', importName: 'mix', kind: 'field', description: 'a + (b − a) × t', params: [num('a', '0'), num('b', '1'), num('t', '0.5')] },
+    { name: 'clamp', importName: 'clamp', kind: 'field', description: 'value limited to [low, high]', params: [num('value', '0'), num('low', '0'), num('high', '1')] },
+    { name: 'smoothstep', importName: 'smoothstep', kind: 'field', description: '0 below edge0, 1 above edge1, smooth between', params: [num('edge0', '0'), num('edge1', '1'), num('value', '0')] },
+    { name: 'pow', importName: 'pow', kind: 'field', description: 'base ^ exponent', params: [num('base', '0'), num('exponent', '1')] },
+    { name: 'sin', importName: 'sin', kind: 'field', description: 'sin(value)', params: [num('value', '0')] },
+    { name: 'cos', importName: 'cos', kind: 'field', description: 'cos(value)', params: [num('value', '0')] },
+    { name: 'abs', importName: 'abs', kind: 'field', description: '|value|', params: [num('value', '0')] },
+    { name: 'min', importName: 'min', kind: 'field', description: 'the smallest', params: [], variadic: { type: 'num', min: 2, template: '1' } },
+    { name: 'max', importName: 'max', kind: 'field', description: 'the largest', params: [], variadic: { type: 'num', min: 2, template: '0' } },
+    {
+        name: 'remap',
+        importName: 'remap',
+        kind: 'field',
+        description: 'value mapped from [inLow, inHigh] to [outLow, outHigh]',
+        params: [num('value', '0'), num('inLow', '0'), num('inHigh', '1'), num('outLow', '0'), num('outHigh', '1')],
+    },
+];
+
+/** Fields exported as values, not calls. */
+export const BUILTIN_FIELDS: Array<{ name: string; description: string }> = [
+    { name: 'height', description: 'The point\'s y.' },
+    { name: 'angle', description: 'The point\'s angle around the y axis, -π to π.' },
+];
+
+const byName = new Map(BUILDERS.map((builder) => [builder.name, builder]));
+
+export function findBuilder(name: string): BuilderSpec | null {
+    return byName.get(name) ?? null;
+}
+
+/** Every binding 'implicit/shape' exports that the UI may write. */
+export const SHAPE_IMPORT_NAMES = new Set([...BUILDERS.map((builder) => builder.importName), ...BUILTIN_FIELDS.map((field) => field.name)]);
+
+/** The type of the argument at `index` of a call to `builder`. */
+export function argumentType(builder: BuilderSpec, index: number): ValueType {
+    if (index < builder.params.length) {
+        return builder.params[index].type;
+    }
+    return builder.variadic?.type ?? 'opaque';
+}
+
+/** A new call with every required argument at its template: `radial({ radius: 0.5, halfHeight: 1 })`. */
+export function newCallCode(builder: BuilderSpec, first?: string): string {
+    const args: string[] = builder.params.map((param, index) => {
+        if (index === 0 && first !== undefined) {
+            return first;
+        }
+        return typeof param.type === 'object' ? optionsCode(param.type) : param.template;
+    });
+    if (builder.variadic) {
+        const count = Math.max(builder.variadic.min - args.length, 0);
+        for (let index = 0; index < count; index++) {
+            args.push(args.length === 0 && first !== undefined ? first : builder.variadic.template);
+        }
+    }
+    return `${builder.name}(${args.join(', ')})`;
+}
+
+function optionsCode(type: OptionsType): string {
+    const required = type.options.filter((param) => !param.optional);
+    return required.length === 0
+        ? '{}'
+        : `{ ${required.map((param) => `${param.name}: ${typeof param.type === 'object' ? optionsCode(param.type) : param.template}`).join(', ')} }`;
+}
+
+/**
+ * Field operations that take an existing value as an argument, for "wrap
+ * this value in…": the value goes where the operation reads its input.
+ */
+export const VALUE_WRAPS: Array<{ name: string; code: (value: string) => string; fieldOnly?: boolean }> = [
+    { name: 'add', code: (value) => `add(${value}, 0)` },
+    { name: 'sub', code: (value) => `sub(${value}, 0)` },
+    { name: 'mul', code: (value) => `mul(${value}, 1)` },
+    { name: 'div', code: (value) => `div(${value}, 1)` },
+    { name: 'neg', code: (value) => `neg(${value})` },
+    { name: 'mix', code: (value) => `mix(${value}, 1, 0.5)` },
+    { name: 'clamp', code: (value) => `clamp(${value}, 0, 1)` },
+    { name: 'smoothstep', code: (value) => `smoothstep(0, 1, ${value})` },
+    { name: 'pow', code: (value) => `pow(${value}, 1)` },
+    { name: 'sin', code: (value) => `sin(${value})` },
+    { name: 'cos', code: (value) => `cos(${value})` },
+    { name: 'abs', code: (value) => `abs(${value})` },
+    { name: 'min', code: (value) => `min(${value}, 1)` },
+    { name: 'max', code: (value) => `max(${value}, 0)` },
+    { name: 'remap', code: (value) => `remap(${value}, 0, 1, 0, 1)` },
+    { name: 'world', code: (value) => `world(${value})`, fieldOnly: true },
+];
+
+/** Fields that replace a value outright (they take no input). */
+export const FIELD_SOURCES = ['height01', 'thread', 'endFade', 'noise.simplex'];
+
+/** Shape operations that wrap a shape, for steps and for shape arguments. */
+export const SHAPE_WRAPS: Array<{ name: string; description: string; code: (shapes: string[]) => string; min: number; max: number; kind: 'shape' | 'section' }> = [
+    { name: 'translate', description: 'Move it', code: ([shape]) => `translate(${shape}, [0, 0, 0])`, min: 1, max: 1, kind: 'shape' },
+    { name: 'displace', description: 'Offset its surface by a field', code: ([shape]) => `displace(${shape}, 0)`, min: 1, max: 1, kind: 'shape' },
+    { name: 'clipY', description: 'Cut it flat at ±halfHeight', code: ([shape]) => `clipY(${shape}, { halfHeight: 1 })`, min: 1, max: 1, kind: 'shape' },
+    { name: 'union', description: 'Join the selected shapes', code: (shapes) => `union(${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
+    { name: 'subtract', description: 'The first selected minus the others', code: (shapes) => `subtract(${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
+    { name: 'sweep', description: 'Sweep the section up the y axis', code: ([section]) => `sweep(${section}, { halfHeight: 1 })`, min: 1, max: 1, kind: 'section' },
+];
+
+/** What the palette offers as new steps, in groups. */
+export interface PaletteEntry {
+    label: string;
+    description: string;
+    /** The name the dialog suggests. */
+    base: string;
+    /** The initializer, given the step's name. */
+    code: (name: string) => string;
+}
+
+const builderEntry = (name: string, base: string): PaletteEntry => {
+    const builder = findBuilder(name)!;
+    return { label: name, description: builder.description, base, code: () => newCallCode(builder) };
+};
+
+export const PALETTE: Array<{ group: string; entries: PaletteEntry[] }> = [
+    {
+        group: 'Values',
+        entries: [
+            {
+                label: 'uniform',
+                description: 'A slider in the inspector; the const names the uniform.',
+                base: 'amount',
+                code: (name) => `uniform({ default: 0.5, min: 0, max: 1, step: 0.01, label: '${labelFromName(name).replace(/'/g, "\\'")}' })`,
+            },
+            { label: 'number', description: 'A plain number other steps can read.', base: 'size', code: () => '1' },
+        ],
+    },
+    {
+        group: 'Shapes',
+        entries: [builderEntry('cylinder', 'cylinder'), builderEntry('roundCylinder', 'roundCylinder'), builderEntry('radial', 'body')],
+    },
+    {
+        group: '2D sections',
+        entries: [builderEntry('polar', 'section')],
+    },
+    {
+        group: 'Fields',
+        entries: [
+            builderEntry('height01', 't'),
+            builderEntry('thread', 'crest'),
+            builderEntry('endFade', 'ends'),
+            { ...builderEntry('noise.simplex', 'grain'), code: () => 'noise.simplex({ scale: 1 })' },
+            builderEntry('curve.y', 'profile'),
+            builderEntry('add', 'sum'),
+            builderEntry('mul', 'product'),
+            builderEntry('mix', 'blend'),
+        ],
+    },
+];
+
+/** "Core radius" from "coreRadius", for a new uniform's label. */
+export function labelFromName(name: string): string {
+    const words = name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/_+/g, ' ').trim().toLowerCase();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function isOptionsType(type: ValueType): type is OptionsType {
+    return typeof type === 'object';
+}

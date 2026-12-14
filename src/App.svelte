@@ -43,7 +43,9 @@
     } from './ui/inspector-schema';
     import { createPostprocessDocument } from './ui/postprocess-documents';
     import { createPostprocessDocumentSet, createSceneDocumentSet, hasUnsavedSceneEdits, isSceneBundleEqual } from './ui/documents';
-    import { planCommitToSource, planCurveEdit, planLiteralEdit, type CommitToSourcePlan, type CommitToSourceScope } from './app/commit-to-source';
+    import { planCommitToSource, planCurveEdit, planLiteralEdit, planShapeEdit, type CommitToSourcePlan, type CommitToSourceScope } from './app/commit-to-source';
+    import type { ShapeMenuAction } from './core/shape/edit-menu';
+    import { suggestStepName, type ShapeEdit } from './core/shape/structure-edit';
     import type { ShapePanelHandlers, ShapePanelState } from './ui/shape-panel';
     import type { CurvePoint } from './core/curves';
     import {
@@ -61,6 +63,7 @@
     import {
         buildSceneGlslTemplate,
         buildSceneManifestTemplate,
+        buildShapeManifestTemplate,
         formatEta,
         toSceneId,
     } from './app/helpers';
@@ -134,7 +137,7 @@
     let activePostprocessScriptId = $state(postprocessDocs.current().documents[0]?.id ?? '');
     let editorDocumentMode: 'scene' | 'postprocess' = $state('scene');
     /** Feature-list selection and hover (shape programs), by step name. */
-    let shapeSelected: string | null = $state(null);
+    let shapeSelected: string[] = $state([]);
     let shapeHovered: string | null = $state(null);
     /** A span for the code editor to select and scroll to; the nonce makes a repeat reveal count. */
     let editorReveal: { fileName: string; start: number; end: number; nonce: number } | null = $state(null);
@@ -194,17 +197,30 @@
         label: string;
         initial: string;
         hint?: string;
-        resolve: (value: string | null) => void;
+        confirmLabel?: string;
+        choices?: Array<{ value: string; label: string; hint: string }>;
+        resolve: (value: string | null, choice: string) => void;
     } | null = $state(null);
 
-    function requestName(options: { title: string; label: string; initial: string; hint?: string }): Promise<string | null> {
+    type NameRequest = { title: string; label: string; initial: string; hint?: string; confirmLabel?: string };
+
+    function requestName(options: NameRequest): Promise<string | null> {
         return new Promise((resolve) => {
-            nameDialog = { ...options, resolve };
+            nameDialog = { ...options, resolve: (value) => resolve(value) };
         });
     }
 
-    function settleNameDialog(value: string | null): void {
-        nameDialog?.resolve(value);
+    /** A name and one of `choices` (the dialog's radio group). */
+    function requestNameAndChoice(
+        options: NameRequest & { choices: Array<{ value: string; label: string; hint: string }> },
+    ): Promise<{ value: string; choice: string } | null> {
+        return new Promise((resolve) => {
+            nameDialog = { ...options, resolve: (value, choice) => resolve(value === null ? null : { value, choice }) };
+        });
+    }
+
+    function settleNameDialog(value: string | null, choice = ''): void {
+        nameDialog?.resolve(value, choice);
         nameDialog = null;
     }
 
@@ -1240,14 +1256,20 @@
             return;
         }
 
-        const requestedName = await requestName({
+        const request = await requestNameAndChoice({
             title: 'New Scene',
             label: 'Scene name',
             initial: 'New Scene',
+            choices: [
+                { value: 'shape', label: 'Shape program', hint: 'scene.ts only, built in the Shape tab' },
+                { value: 'glsl', label: 'GLSL', hint: 'mapScene() in scene.glsl' },
+            ],
         });
-        if (requestedName === null) {
+        if (request === null) {
             return;
         }
+        const requestedName = request.value;
+        const isShape = request.choice === 'shape';
 
         const existingIds = new Set(sceneDocs.current().documents.map((bundle) => bundle.id));
         let nextSceneId = toSceneId(requestedName);
@@ -1257,12 +1279,16 @@
             suffix += 1;
         }
 
-        const glslSource = buildSceneGlslTemplate(requestedName);
-        const manifestSource = buildSceneManifestTemplate(requestedName);
+        const manifestSource = isShape ? buildShapeManifestTemplate(requestedName) : buildSceneManifestTemplate(requestedName);
+        const files: Record<string, string> = isShape
+            ? { 'scene.ts': manifestSource }
+            : { [SCENE_GLSL_FILE]: buildSceneGlslTemplate(requestedName), 'scene.ts': manifestSource };
 
         if (workspaceBackend.writable) {
             try {
-                await workspaceBackend.saveSceneFile(nextSceneId, SCENE_GLSL_FILE, glslSource);
+                if (!isShape) {
+                    await workspaceBackend.saveSceneFile(nextSceneId, SCENE_GLSL_FILE, files[SCENE_GLSL_FILE]);
+                }
                 const savedBundle = await workspaceBackend.saveSceneFile(nextSceneId, 'scene.ts', manifestSource);
                 sceneDocs.applySaved(overlayBundledScene(savedBundle));
             } catch (error) {
@@ -1275,18 +1301,22 @@
             sceneDocs.upsertWorking({
                 id: nextSceneId,
                 name: requestedName.trim() || nextSceneId,
-                files: { [SCENE_GLSL_FILE]: glslSource, 'scene.ts': manifestSource },
+                files,
             });
         }
 
         applySceneRegistryResult(await studio.syncSceneBundles(sceneDocs.current().documents));
         editorDocumentMode = 'scene';
-        workspace.selectTab('scene');
-        revealEditor();
+        workspace.selectTab(isShape ? 'shape' : 'scene');
+        if (isShape) {
+            workspace.showDockPane('inspector');
+        } else {
+            revealEditor();
+        }
         await commitScene(nextSceneId);
-        activeSceneFileName = SCENE_GLSL_FILE;
+        activeSceneFileName = isShape ? 'scene.ts' : SCENE_GLSL_FILE;
         sceneEditorStatus = workspaceBackend.writable
-            ? `Created ${workspaceBackend.label}/scenes/${nextSceneId}/ with scene.glsl and scene.ts.`
+            ? `Created ${workspaceBackend.label}/scenes/${nextSceneId}/ with ${Object.keys(files).join(' and ')}.`
             : `Created scene '${nextSceneId}' in memory. Connect a project folder or run the dev server to persist it.`;
         status.setWorkspaceStatus(sceneEditorStatus);
         await resizeViewportAfterLayout();
@@ -1420,10 +1450,68 @@
         await applyManifestEdit(planned.plan, () => studio.clearSlotDrafts());
     }
 
+    /**
+     * Runs a Shape-tab menu action: asks for the name or text it needs, then
+     * writes the edit into scene.ts. A refused name asks again, with the reason.
+     */
+    async function runShapeAction(action: ShapeMenuAction): Promise<void> {
+        const features = config.shapeFeatures;
+        if (!features) {
+            return;
+        }
+        let hint: string | undefined;
+        let initial = action.kind === 'name'
+            ? action.initial ?? suggestStepName(features.source, features.fileName, action.base ?? 'step')
+            : action.kind === 'text' ? action.initial : '';
+        for (;;) {
+            let edit: ShapeEdit;
+            if (action.kind === 'edit') {
+                edit = action.edit;
+            } else {
+                const value = await requestName({
+                    title: action.title,
+                    label: action.kind === 'name' ? 'Name' : action.label,
+                    initial,
+                    hint,
+                    confirmLabel: 'Apply',
+                });
+                if (value === null) {
+                    return;
+                }
+                initial = value;
+                edit = action.make(value);
+            }
+            const planned = planShapeEdit(activeSceneBundle, config.shapeFeatures, edit);
+            if (!planned.ok) {
+                if (action.kind === 'edit') {
+                    status.setWorkspaceStatus(planned.reason);
+                    return;
+                }
+                hint = planned.reason;
+                continue;
+            }
+            await applyManifestEdit(planned.plan, () => {});
+            if (planned.select) {
+                shapeSelected = planned.select;
+            }
+            return;
+        }
+    }
+
     const shapeHandlers: ShapePanelHandlers = {
-        select: (name, reveal) => {
-            shapeSelected = name;
-            if (name && reveal) {
+        select: (name, options) => {
+            if (name === null) {
+                shapeSelected = [];
+                return;
+            }
+            if (options?.extend) {
+                shapeSelected = shapeSelected.includes(name)
+                    ? shapeSelected.filter((candidate) => candidate !== name)
+                    : [...shapeSelected, name];
+            } else {
+                shapeSelected = [name];
+            }
+            if (options?.reveal) {
                 void revealShapeStep(name, false);
             }
         },
@@ -1437,6 +1525,7 @@
         },
         commitLiteral: commitShapeLiteral,
         cancelPreview: () => studio.clearSlotDrafts(),
+        run: runShapeAction,
         showCode: (name) => revealShapeStep(name, true),
         resetUniform: (key) => resetFieldOverride('uniform', key),
         commitUniform: (key) => commitFieldToSource('uniform', key),
@@ -1447,7 +1536,7 @@
         if (!shapePanelOpen) {
             return;
         }
-        shapeSelected = step;
+        shapeSelected = step ? [step] : [];
         if (step) {
             void revealShapeStep(step, false);
         } else if (hit) {
@@ -1800,14 +1889,14 @@
     });
 
     $effect(() => {
-        studio.setShapeMarks(shapeSelected, shapeHovered);
+        studio.setShapeMarks([...shapeSelected], shapeHovered);
     });
 
     // A selection the program no longer has (renamed, deleted, another scene) is dropped.
     $effect(() => {
         const features = config.shapeFeatures?.features ?? [];
-        if (shapeSelected !== null && !features.some((feature) => feature.name === shapeSelected)) {
-            shapeSelected = null;
+        if (shapeSelected.some((name) => !features.some((feature) => feature.name === name))) {
+            shapeSelected = shapeSelected.filter((name) => features.some((feature) => feature.name === name));
         }
         if (shapeHovered !== null && !features.some((feature) => feature.name === shapeHovered)) {
             shapeHovered = null;
@@ -1946,13 +2035,18 @@
     />
 
     {#if nameDialog}
-        <NameDialog
-            title={nameDialog.title}
-            label={nameDialog.label}
-            initial={nameDialog.initial}
-            hint={nameDialog.hint ?? ''}
-            onSubmit={(value) => settleNameDialog(value)}
-            onCancel={() => settleNameDialog(null)}
-        />
+        <!-- Keyed: a refused name asks again in a fresh dialog. -->
+        {#key nameDialog}
+            <NameDialog
+                title={nameDialog.title}
+                label={nameDialog.label}
+                initial={nameDialog.initial}
+                hint={nameDialog.hint ?? ''}
+                confirmLabel={nameDialog.confirmLabel ?? 'Create'}
+                choices={nameDialog.choices ?? []}
+                onSubmit={(value, choice) => settleNameDialog(value, choice)}
+                onCancel={() => settleNameDialog(null)}
+            />
+        {/key}
     {/if}
 </div>

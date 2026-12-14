@@ -181,7 +181,11 @@ export function setNumberLiteral(options: {
     span: SourceSpan;
     expected: string;
     value: number;
-    /** Resolution of the edit; sets how many decimals the literal gets. */
+    /**
+     * Resolution of a dragged edit: the literal keeps at least its decimals
+     * and gets as many as the step needs. Without one (a typed value) the
+     * number is written in its shortest form.
+     */
     step?: number;
 }): SourceEditResult {
     const { source, fileName, span, expected, value } = options;
@@ -191,7 +195,8 @@ export function setNumberLiteral(options: {
     if (source.slice(span.start, span.end) !== expected) {
         return { ok: false, reason: `${fileName} changed since this value was read; try again.` };
     }
-    return { ok: true, source: replaceSpan(source, span, formatNumberLiteral(value, expected, options.step)) };
+    const text = options.step === undefined ? formatNumberLiteral(value, '0') : formatNumberLiteral(value, expected, options.step);
+    return { ok: true, source: replaceSpan(source, span, text) };
 }
 
 /**
@@ -220,7 +225,7 @@ export function formatNumberLiteral(value: number, previous: string, step?: numb
     return /^-0(\.0*)?$/.test(text) ? text.slice(1) : text;
 }
 
-function findDefineSceneObject(sourceFile: ts.SourceFile):
+export function findDefineSceneObject(sourceFile: ts.SourceFile):
     | { ok: true; node: ts.ObjectLiteralExpression }
     | { ok: false; reason: string } {
     const calls: ts.CallExpression[] = [];
@@ -264,7 +269,7 @@ function findUniformStepSpec(sourceFile: ts.SourceFile, key: string): ts.Express
 }
 
 /** The initializer of `name: value` in an object literal, or null. */
-function readObjectProperty(object: ts.ObjectLiteralExpression, name: string): ts.Expression | null {
+export function readObjectProperty(object: ts.ObjectLiteralExpression, name: string): ts.Expression | null {
     for (const property of object.properties) {
         if (!ts.isPropertyAssignment(property)) {
             continue;

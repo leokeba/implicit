@@ -62,3 +62,38 @@ export default defineScene({
 });
 `;
 }
+
+/** A new shape program: one starter step, grown in the Shape tab. */
+export function buildShapeManifestTemplate(sceneName: string): string {
+    const label = (sceneName.trim() || 'New Scene').replace(/'/g, "\\'");
+    return `import { defineScene } from 'implicit/scene';
+import { cylinder } from 'implicit/shape';
+
+const body = cylinder({ radius: 0.5, halfHeight: 1 });
+
+export default defineScene({
+    title: '${label}',
+    shape: body,
+
+    params: {
+        heightMm: { default: 100, min: 30, max: 250, step: 5, section: 'Size' },
+        radiusMm: { default: 45, min: 10, max: 120, step: 1, section: 'Size' },
+    },
+
+    // The shape lives in y [-1, 1]; size flows from the printed dimensions.
+    preprocess({ params }) {
+        const modelScale = params.heightMm / 2;
+        return {
+            slicer: {
+                modelScale,
+                minY: -1,
+                maxY: 1,
+                maxRadius: params.radiusMm / modelScale,
+            },
+        };
+    },
+
+    postprocess: [],
+});
+`;
+}

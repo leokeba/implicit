@@ -644,10 +644,19 @@ function sanitize(name: string): string {
 }
 
 function assertUniformName(name: string): void {
+    const problem = describeUniformNameProblem(name);
+    if (problem) {
+        throw new Error(problem);
+    }
+}
+
+/** Why `name` cannot name a uniform (it is also its GLSL name), or null. */
+export function describeUniformNameProblem(name: string): string | null {
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || name.includes('__') || name.startsWith('gl_') || RESERVED_UNIFORM_NAMES.has(name)) {
-        throw new Error(`'${name}' cannot be a uniform name: it is reserved in GLSL or not a GLSL identifier.`);
+        return `'${name}' cannot be a uniform name: it is reserved in GLSL or not a GLSL identifier.`;
     }
     if (/^(s|c|field)_/.test(name)) {
-        throw new Error(`'${name}' cannot be a uniform name: the prefixes s_, c_ and field_ are kept for generated functions.`);
+        return `'${name}' cannot be a uniform name: the prefixes s_, c_ and field_ are kept for generated functions.`;
     }
+    return null;
 }

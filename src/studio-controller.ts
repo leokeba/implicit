@@ -127,7 +127,7 @@ export class StudioController {
     /** Whether the viewport draws the pick variant (the Shape tab is open). */
     private shapePicking = false;
     /** Feature-list selection and hover, by step name, tinted in the viewport while picking. */
-    private shapeMarks: { selected: string | null; hovered: string | null } = { selected: null, hovered: null };
+    private shapeMarks: { selected: string[]; hovered: string | null } = { selected: [], hovered: null };
 
     constructor() {
         this.renderer = new Renderer();
@@ -348,7 +348,7 @@ export class StudioController {
         this.overrides = { ...emptyOverrides(), ...(overrides ?? {}) } as SceneOverrides;
         this.curveDrafts = {};
         this.slotDrafts = {};
-        this.shapeMarks = { selected: null, hovered: null };
+        this.shapeMarks = { selected: [], hovered: null };
         this.cachedBaseToolpath = null;
         this.preview.setToolpathData(null);
         this.resolveConfiguration();
@@ -580,7 +580,7 @@ export class StudioController {
         return result;
     }
 
-    public setShapeMarks(selected: string | null, hovered: string | null): void {
+    public setShapeMarks(selected: string[], hovered: string | null): void {
         this.shapeMarks = { selected, hovered };
         this.pushShapeMarks();
     }
@@ -625,7 +625,9 @@ export class StudioController {
             }
         };
         mark(this.shapeMarks.hovered, 1);
-        mark(this.shapeMarks.selected, 2);
+        for (const name of this.shapeMarks.selected) {
+            mark(name, 2);
+        }
         this.renderer.setPickMarks(marks);
     }
 
