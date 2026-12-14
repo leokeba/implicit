@@ -1,5 +1,7 @@
 <script lang="ts">
+    import CurveEditor from './CurveEditor.svelte';
     import ShapeLiteral from './ShapeLiteral.svelte';
+    import type { ShapeCurveStep } from '../../core/shape/handles';
     import ShapeMenu from './ShapeMenu.svelte';
     import { addMenu, paletteMenu, stepMenu, valueMenu, type ShapeMenuItem } from '../../core/shape/edit-menu';
     import type { AddAction, ShapeFeature, ShapeFeatureField, ShapeFeatureToken } from '../../core/shape/features';
@@ -47,6 +49,31 @@
         }
         listElement.querySelector(`[data-step="${CSS.escape(selected)}"]`)?.scrollIntoView({ block: 'nearest' });
     });
+
+    /** A curve step the editor can write: every point a pair of literals feeding slots. */
+    function editableCurve(feature: ShapeFeature): ShapeCurveStep | null {
+        const curve = panel.curves.find((candidate) => candidate.name === feature.name);
+        return curve && curve.array && curve.slots.every(([t, value]) => t !== null && value !== null) ? curve : null;
+    }
+
+    /** The silhouette in the curve's t (0 at -halfHeight, 1 at +halfHeight). */
+    function backdropFor(curve: ShapeCurveStep) {
+        const silhouette = panel.silhouette;
+        const halfHeight = curve.halfHeight;
+        if (!silhouette || !halfHeight) {
+            return null;
+        }
+        const radii = silhouette.radii.filter((radius): radius is number => radius !== null);
+        if (radii.length === 0) {
+            return null;
+        }
+        return {
+            points: silhouette.heights.map((height, index): [number, number | null] => [height / (2 * halfHeight) + 0.5, silhouette.radii[index]]),
+            maxRadius: Math.max(...radii) * 1.05,
+            unitScale: silhouette.modelScale,
+            unit: 'mm',
+        };
+    }
 
     function isSelected(name: string): boolean {
         return panel.selected.includes(name);
@@ -338,7 +365,24 @@
 
                     {#if feature.fields.length > 0 || feature.adds.length > 0}
                         {@render args(feature)}
-                    {:else if feature.role === 'opaque'}
+                    {/if}
+                    {#if feature.op === 'curve.y'}
+                        {@const curve = editableCurve(feature)}
+                        {#if curve}
+                            <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+                            <div class="shape-curve" onclick={(event) => event.stopPropagation()}>
+                                <CurveEditor
+                                    curve={{ key: curve.name, label: curve.name, section: '', interpolation: curve.interpolation, min: null, max: null, points: curve.points }}
+                                    backdrop={backdropFor(curve)}
+                                    caption="Value against height (t), over the model's outer radius. Drag a point; double-click to add or remove one."
+                                    onPreview={(points) => handlers.previewCurve(curve, points)}
+                                    onCommit={(points) => handlers.commitCurve(curve, points)}
+                                    onCancel={handlers.cancelPreview}
+                                />
+                            </div>
+                        {/if}
+                    {/if}
+                    {#if feature.fields.length === 0 && feature.adds.length === 0 && feature.role === 'opaque'}
                         <pre class="shape-opaque" title={feature.code}>{isSelected(feature.name) ? feature.code : firstLine(feature.code)}</pre>
                     {/if}
 
@@ -441,6 +485,10 @@
     .shape-uniform-args .shape-args {
         display: grid;
         margin: 2px 0 4px;
+    }
+
+    .shape-curve {
+        margin: 0 0 0 calc(5.5ch + 6px);
     }
 
     .shape-arg-inline {

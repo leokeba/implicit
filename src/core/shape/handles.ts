@@ -1,0 +1,450 @@
+/**
+ * Viewport handles and profile curves of a shape program
+ * (SHAPE-AUTHORING-PLAN.md Phase S5).
+ *
+ * A handle is one quantity of a selected step that has a place in space: a
+ * `translate` offset component (an axis arrow), a primitive's radius or
+ * half-height (a dot on its rim or cap). Each is driven by the number that
+ * moves it: the literal or uniform it traces back to through `add`, `sub`,
+ * `mul`, `div` and `neg`, with the coefficient that maps the driver onto the
+ * quantity. A quantity that depends on the point (a field of height) has no
+ * handle. Handles sit where the step is in the scene: the `translate`s above
+ * it, from the scene's shape down, are applied.
+ *
+ * A curve step (`curve.y`) is described for the curve editor: its points,
+ * the slots that feed them (for the live preview) and the array to rewrite.
+ */
+
+import ts from 'typescript';
+
+import { isShapeNode, type ShapeNode } from '../../shape-runtime';
+import type { CurveInterpolation, CurvePoint } from '../curves';
+import type { ShapeProgramRecord } from '../scene-manifest';
+import type { SourceSpan, StepArgumentSource } from './steps';
+
+export type Vec3 = [number, number, number];
+
+export type HandleDriver =
+    /** A number literal: `slots` are the program slots it feeds. */
+    | { kind: 'literal'; span: SourceSpan; text: string; value: number; slots: number[]; coefficient: number }
+    /** A scene uniform (a `uniform()` step): moved like its slider, as a session value. */
+    | { kind: 'uniform'; key: string; value: number; coefficient: number };
+
+export interface ShapeHandle {
+    /** Stable across rebuilds: `${step}:${path}`. */
+    id: string;
+    step: string;
+    kind: 'axis' | 'radius' | 'height';
+    /** 'head · offset.y', for labels and status messages. */
+    label: string;
+    /** Where the handle's guide starts: the shape's centre (or a translate's origin). */
+    origin: Vec3;
+    /** Where the handle is. */
+    position: Vec3;
+    /** Unit direction in which the quantity grows. */
+    axis: Vec3;
+    /** The quantity (a radius, an offset component). */
+    value: number;
+    /** The quantity never goes below this (a radius stays positive). */
+    min: number | null;
+    driver: HandleDriver;
+}
+
+export interface ShapeCurveStep {
+    name: string;
+    points: CurvePoint[];
+    interpolation: CurveInterpolation;
+    /** The curve's half-height (t = 0 at -halfHeight, 1 at +halfHeight), when it is a constant. */
+    halfHeight: number | null;
+    /** The points array in the source; null when it is not written as literals. */
+    array: { span: SourceSpan; text: string } | null;
+    /** For each point, the slots of its t and its value. */
+    slots: Array<[number | null, number | null]>;
+}
+
+/** Uniform values by key (the configuration's, overrides included). */
+export type UniformValues = Record<string, number>;
+
+const X: Vec3 = [1, 0, 0];
+const Y: Vec3 = [0, 1, 0];
+const Z: Vec3 = [0, 0, 1];
+const AXIS_NAMES = ['x', 'y', 'z'];
+
+export function buildShapeHandles(record: ShapeProgramRecord, selected: string[], uniforms: UniformValues): ShapeHandle[] {
+    const context = new HandleContext(record, uniforms);
+    return selected.flatMap((name) => context.handlesOf(name));
+}
+
+export function describeCurveStep(record: ShapeProgramRecord, name: string, uniforms: UniformValues): ShapeCurveStep | null {
+    const context = new HandleContext(record, uniforms);
+    const node = context.stepValue(name);
+    if (!node || node.op !== 'curve.y') {
+        return null;
+    }
+    const options = node.args[0] as Record<string, unknown>;
+    const points = options.points as Array<[number, number]>;
+    const step = record.input.analysis?.steps[name];
+    const literals = points.every((_, index) => (
+        step?.args[`0.points.${index}.0`]?.kind === 'literal' && step?.args[`0.points.${index}.1`]?.kind === 'literal'
+    ));
+    const array = literals ? context.pointsArray(name) : null;
+    return {
+        name,
+        points: points.map(([t, value]): CurvePoint => [t, value]),
+        interpolation: (options.interpolation ?? 'smooth') as CurveInterpolation,
+        halfHeight: context.constant(options.halfHeight),
+        array,
+        slots: points.map((_, index): [number | null, number | null] => [
+            context.slotAt(name, `0.points.${index}.0`),
+            context.slotAt(name, `0.points.${index}.1`),
+        ]),
+    };
+}
+
+class HandleContext {
+    private readonly names = new Map<ShapeNode, string>();
+    private readonly slotsByLiteral = new Map<number, number[]>();
+    private readonly slotsByPath = new Map<string, number>();
+
+    public constructor(private readonly record: ShapeProgramRecord, private readonly uniforms: UniformValues) {
+        for (const [name, value] of record.input.steps) {
+            if (isShapeNode(value) && !this.names.has(value)) {
+                this.names.set(value, name);
+            }
+        }
+        for (const slot of record.program.slots) {
+            this.slotsByPath.set(`${slot.step}|${slot.path}`, slot.index);
+            if (slot.source) {
+                const list = this.slotsByLiteral.get(slot.source.span.start) ?? [];
+                list.push(slot.index);
+                this.slotsByLiteral.set(slot.source.span.start, list);
+            }
+        }
+    }
+
+    public stepValue(name: string): ShapeNode | null {
+        const value = this.record.input.steps.find(([candidate]) => candidate === name)?.[1];
+        return isShapeNode(value) ? value : null;
+    }
+
+    public slotAt(step: string, path: string): number | null {
+        return this.slotsByPath.get(`${step}|${path}`) ?? null;
+    }
+
+    /** A curve step's `points` array, found in the source's AST. */
+    public pointsArray(step: string): { span: SourceSpan; text: string } | null {
+        const { source, fileName } = this.record;
+        const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS);
+        for (const statement of file.statements) {
+            if (!ts.isVariableStatement(statement)) {
+                continue;
+            }
+            for (const declaration of statement.declarationList.declarations) {
+                if (!ts.isIdentifier(declaration.name) || declaration.name.text !== step || !declaration.initializer) {
+                    continue;
+                }
+                const call = declaration.initializer;
+                const options = ts.isCallExpression(call) ? call.arguments[0] : undefined;
+                if (!options || !ts.isObjectLiteralExpression(options)) {
+                    return null;
+                }
+                const property = options.properties.find((candidate) => (
+                    ts.isPropertyAssignment(candidate) && ts.isIdentifier(candidate.name) && candidate.name.text === 'points'
+                ));
+                if (!property || !ts.isPropertyAssignment(property) || !ts.isArrayLiteralExpression(property.initializer)) {
+                    return null;
+                }
+                const array = property.initializer;
+                return { span: { start: array.getStart(file), end: array.getEnd() }, text: array.getText(file) };
+            }
+        }
+        return null;
+    }
+
+    public handlesOf(name: string): ShapeHandle[] {
+        const node = this.stepValue(name);
+        if (!node || node.kind !== 'shape') {
+            return [];
+        }
+        const offset = this.worldOffset(node);
+        if (!offset) {
+            return [];
+        }
+        const handles: ShapeHandle[] = [];
+        this.collect(node, name, '', offset, handles, true);
+        return handles;
+    }
+
+    /** Where a shape's frame sits in the scene: the translates above it on the first path from the scene's shape. */
+    private worldOffset(target: ShapeNode): Vec3 | null {
+        const seen = new Set<ShapeNode>();
+        const visit = (node: ShapeNode, offset: Vec3): Vec3 | null => {
+            if (node === target) {
+                return offset;
+            }
+            if (seen.has(node) || node.kind !== 'shape') {
+                return null;
+            }
+            seen.add(node);
+            let next = offset;
+            if (node.op === 'translate') {
+                const moved = this.vec3(node.args[1]);
+                if (!moved) {
+                    return null;
+                }
+                next = add(offset, moved);
+                return isShapeNode(node.args[0]) ? visit(node.args[0], next) : null;
+            }
+            for (const child of shapeChildren(node)) {
+                const found = visit(child, next);
+                if (found) {
+                    return found;
+                }
+            }
+            return null;
+        };
+        return visit(this.record.input.shape, [0, 0, 0]);
+    }
+
+    private collect(node: ShapeNode, step: string, path: string, offset: Vec3, out: ShapeHandle[], root = false): void {
+        // Another named step has its own handles, shown when it is selected.
+        if (!root && this.names.has(node)) {
+            return;
+        }
+        const args = node.args;
+        const options = (index: number): Record<string, unknown> => (args[index] ?? {}) as Record<string, unknown>;
+        const at = (suffix: string): string => joinPath(path, suffix);
+        const push = (kind: ShapeHandle['kind'], argPath: string, label: string, value: unknown, origin: Vec3, axis: Vec3, min: number | null): void => {
+            const quantity = this.constant(value);
+            const driver = quantity === null ? null : this.driver(value, step, argPath);
+            if (quantity === null || !driver) {
+                return;
+            }
+            out.push({
+                id: `${step}:${argPath}`,
+                step,
+                kind,
+                label: `${step} · ${label}`,
+                origin,
+                position: add(origin, scale(axis, kind === 'axis' ? 0 : quantity)),
+                axis,
+                value: quantity,
+                min,
+                driver,
+            });
+        };
+
+        switch (node.op) {
+            case 'translate': {
+                const moved = this.vec3(args[1]);
+                if (!moved) {
+                    return;
+                }
+                const origin = add(offset, moved);
+                const components = args[1] as unknown[];
+                [X, Y, Z].forEach((axis, index) => push('axis', at(`1.${index}`), `offset.${AXIS_NAMES[index]}`, components[index], origin, axis, null));
+                if (isShapeNode(args[0])) {
+                    this.collect(args[0], step, at('0'), origin, out);
+                }
+                return;
+            }
+            case 'cylinder':
+            case 'roundCylinder':
+            case 'radial':
+                push('radius', at('0.radius'), 'radius', options(0).radius, offset, X, 0);
+                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, offset, Y, 0);
+                return;
+            case 'sweep':
+                push('height', at('1.halfHeight'), 'halfHeight', options(1).halfHeight, offset, Y, 0);
+                return;
+            case 'clipY':
+                if ('halfHeight' in options(1)) {
+                    push('height', at('1.halfHeight'), 'clip halfHeight', options(1).halfHeight, offset, Y, 0);
+                }
+                if (isShapeNode(args[0])) {
+                    this.collect(args[0], step, at('0'), offset, out);
+                }
+                return;
+            case 'displace':
+                if (isShapeNode(args[0])) {
+                    this.collect(args[0], step, at('0'), offset, out);
+                }
+                return;
+            case 'union':
+            case 'subtract':
+                args.forEach((child, index) => {
+                    if (isShapeNode(child)) {
+                        this.collect(child, step, at(String(index)), offset, out);
+                    }
+                });
+                return;
+            default:
+                return;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Values.
+
+    private vec3(value: unknown): Vec3 | null {
+        if (!Array.isArray(value) || value.length !== 3) {
+            return null;
+        }
+        const components = value.map((component) => this.constant(component));
+        return components.every((component): component is number => component !== null) ? components as Vec3 : null;
+    }
+
+    /** A number argument's value when it does not depend on the point: literals, uniforms, maths of them. */
+    public constant(value: unknown): number | null {
+        if (typeof value === 'number') {
+            return value;
+        }
+        if (!isShapeNode(value) || value.kind !== 'field') {
+            return null;
+        }
+        const args = value.args.map((arg) => this.constant(arg));
+        const all = args.every((arg): arg is number => arg !== null);
+        switch (value.op) {
+            case 'uniform': {
+                const key = this.names.get(value);
+                const spec = value.args[0] as { default: number };
+                return key && key in this.uniforms ? this.uniforms[key] : spec.default;
+            }
+            case 'add': return all ? (args as number[]).reduce((sum, arg) => sum + arg, 0) : null;
+            case 'mul': return all ? (args as number[]).reduce((product, arg) => product * arg, 1) : null;
+            case 'sub': return all ? args[0]! - args[1]! : null;
+            case 'div': return all && args[1] !== 0 ? args[0]! / args[1]! : null;
+            case 'neg': return all ? -args[0]! : null;
+            case 'min': return all ? Math.min(...(args as number[])) : null;
+            case 'max': return all ? Math.max(...(args as number[])) : null;
+            case 'abs': return all ? Math.abs(args[0]!) : null;
+            case 'sin': return all ? Math.sin(args[0]!) : null;
+            case 'cos': return all ? Math.cos(args[0]!) : null;
+            case 'pow': return all ? Math.pow(args[0]!, args[1]!) : null;
+            case 'mix': return all ? args[0]! + (args[1]! - args[0]!) * args[2]! : null;
+            case 'clamp': return all ? Math.min(Math.max(args[0]!, args[1]!), args[2]!) : null;
+            default: return null;
+        }
+    }
+
+    /**
+     * The number that moves the quantity at `path` of `step`, with the factor
+     * from it to the quantity. Prefers a literal (an edit of the file) to a
+     * uniform (a session value), and inside a product the factor that is not
+     * a bare number (`mul(2, add(r, 0.02))` moves the 0.02).
+     */
+    private driver(value: unknown, step: string, path: string): HandleDriver | null {
+        if (typeof value === 'number') {
+            return this.literalDriver(this.record.input.analysis?.steps[step]?.args[path] ?? null);
+        }
+        if (!isShapeNode(value) || value.kind !== 'field') {
+            return null;
+        }
+        const named = this.names.get(value);
+        if (value.op === 'uniform') {
+            return named ? { kind: 'uniform', key: named, value: this.constant(value) ?? 0, coefficient: 1 } : null;
+        }
+        // A field step read here: its numbers are written in its own statement.
+        const [owner, base] = named && named !== step ? [named, ''] : [step, path];
+        const child = (index: number) => ({ value: value.args[index], path: joinPath(base, String(index)) });
+        const scaled = (driver: HandleDriver | null, factor: number | null): HandleDriver | null => (
+            driver && factor !== null && factor !== 0 && Number.isFinite(factor) ? { ...driver, coefficient: driver.coefficient * factor } : null
+        );
+        const pick = (candidates: Array<HandleDriver | null>): HandleDriver | null => (
+            candidates.find((candidate) => candidate?.kind === 'literal') ?? candidates.find((candidate) => candidate !== null) ?? null
+        );
+
+        switch (value.op) {
+            case 'add':
+                return pick(value.args.map((_, index) => this.driver(child(index).value, owner, child(index).path)));
+            case 'sub':
+                return pick([
+                    this.driver(child(0).value, owner, child(0).path),
+                    scaled(this.driver(child(1).value, owner, child(1).path), -1),
+                ]);
+            case 'neg':
+                return scaled(this.driver(child(0).value, owner, child(0).path), -1);
+            case 'div':
+                return scaled(this.driver(child(0).value, owner, child(0).path), invert(this.constant(value.args[1])));
+            case 'mul': {
+                const order = value.args.map((_, index) => index)
+                    .sort((left, right) => Number(typeof value.args[left] === 'number') - Number(typeof value.args[right] === 'number'));
+                for (const index of order) {
+                    const others = value.args.filter((_, other) => other !== index).map((arg) => this.constant(arg));
+                    if (others.some((other) => other === null)) {
+                        continue;
+                    }
+                    const factor = (others as number[]).reduce((product, other) => product * other, 1);
+                    const found = scaled(this.driver(child(index).value, owner, child(index).path), factor);
+                    if (found) {
+                        return found;
+                    }
+                }
+                return null;
+            }
+            default:
+                return null;
+        }
+    }
+
+    private literalDriver(source: StepArgumentSource | null): HandleDriver | null {
+        if (!source) {
+            return null;
+        }
+        if (source.kind === 'literal') {
+            return this.literalAt(source.span, source.text);
+        }
+        if (source.kind === 'ref') {
+            // A value step (`const wall = 0.12`): its literal.
+            const value = this.record.input.analysis?.steps[source.name]?.valueLiteral;
+            return value ? this.literalAt(value.span, value.text) : null;
+        }
+        return null;
+    }
+
+    private literalAt(span: SourceSpan, text: string): HandleDriver {
+        return {
+            kind: 'literal',
+            span,
+            text,
+            value: Number(text.replace(/_/g, '')),
+            slots: this.slotsByLiteral.get(span.start) ?? [],
+            coefficient: 1,
+        };
+    }
+}
+
+function shapeChildren(node: ShapeNode): ShapeNode[] {
+    const children: ShapeNode[] = [];
+    const visit = (value: unknown): void => {
+        if (isShapeNode(value)) {
+            if (value.kind === 'shape') {
+                children.push(value);
+            }
+            return;
+        }
+        if (Array.isArray(value)) {
+            value.forEach(visit);
+        } else if (value && typeof value === 'object') {
+            Object.values(value).forEach(visit);
+        }
+    };
+    node.args.forEach(visit);
+    return children;
+}
+
+function invert(value: number | null): number | null {
+    return value === null || value === 0 ? null : 1 / value;
+}
+
+function add(a: Vec3, b: Vec3): Vec3 {
+    return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+}
+
+function scale(a: Vec3, factor: number): Vec3 {
+    return [a[0] * factor, a[1] * factor, a[2] * factor];
+}
+
+function joinPath(prefix: string, segment: string): string {
+    return prefix ? `${prefix}.${segment}` : segment;
+}

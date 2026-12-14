@@ -64,7 +64,7 @@ interface Presets {
     filamentProfiles: FilamentProfile[];
 }
 
-interface Grid {
+export interface Grid {
     settings: VaseSlicerSettings;
     gridSize: number;
     layers: number;
@@ -119,6 +119,41 @@ export async function measureSceneBound(sceneId: string, presets: Presets, optio
     return (await sampleSceneGrid(sceneId, planGrid(sceneId, presets, options), presets)).measuredBound;
 }
 
+/**
+ * Distances on a grid over the slicing bounds (`layers` from minY to maxY,
+ * `gridSize`² across ±maxRadius), layer-major then row (z) then column (x),
+ * with the given uniform values.
+ */
+export async function sampleDistances(sceneId: string, grid: Grid, uniformValues: Record<string, number>): Promise<Float32Array> {
+    const { settings, gridSize, layers } = grid;
+    const spacing = gridSpacing(grid);
+    const sampler = new GpuFieldSampler();
+    const fragment = composeSlicerFragmentSource(sceneId);
+    sampler.setProgramSourcesOverride(getSlicerVertexSource(), fragment, `grid:${sceneId}:${fragment.length}`);
+    sampler.setSceneControlState(getSceneControlDefinitions(sceneId), uniformValues);
+
+    const bounds = { minX: -settings.maxRadius, maxX: settings.maxRadius, minZ: -settings.maxRadius, maxZ: settings.maxRadius };
+    const values = new Float32Array(layers * gridSize * gridSize);
+    try {
+        const capacity = sampler.batchCapacity(gridSize);
+        for (let first = 0; first < layers; first += capacity) {
+            const count = Math.min(capacity, layers - first);
+            const pending = sampler.issueBatch(settings, {
+                bounds,
+                gridSize,
+                firstSampleY: settings.minY + first * spacing.y,
+                sliceYStep: spacing.y,
+                batchLayerCount: count,
+            });
+            await pending.wait();
+            pending.read().forEach((batch, offset) => values.set(batch.field, (first + offset) * gridSize * gridSize));
+        }
+    } finally {
+        sampler.dispose();
+    }
+    return values;
+}
+
 function planGrid(sceneId: string, presets: Presets, options: ParityOptions): Grid {
     return {
         settings: { ...resolveScene(sceneId, presets).settings, sliceIsoSnapFactor: 0 },
@@ -158,30 +193,7 @@ export async function sampleSceneGrid(sceneId: string, grid: Grid, presets: Pres
     const configuration = resolveScene(sceneId, presets);
     const { settings, gridSize, layers } = grid;
     const spacing = gridSpacing(grid);
-    const sampler = new GpuFieldSampler();
-    const fragment = composeSlicerFragmentSource(sceneId);
-    sampler.setProgramSourcesOverride(getSlicerVertexSource(), fragment, `parity:${sceneId}:${fragment.length}`);
-    sampler.setSceneControlState(getSceneControlDefinitions(sceneId), configuration.uniformValues);
-
-    const bounds = { minX: -settings.maxRadius, maxX: settings.maxRadius, minZ: -settings.maxRadius, maxZ: settings.maxRadius };
-    const values = new Float32Array(layers * gridSize * gridSize);
-    try {
-        const capacity = sampler.batchCapacity(gridSize);
-        for (let first = 0; first < layers; first += capacity) {
-            const count = Math.min(capacity, layers - first);
-            const pending = sampler.issueBatch(settings, {
-                bounds,
-                gridSize,
-                firstSampleY: settings.minY + first * spacing.y,
-                sliceYStep: spacing.y,
-                batchLayerCount: count,
-            });
-            await pending.wait();
-            pending.read().forEach((batch, offset) => values.set(batch.field, (first + offset) * gridSize * gridSize));
-        }
-    } finally {
-        sampler.dispose();
-    }
+    const values = await sampleDistances(sceneId, grid, configuration.uniformValues);
 
     // Samples at the clamp limit are not distances; skip differences that touch one.
     const clampLimit = Math.max(settings.hitEpsilon * 8, Math.hypot(2 * settings.maxRadius, 2 * settings.maxRadius)) * 0.999;

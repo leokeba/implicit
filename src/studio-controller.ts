@@ -11,6 +11,8 @@ import { hashString } from './core/script-host';
 import { SHAPE_SLOT_ARRAY } from './core/gl/shape-slots';
 import { measureSceneBound, measureSceneParity, type ParityOptions, type ParityReport } from './core/shape/parity';
 import { buildShapeFeatureList, type ShapeFeatureList } from './core/shape/features';
+import { buildShapeHandles, describeCurveStep, type ShapeCurveStep, type ShapeHandle } from './core/shape/handles';
+import { measureSilhouette, type SceneSilhouette } from './core/shape/silhouette';
 import { getShapeProgramRecord } from './core/scene-manifest';
 import type { ShaderReloadResult } from './core/renderer';
 import type { CurvePoint } from './core/curves';
@@ -567,6 +569,42 @@ export class StudioController {
     public getShapeFeatures(): ShapeFeatureList | null {
         const record = getShapeProgramRecord(getActiveSceneManifest());
         return record ? buildShapeFeatureList(record) : null;
+    }
+
+    /** Viewport handles of the selected shape steps, at the current uniform values. */
+    public getShapeHandles(selected: string[]): ShapeHandle[] {
+        const record = getShapeProgramRecord(getActiveSceneManifest());
+        if (!record || selected.length === 0) {
+            return [];
+        }
+        try {
+            return buildShapeHandles(record, selected, this.resolvedUniformValues);
+        } catch (error) {
+            console.error('[shape] Handles failed.', error);
+            return [];
+        }
+    }
+
+    /** The active shape program's `curve.y` steps, for the curve editor. */
+    public getShapeCurves(): ShapeCurveStep[] {
+        const record = getShapeProgramRecord(getActiveSceneManifest());
+        const features = record ? buildShapeFeatureList(record) : null;
+        if (!record || !features) {
+            return [];
+        }
+        return features.features
+            .filter((feature) => feature.op === 'curve.y')
+            .map((feature) => describeCurveStep(record, feature.name, this.resolvedUniformValues))
+            .filter((curve): curve is ShapeCurveStep => curve !== null);
+    }
+
+    /** The active scene's outer radius by height, at its current values (the curve editor's backdrop). */
+    public async measureSilhouette(): Promise<SceneSilhouette | null> {
+        const sceneId = getActiveSceneId();
+        if (!sceneId || getActiveSceneManifestError()) {
+            return null;
+        }
+        return measureSilhouette(sceneId, this.resolvedSettings, this.resolvedUniformValues);
     }
 
     /**

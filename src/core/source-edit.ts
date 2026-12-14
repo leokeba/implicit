@@ -128,6 +128,59 @@ export function setManifestCurvePoints(options: {
         return { ok: false, reason: `${fileName}: the points of curve '${key}' are not written as an inline array.` };
     }
 
+    return { ok: true, source: writePointsArray(source, sourceFile, array, points, options.tStep, options.valueStep) };
+}
+
+/**
+ * Writes a shape program's curve points (a `curve.y` step) into the array
+ * literal at `span`, refusing when the text there is no longer `expected`.
+ */
+export function setPointsArray(options: {
+    source: string;
+    fileName: string;
+    span: SourceSpan;
+    expected: string;
+    points: Array<[number, number]>;
+    tStep?: number;
+    valueStep?: number;
+}): SourceEditResult {
+    const { source, fileName, span, expected, points } = options;
+    if (points.some((point) => !point.every((value) => Number.isFinite(value)))) {
+        return { ok: false, reason: 'Curve points must be finite numbers.' };
+    }
+    if (source.slice(span.start, span.end) !== expected) {
+        return { ok: false, reason: `${fileName} changed since this curve was read; try again.` };
+    }
+    const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS);
+    let array: ts.ArrayLiteralExpression | null = null;
+    const visit = (node: ts.Node): void => {
+        if (!array && ts.isArrayLiteralExpression(node) && node.getStart(sourceFile) === span.start && node.getEnd() === span.end) {
+            array = node;
+        }
+        if (!array && node.getStart(sourceFile) <= span.start && node.getEnd() >= span.end) {
+            ts.forEachChild(node, visit);
+        }
+    };
+    visit(sourceFile);
+    if (!array) {
+        return { ok: false, reason: `${fileName}: no points array at the expected place.` };
+    }
+    return { ok: true, source: writePointsArray(source, sourceFile, array, points, options.tStep, options.valueStep) };
+}
+
+/**
+ * Points into an array literal: each literal replaced in place when the
+ * count is unchanged and every point is a pair of literals, else the array
+ * reprinted in its original layout (one line, or one point per line).
+ */
+function writePointsArray(
+    source: string,
+    sourceFile: ts.SourceFile,
+    array: ts.ArrayLiteralExpression,
+    points: Array<[number, number]>,
+    tStep: number | undefined,
+    valueStep: number | undefined,
+): string {
     const pairs = array.elements.map((element) => (
         ts.isArrayLiteralExpression(element)
             && element.elements.length === 2
@@ -140,7 +193,7 @@ export function setManifestCurvePoints(options: {
         pairs.forEach((pair, index) => {
             pair!.forEach((literal, axis) => {
                 const span = { start: literal.getStart(sourceFile), end: literal.getEnd() };
-                const step = axis === 0 ? options.tStep : options.valueStep;
+                const step = axis === 0 ? tStep : valueStep;
                 replacements.push({ span, text: formatNumberLiteral(points[index][axis], source.slice(span.start, span.end), step) });
             });
         });
@@ -149,12 +202,12 @@ export function setManifestCurvePoints(options: {
         for (const { span, text } of replacements.reverse()) {
             next = replaceSpan(next, span, text);
         }
-        return { ok: true, source: next };
+        return next;
     }
 
     const span = { start: array.getStart(sourceFile), end: array.getEnd() };
     const formatted = points.map(([t, value]) => (
-        `[${formatNumberLiteral(t, '', options.tStep)}, ${formatNumberLiteral(value, '', options.valueStep)}]`
+        `[${formatNumberLiteral(t, '', tStep)}, ${formatNumberLiteral(value, '', valueStep)}]`
     ));
     const original = source.slice(span.start, span.end);
     let text: string;
@@ -167,7 +220,7 @@ export function setManifestCurvePoints(options: {
     } else {
         text = `[${formatted.join(', ')}]`;
     }
-    return { ok: true, source: replaceSpan(source, span, text) };
+    return replaceSpan(source, span, text);
 }
 
 /**

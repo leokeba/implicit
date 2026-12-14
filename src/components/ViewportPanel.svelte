@@ -1,6 +1,8 @@
 <script lang="ts">
     import Icon from './Icon.svelte';
+    import ShapeHandles from './ShapeHandles.svelte';
     import ToolpathPreviewControls from './ToolpathPreviewControls.svelte';
+    import type { ComponentProps } from 'svelte';
     import type { ToolpathPreviewView } from '../studio/types';
     import type { LayoutMode } from '../app/layout-mode';
     import { VIEW_MODE_OPTIONS } from '../ui/inspector-schema';
@@ -23,6 +25,9 @@
     export let onToolpathLayerRange: (minLayer: number, maxLayer: number) => void;
     export let onToggleToolpathTravels: (visible: boolean) => void;
     export let onToggleToolpathAutoScale: (autoScale: boolean) => void;
+
+    /** Viewport handles of the selected shape steps (the Shape tab); null when there are none to show. */
+    export let shapeHandles: ComponentProps<typeof ShapeHandles> | null = null;
 
     $: panelIcon = layoutMode === 'narrow' ? 'panel-bottom' as const : 'panel-right' as const;
 </script>
@@ -70,6 +75,9 @@
             {/if}
         </div>
         <section id="preview" aria-label="Surface preview"></section>
+        {#if shapeHandles}
+            <ShapeHandles {...shapeHandles} />
+        {/if}
         {#if toolpathVisible}
             <ToolpathPreviewControls
                 view={toolpathPreview}

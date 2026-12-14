@@ -2,7 +2,7 @@
 
 ## Status (2026-12-14)
 
-**Phases S1 to S4 done (2026-12-14); S5 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
+**Phases S1 to S5 done (2026-12-14); S6 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
 
 Revised 2026-12-14 after a review:
 
@@ -398,9 +398,25 @@ Exit, as measured: every editable literal of the three migrated scenes (69 in `t
 
 Exit, as measured: the `threaded_coupler` plug (seven uniforms with their labels, sections, descriptions and options; `crest`, `ends`, `plugBody`, `head`, `nose`, `plug`) was built from New Scene's starter by 90 DOM events (clicks, context menus, the name dialog, typed numbers), none in the code editor. The plug's statements came out identical to the hand-written ones except the order of one product (`mul(add(coreRadius, 0.02), 2)`, since wrapping puts the wrapped value first), the uniforms identical except `label` before `options` in `handedness` (an added option goes last), and the import a single sorted line. Against a copy of the coupler whose `shape:` is `plug`, `implicitDev.parity` reports a maximum distance difference of 0 in both directions.
 
-### Phase S5: handles
+### Phase S5: handles (done 2026-12-14)
 
-Includes transform gizmos, primitive handles and the curve editor on `curve.y` steps.
+- **Viewport handles** (`src/core/shape/handles.ts`, `ShapeHandles.svelte`) for the selected shape steps while the Shape tab is open:
+  - an axis gizmo (x, y, z arrows) at each `translate`'s moved origin;
+  - radius and half-height dots on `cylinder`, `roundCylinder` and `radial`, and half-height on `sweep` and `clipY`, with dashed guides from the shape's centre.
+
+  They are drawn as an SVG over the viewport, re-projected through the renderer's camera each frame, and placed in the scene by the `translate`s above the step on the first path from the scene's shape.
+- **What a handle moves.** Each quantity is traced back through `add`, `sub`, `mul`, `div` and `neg` to the number that drives it, with the coefficient between them (`sub(halfHeight, 0.09)` drives the 0.09 at −1; `mul(2, add(coreRadius, 0.02))` the 0.02 at ×2).
+  - A literal is preferred to a uniform. Inside a product the factor that is not a bare number is preferred.
+  - A literal is previewed through slot drafts and written on release at the drag's resolution (about one screen pixel, as a power of ten), like the feature list's literals.
+  - A uniform moves like its slider: a session value, committed from its row.
+  - A quantity that depends on the point (a `radial` whose radius is a field of height) gets no handle.
+- **Curve editor on `curve.y` steps.** The Shape tab shows S1's curve editor under each curve step whose points are literals. A drag previews the points' slots and the release writes the array (`setPointsArray`: in place when the count holds, reprinted in its layout when a point is added or removed).
+- **The silhouette behind it** (`silhouette.ts`): the model's outer radius by height, sampled on the slicer's GPU grid at the current values (96 layers of 96²; at each layer the largest r + |d| over the cells inside), re-measured a quarter second after the values or the file stop changing.
+  - It is aligned by the curve's `halfHeight`, so a curve read in the scene's frame lines up with the part it shapes. A curve read inside a `translate` shows offset.
+  - It has its own radius scale, labelled in millimetres along the top.
+- **Not in S5:** rotate gizmos, because the vocabulary has no rotation yet; a rotate op would bring its own.
+
+Exit, as measured: dragging the coupler head's half-height dot wrote only that literal (0.17 → 0.449, and typing 0.17 restored the line). Dragging the vase profile's second point wrote only its value (1.15 → 1.214, restored the same way). Leo's own drags in the same session moved `grip`'s half-height and offset and the vase's `halfHeight` through the handles.
 
 ### Phase S6: analytic distance bounds
 

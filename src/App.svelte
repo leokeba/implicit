@@ -43,8 +43,10 @@
     } from './ui/inspector-schema';
     import { createPostprocessDocument } from './ui/postprocess-documents';
     import { createPostprocessDocumentSet, createSceneDocumentSet, hasUnsavedSceneEdits, isSceneBundleEqual } from './ui/documents';
-    import { planCommitToSource, planCurveEdit, planLiteralEdit, planShapeEdit, type CommitToSourcePlan, type CommitToSourceScope } from './app/commit-to-source';
+    import { planCommitToSource, planCurveEdit, planLiteralEdit, planShapeCurveEdit, planShapeEdit, type CommitToSourcePlan, type CommitToSourceScope } from './app/commit-to-source';
     import type { ShapeMenuAction } from './core/shape/edit-menu';
+    import type { ShapeHandle } from './core/shape/handles';
+    import type { SceneSilhouette } from './core/shape/silhouette';
     import { suggestStepName, type ShapeEdit } from './core/shape/structure-edit';
     import type { ShapePanelHandlers, ShapePanelState } from './ui/shape-panel';
     import type { CurvePoint } from './core/curves';
@@ -1525,6 +1527,31 @@
         },
         commitLiteral: commitShapeLiteral,
         cancelPreview: () => studio.clearSlotDrafts(),
+        previewCurve: (curve, points) => {
+            if (points.length !== curve.slots.length) {
+                return;
+            }
+            const values: Record<number, number> = {};
+            points.forEach(([t, value], index) => {
+                const [tSlot, valueSlot] = curve.slots[index];
+                if (tSlot !== null) {
+                    values[tSlot] = t;
+                }
+                if (valueSlot !== null) {
+                    values[valueSlot] = value;
+                }
+            });
+            studio.previewSlots(values);
+        },
+        commitCurve: async (curve, points) => {
+            const planned = planShapeCurveEdit(activeSceneBundle, config.shapeFeatures, curve, points);
+            if (!planned.ok) {
+                studio.clearSlotDrafts();
+                status.setWorkspaceStatus(planned.reason);
+                return;
+            }
+            await applyManifestEdit(planned.plan, () => studio.clearSlotDrafts());
+        },
         run: runShapeAction,
         showCode: (name) => revealShapeStep(name, true),
         resetUniform: (key) => resetFieldOverride('uniform', key),
@@ -1862,6 +1889,39 @@
     const showEditorColumn = $derived(layoutMode === 'wide' && $workspace.editorVisible && !viewerFullscreen);
     const showSidePanel = $derived(!$workspace.inspectorCollapsed && !viewerFullscreen);
 
+    // The viewport draws the pick variant only while the Shape tab is open. It
+    // stays asked for while a GLSL scene shows the Scene tab in its place
+    // (GLSL scenes have no variant), so switching back costs no extra compile.
+    const shapePanelOpen = $derived.by(() => $workspace.activeTab === 'shape'
+        && showSidePanel
+        && (workbench === 'light' ? lightPane === 'scene' : layoutMode === 'wide' || $workspace.dockPane === 'inspector'));
+
+    // Curve steps, read again whenever the configuration changes (values, the file).
+    const shapeCurves = $derived(config.shapeFeatures ? studio.getShapeCurves() : []);
+    let shapeSilhouette: SceneSilhouette | null = $state(null);
+    let silhouetteTimer: ReturnType<typeof setTimeout> | null = null;
+    // The silhouette behind the curve editor follows the model: re-measured a
+    // moment after the values or the file stop changing, while a curve shows.
+    $effect(() => {
+        const wanted = shapePanelOpen && shapeCurves.length > 0;
+        const key = wanted ? `${$studioState.sceneId}|${config.shapeFeatures?.source.length}|${JSON.stringify(config.uniformValues)}` : '';
+        if (silhouetteTimer !== null) {
+            clearTimeout(silhouetteTimer);
+            silhouetteTimer = null;
+        }
+        if (!key) {
+            return;
+        }
+        silhouetteTimer = setTimeout(() => {
+            silhouetteTimer = null;
+            void studio.measureSilhouette().then((silhouette) => {
+                shapeSilhouette = silhouette;
+            }).catch((error) => {
+                console.error('[shape] Silhouette failed.', error);
+            });
+        }, 250);
+    });
+
     const shapeState: ShapePanelState | null = $derived(config.shapeFeatures
         ? {
             features: config.shapeFeatures,
@@ -1870,15 +1930,48 @@
             uniformControls: config.uniformControls,
             uniformValues: config.uniformValues,
             overriddenUniformKeys: config.overriddenUniformKeys,
+            curves: shapeCurves,
+            silhouette: shapeSilhouette,
         }
         : null);
-    // The viewport draws the pick variant only while the Shape tab is open. It
-    // stays asked for while a GLSL scene shows the Scene tab in its place
-    // (GLSL scenes have no variant), so switching back costs no extra compile.
-    const shapePanelOpen = $derived.by(() => $workspace.activeTab === 'shape'
-        && showSidePanel
-        && (workbench === 'light' ? lightPane === 'scene' : layoutMode === 'wide' || $workspace.dockPane === 'inspector'));
 
+    // Viewport handles of the selected steps while the Shape tab is open.
+    const shapeHandleList = $derived(shapePanelOpen && config.shapeFeatures && shapeSelected.length > 0
+        ? studio.getShapeHandles([...shapeSelected])
+        : []);
+    const shapeHandleProps = $derived(shapeHandleList.length > 0
+        ? {
+            handles: shapeHandleList,
+            camera: () => studio.getCameraState(),
+            onPreview: previewShapeHandle,
+            onCommit: commitShapeHandle,
+            onCancel: (handle: ShapeHandle) => {
+                if (handle.driver.kind === 'literal') {
+                    studio.clearSlotDrafts();
+                }
+            },
+        }
+        : null);
+
+    function previewShapeHandle(handle: ShapeHandle, value: number): void {
+        const driver = handle.driver;
+        if (driver.kind === 'literal') {
+            studio.previewSlots(Object.fromEntries(driver.slots.map((slot) => [slot, value])));
+        } else {
+            updateUniformValue(driver.key, value);
+        }
+    }
+
+    async function commitShapeHandle(handle: ShapeHandle, value: number, step: number): Promise<void> {
+        const driver = handle.driver;
+        if (driver.kind === 'literal') {
+            await commitShapeLiteral({ label: handle.label, span: driver.span, text: driver.text }, value, step);
+            return;
+        }
+        // A uniform moves like its slider: a session value, committed from its row when wanted.
+        updateUniformValue(driver.key, value);
+        status.setWorkspaceStatus(`${driver.key} = ${Number(value.toPrecision(6))} (session value; commit it from the uniform's row).`);
+    }
     $effect(() => {
         const open = shapePanelOpen;
         void studio.setShapePicking(open).then((result) => {
@@ -1970,6 +2063,7 @@
             onToolpathLayerRange={setToolpathLayerRange}
             onToggleToolpathTravels={(visible) => studio.setToolpathTravelsVisible(visible)}
             onToggleToolpathAutoScale={setToolpathAutoScale}
+            shapeHandles={shapeHandleProps}
         />
 
         {#if showSidePanel}

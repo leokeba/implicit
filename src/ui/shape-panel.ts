@@ -1,6 +1,9 @@
 import type { LiteralEditTarget } from '../app/commit-to-source';
 import type { ShapeMenuAction } from '../core/shape/edit-menu';
+import type { CurvePoint } from '../core/curves';
 import type { ShapeFeatureList } from '../core/shape/features';
+import type { ShapeCurveStep } from '../core/shape/handles';
+import type { SceneSilhouette } from '../core/shape/silhouette';
 import type { SceneControlDefinition } from '../core/shader-pipeline';
 
 /** What the Shape tab (the feature list) shows. */
@@ -12,6 +15,10 @@ export interface ShapePanelState {
     uniformControls: SceneControlDefinition[];
     uniformValues: Record<string, number>;
     overriddenUniformKeys: string[];
+    /** The program's `curve.y` steps, for the curve editor. */
+    curves: ShapeCurveStep[];
+    /** The model's outer radius by height, behind the curve editor; null until measured. */
+    silhouette: SceneSilhouette | null;
 }
 
 export interface ShapePanelHandlers {
@@ -28,6 +35,10 @@ export interface ShapePanelHandlers {
     cancelPreview: () => void;
     /** A structural edit from a menu, asking for a name or text first when it needs one. */
     run: (action: ShapeMenuAction) => void | Promise<void>;
+    /** A curve point being dragged: live slot values, nothing written. */
+    previewCurve: (curve: ShapeCurveStep, points: CurvePoint[]) => void;
+    /** A finished curve edit, written into scene.ts. */
+    commitCurve: (curve: ShapeCurveStep, points: CurvePoint[]) => void | Promise<void>;
     /** Opens the code editor on a step's declaration. */
     showCode: (name: string) => void | Promise<void>;
     resetUniform: (key: string) => void;

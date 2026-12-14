@@ -1,7 +1,8 @@
 import { SCENE_ENTRY_FILES } from '../core/scene-manifest';
 import { SCENE_GLSL_FILE, type SceneBundle } from '../core/shader-pipeline';
 import type { CurvePoint } from '../core/curves';
-import { setManifestCurvePoints, setManifestScalarDefault, setNumberLiteral } from '../core/source-edit';
+import { setManifestCurvePoints, setManifestScalarDefault, setNumberLiteral, setPointsArray } from '../core/source-edit';
+import type { ShapeCurveStep } from '../core/shape/handles';
 import type { ShapeFeatureList } from '../core/shape/features';
 import { applyShapeEdit, type ShapeEdit } from '../core/shape/structure-edit';
 import type { SourceSpan } from '../core/shape/steps';
@@ -206,5 +207,45 @@ export function planShapeEdit(
         ok: true,
         plan: { sceneId: bundle.id, fileName: features.fileName, source: result.source, summary: result.summary },
         select: result.select,
+    };
+}
+
+/**
+ * Plans writing a `curve.y` step's points (the Shape tab's curve editor),
+ * rounded like the manifest curves: about a thousandth of each extent.
+ */
+export function planShapeCurveEdit(
+    bundle: SceneBundle | null,
+    features: ShapeFeatureList | null,
+    curve: ShapeCurveStep,
+    points: CurvePoint[],
+): { ok: true; plan: CommitToSourcePlan } | { ok: false; reason: string } {
+    if (!bundle || !features) {
+        return { ok: false, reason: 'The active scene is not a shape program.' };
+    }
+    if (!curve.array) {
+        return { ok: false, reason: `The points of ${curve.name} are not written as literals, so they can only be edited in the code.` };
+    }
+    const source = bundle.files[features.fileName];
+    if (typeof source !== 'string' || source !== features.source) {
+        return { ok: false, reason: `${features.fileName} changed since the feature list was built; try again.` };
+    }
+    const ts = points.map(([t]) => t);
+    const values = points.map(([, value]) => value);
+    const edit = setPointsArray({
+        source,
+        fileName: features.fileName,
+        span: curve.array.span,
+        expected: curve.array.text,
+        points,
+        tStep: resolutionOf(Math.max(...ts) - Math.min(...ts)),
+        valueStep: resolutionOf(Math.max(Math.max(...values) - Math.min(...values), Math.abs(Math.max(...values)))),
+    });
+    if (!edit.ok) {
+        return { ok: false, reason: edit.reason };
+    }
+    return {
+        ok: true,
+        plan: { sceneId: bundle.id, fileName: features.fileName, source: edit.source, summary: `Curve ${curve.name} (${points.length} points)` },
     };
 }

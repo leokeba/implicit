@@ -10,15 +10,23 @@
         onCommit: (points: CurvePoint[]) => void | Promise<void>;
         /** A drag that ended where it started: drop whatever it previewed. */
         onCancel: () => void;
+        /**
+         * The model's outer radius behind the curve, by curve t (its own
+         * scale across the plot, labelled on top in `unit`).
+         */
+        backdrop?: { points: Array<[number, number | null]>; maxRadius: number; unitScale: number; unit: string } | null;
+        /** The caption under the title; the default explains the manifest write. */
+        caption?: string;
     }
 
-    let { curve, onPreview, onCommit, onCancel }: Props = $props();
+    let { curve, onPreview, onCommit, onCancel, backdrop = null, caption }: Props = $props();
+    const clipId = `curve-clip-${Math.random().toString(36).slice(2)}`;
 
     // Height runs up the panel (t), the value across it: the profile reads
     // like the side of the part it shapes.
     const WIDTH = 300;
     const HEIGHT = 220;
-    const PAD = { left: 40, right: 12, top: 10, bottom: 22 };
+    const PAD = { left: 40, right: 12, top: 18, bottom: 22 };
     const PLOT_W = WIDTH - PAD.left - PAD.right;
     const PLOT_H = HEIGHT - PAD.top - PAD.bottom;
     const SAMPLES = 120;
@@ -51,6 +59,33 @@
             coords.push(`${toX(evaluateCurve(points, curve.interpolation, t)).toFixed(1)},${toY(t).toFixed(1)}`);
         }
         return `M${coords.join('L')}`;
+    });
+
+    // The silhouette: one closed outline per run of heights with material.
+    const backdropPath = $derived.by(() => {
+        if (!backdrop || backdrop.maxRadius <= 0) {
+            return '';
+        }
+        const toBackdropX = (radius: number): number => PAD.left + (radius / backdrop.maxRadius) * PLOT_W;
+        const runs: Array<Array<[number, number]>> = [];
+        let run: Array<[number, number]> = [];
+        for (const [t, radius] of backdrop.points) {
+            if (radius === null) {
+                if (run.length > 0) {
+                    runs.push(run);
+                }
+                run = [];
+            } else {
+                run.push([t, radius]);
+            }
+        }
+        if (run.length > 0) {
+            runs.push(run);
+        }
+        return runs.map((points) => {
+            const edge = points.map(([t, radius]) => `${toBackdropX(radius).toFixed(1)},${toY(t).toFixed(1)}`);
+            return `M${PAD.left},${toY(points[0][0]).toFixed(1)}L${edge.join('L')}L${PAD.left},${toY(points[points.length - 1][0]).toFixed(1)}Z`;
+        }).join('');
     });
 
     function measureDomain(source: CurvePoint[]): Domain {
@@ -250,7 +285,7 @@
         <span class="curve-editor-label">{curve.label}</span>
         <span class="curve-editor-meta">{curve.key}(t) · {curve.interpolation}</span>
     </figcaption>
-    <p class="group-caption">{curve.description ? `${curve.description} ` : ''}Drag a point; the curve is written into scene.ts on release. Double-click to add or remove a point.</p>
+    <p class="group-caption">{caption ?? `${curve.description ? `${curve.description} ` : ''}Drag a point; the curve is written into scene.ts on release. Double-click to add or remove a point.`}</p>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <svg
         bind:this={svg}
@@ -260,6 +295,19 @@
         ondblclick={addPoint}
     >
         <rect class="curve-plot" x={PAD.left} y={PAD.top} width={PLOT_W} height={PLOT_H} />
+        {#if backdrop && backdropPath}
+            <defs>
+                <clipPath id={clipId}>
+                    <rect x={PAD.left} y={PAD.top} width={PLOT_W} height={PLOT_H} />
+                </clipPath>
+            </defs>
+            <path class="curve-backdrop" d={backdropPath} clip-path={`url(#${clipId})`} />
+            {#each [0, 0.5, 1] as fraction}
+                <text class="curve-tick curve-backdrop-tick" x={PAD.left + fraction * PLOT_W} y={PAD.top - 5} text-anchor={fraction === 0 ? 'start' : fraction === 1 ? 'end' : 'middle'}>
+                    {formatTick(fraction * backdrop.maxRadius * backdrop.unitScale)}{fraction === 1 ? ` ${backdrop.unit}` : ''}
+                </text>
+            {/each}
+        {/if}
         {#each [domain.v[0], (domain.v[0] + domain.v[1]) / 2, domain.v[1]] as tick}
             <line class="curve-grid" x1={toX(tick)} x2={toX(tick)} y1={PAD.top} y2={PAD.top + PLOT_H} />
             <text class="curve-tick" x={toX(tick)} y={HEIGHT - 6} text-anchor="middle">{formatTick(tick)}</text>
@@ -331,6 +379,16 @@
     .curve-plot {
         fill: var(--input-bg);
         stroke: var(--line);
+    }
+
+    .curve-backdrop {
+        fill: color-mix(in srgb, var(--ink-faint) 22%, transparent);
+        stroke: color-mix(in srgb, var(--ink-faint) 55%, transparent);
+        stroke-width: 1;
+    }
+
+    .curve-backdrop-tick {
+        fill: color-mix(in srgb, var(--ink-faint) 80%, transparent);
     }
 
     .curve-grid {
