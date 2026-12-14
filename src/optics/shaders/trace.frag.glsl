@@ -33,6 +33,8 @@ const int OPT_MAX_STEPS = 768;
 const float OPT_HIT_EPS = 0.002;   // mm
 const float OPT_RAY_EPS = 1e-4;    // mm, minimum analytic hit distance
 const float OPT_SENSOR_STRIDE = 16.0;
+const float OPT_COIL_EPS = 1e-4;   // mm, hit tolerance on the coil's wire
+const int OPT_COIL_STEPS = 160;
 #define OPT_MAX_PLANES 4
 
 uniform int uOptSeed;
@@ -43,11 +45,13 @@ uniform sampler2D uOptSpectrumCdf;    // BAND_BINS + 1 texels, R32F
 uniform float uOptBandMinNm;
 uniform int uOptBandBins;
 
-uniform int uOptEmitterKind;          // 0 tube, 1 sphere, 2 disc
-uniform vec3 uOptEmitterA;            // tube start, or sphere / disc centre
-uniform vec3 uOptEmitterB;            // tube end
+uniform int uOptEmitterKind;          // 0 tube, 1 sphere, 2 disc, 3 coil
+uniform vec3 uOptEmitterA;            // tube or coil axis start, or sphere / disc centre
+uniform vec3 uOptEmitterB;            // tube or coil axis end
 uniform vec3 uOptEmitterNormal;       // disc front
-uniform float uOptEmitterRadius;
+uniform float uOptEmitterRadius;      // wire, sphere or disc radius
+uniform float uOptCoilRadius;         // coil: radius of the wire's centreline
+uniform float uOptCoilPitch;          // coil: axial advance per turn
 
 uniform int uOptPlaneCount;
 uniform int uOptPlaneSensor[OPT_MAX_PLANES];  // index in the world's sensors
@@ -148,7 +152,148 @@ float optSampleWavelength() {
     return uOptBandMinNm + float(lo) + f;
 }
 
+// --- The coil ----------------------------------------------------------------
+// In the coil's frame the wire's centreline is h(θ) = (R cos θ, R sin θ, c θ),
+// c = pitch / 2π, for θ from 0 to θmax = 2π · axis length / pitch.
+
+struct OptCoil {
+    vec3 x;
+    vec3 y;
+    vec3 z;
+    float axisLength;
+    float thetaMax;
+    float c;
+};
+
+OptCoil optCoil() {
+    OptCoil coil;
+    vec3 axis = uOptEmitterB - uOptEmitterA;
+    coil.axisLength = length(axis);
+    coil.z = axis / coil.axisLength;
+    optBasis(coil.z, coil.x, coil.y);
+    coil.c = uOptCoilPitch / (2.0 * OPT_PI);
+    coil.thetaMax = coil.axisLength / coil.c;
+    return coil;
+}
+
+vec3 optHelixPoint(float theta, float c) {
+    return vec3(uOptCoilRadius * cos(theta), uOptCoilRadius * sin(theta), c * theta);
+}
+
+// Distance from q (coil frame) to the centreline: Newton on |q − h(θ)|²
+// from the three turns nearest q's height; θ is clamped, so the wire ends
+// are rounded.
+float optHelixDistance(vec3 q, OptCoil coil) {
+    float R = uOptCoilRadius;
+    float c = coil.c;
+    float phi = atan(q.y, q.x);
+    float k0 = floor((q.z / c - phi) / (2.0 * OPT_PI) + 0.5);
+    float best = OPT_INF;
+    for (int dk = -1; dk <= 1; dk++) {
+        float theta = clamp(phi + 2.0 * OPT_PI * (k0 + float(dk)), 0.0, coil.thetaMax);
+        for (int i = 0; i < 3; i++) {
+            vec3 e = q - optHelixPoint(theta, c);
+            vec3 d1 = vec3(-R * sin(theta), R * cos(theta), c);
+            vec3 d2 = vec3(-R * cos(theta), -R * sin(theta), 0.0);
+            float g = -dot(e, d1);
+            float gp = dot(d1, d1) - dot(e, d2);
+            theta = clamp(theta - clamp(g / max(gp, 1e-12), -1.5, 1.5), 0.0, coil.thetaMax);
+        }
+        best = min(best, length(q - optHelixPoint(theta, c)));
+    }
+    return best;
+}
+
+// Marches the wire inside the coil's bounding cylinder.
+float optCoilHit(vec3 ro, vec3 rd) {
+    OptCoil coil = optCoil();
+    vec3 q = ro - uOptEmitterA;
+    vec3 o = vec3(dot(q, coil.x), dot(q, coil.y), dot(q, coil.z));
+    vec3 d = vec3(dot(rd, coil.x), dot(rd, coil.y), dot(rd, coil.z));
+    float r = uOptEmitterRadius;
+    float bound = uOptCoilRadius + r + 2.0 * OPT_COIL_EPS;
+    float t0 = -OPT_INF;
+    float t1 = OPT_INF;
+    float a = d.x * d.x + d.y * d.y;
+    float b = o.x * d.x + o.y * d.y;
+    float cc = o.x * o.x + o.y * o.y - bound * bound;
+    if (a < 1e-12) {
+        if (cc > 0.0) {
+            return OPT_INF;
+        }
+    } else {
+        float h = b * b - a * cc;
+        if (h < 0.0) {
+            return OPT_INF;
+        }
+        h = sqrt(h);
+        t0 = (-b - h) / a;
+        t1 = (-b + h) / a;
+    }
+    float zLo = -bound;
+    float zHi = coil.axisLength + bound;
+    if (abs(d.z) > 1e-12) {
+        float za = (zLo - o.z) / d.z;
+        float zb = (zHi - o.z) / d.z;
+        t0 = max(t0, min(za, zb));
+        t1 = min(t1, max(za, zb));
+    } else if (o.z < zLo || o.z > zHi) {
+        return OPT_INF;
+    }
+    float t = max(t0, 0.0);
+    if (t > t1) {
+        return OPT_INF;
+    }
+    // A hit is within a tenth of the tolerance of the wire, so grazing rays
+    // barely inflate it; steps never drop below 0.9 of the tolerance, so a
+    // ray that does hit steps into the wire instead of creeping up on it.
+    for (int i = 0; i < OPT_COIL_STEPS; i++) {
+        float dist = optHelixDistance(o + d * t, coil) - r;
+        if (dist < 0.1 * OPT_COIL_EPS) {
+            return max(t, OPT_RAY_EPS);
+        }
+        t += 0.9 * max(dist, OPT_COIL_EPS);
+        if (t > t1) {
+            return OPT_INF;
+        }
+    }
+    return OPT_INF;
+}
+
+void optEmitCoil(out vec3 origin, out vec3 direction) {
+    OptCoil coil = optCoil();
+    float R = uOptCoilRadius;
+    float r = uOptEmitterRadius;
+    // Area-uniform on the tube: its area element is r (1 − κ r cos φ) per
+    // unit length, φ measured from the principal normal (towards the axis),
+    // κ = R / (R² + c²). Rejection keeps the inside of each turn from being
+    // over-sampled.
+    float kr = r * R / (R * R + coil.c * coil.c);
+    float theta = 0.0;
+    float phi = 0.0;
+    for (int i = 0; i < 16; i++) {
+        theta = coil.thetaMax * optRandom();
+        phi = 2.0 * OPT_PI * optRandom();
+        if (optRandom() * (1.0 + kr) <= 1.0 - kr * cos(phi)) {
+            break;
+        }
+    }
+    vec3 tangent = normalize(vec3(-R * sin(theta), R * cos(theta), coil.c));
+    vec3 principal = vec3(-cos(theta), -sin(theta), 0.0);
+    vec3 binormal = cross(tangent, principal);
+    vec3 nLocal = principal * cos(phi) + binormal * sin(phi);
+    vec3 n = coil.x * nLocal.x + coil.y * nLocal.y + coil.z * nLocal.z;
+    vec3 h = optHelixPoint(theta, coil.c);
+    // Start just off the wire, so the coil's own march sees the photon leave.
+    origin = uOptEmitterA + coil.x * h.x + coil.y * h.y + coil.z * h.z + n * (r + 4.0 * OPT_COIL_EPS);
+    direction = optCosineDirection(n);
+}
+
 void optEmit(out vec3 origin, out vec3 direction) {
+    if (uOptEmitterKind == 3) {
+        optEmitCoil(origin, direction);
+        return;
+    }
     if (uOptEmitterKind == 1) {
         vec3 n = optSphereDirection();
         origin = uOptEmitterA + n * uOptEmitterRadius;
@@ -223,6 +368,9 @@ float optEventCode(float kind, int sensor) {
 }
 
 float optEmitterHit(vec3 ro, vec3 rd) {
+    if (uOptEmitterKind == 3) {
+        return optCoilHit(ro, rd);
+    }
     if (uOptEmitterKind == 2) {
         // The disc is opaque from both sides.
         float denom = dot(rd, uOptEmitterNormal);
@@ -410,9 +558,10 @@ void main() {
         vec2 uv;
         int sensor;
         float tSensor = optSensorHit(ro, rd, uv, sensor);
-        // A photon leaving the emitter cannot re-hit it straight away (the
-        // tube, the sphere and the disc are convex); later segments can.
-        float tEmitter = bounce == 0 ? OPT_INF : optEmitterHit(ro, rd);
+        // A photon leaving the tube, the sphere or the disc cannot re-hit it
+        // straight away (they are convex); one leaving a coil can hit
+        // another turn. Later segments can always hit the emitter.
+        float tEmitter = bounce == 0 && uOptEmitterKind != 3 ? OPT_INF : optEmitterHit(ro, rd);
         float tWorld = optWorldExit(ro, rd);
         float tLimit = min(min(tSensor, tEmitter), tWorld);
 

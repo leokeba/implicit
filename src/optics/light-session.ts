@@ -680,6 +680,11 @@ export class LightSession {
         const { emitter } = world;
         if (emitter.kind === 'tube') {
             points.push(emitter.a, emitter.b);
+        } else if (emitter.kind === 'helix') {
+            const r = emitter.coilRadiusMm + emitter.radiusMm;
+            for (const end of [emitter.a, emitter.b]) {
+                points.push([end[0] - r, end[1] - r, end[2] - r], [end[0] + r, end[1] + r, end[2] + r]);
+            }
         } else {
             const r = emitter.radiusMm;
             points.push(

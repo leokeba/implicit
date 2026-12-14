@@ -309,6 +309,25 @@ export const filament = {
             power: toPower(options.power),
         };
     },
+    /**
+     * A coiled wire wound around the axis from `from` to `to`:
+     * `coilDiameterMm` is the diameter of the wire's centreline, `pitchMm` the
+     * advance per turn (more than the wire diameter, so turns do not touch).
+     * Its turns shade each other: light the coil sends inwards is partly
+     * caught by the coil itself ("Back on the source").
+     */
+    helix(options: { from: Vec3; to: Vec3; wireDiameterMm: number; coilDiameterMm: number; pitchMm: number; temperatureK: number; power: PowerInput }): EmitterSpec {
+        return {
+            kind: 'helix',
+            a: [...options.from],
+            b: [...options.to],
+            radiusMm: options.wireDiameterMm / 2,
+            coilRadiusMm: options.coilDiameterMm / 2,
+            pitchMm: options.pitchMm,
+            spectrum: planck(options.temperatureK),
+            power: toPower(options.power),
+        };
+    },
 };
 
 export const led = {
@@ -623,7 +642,7 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
 
 function normalizeEmitter(emitter: EmitterSpec | undefined): EmitterSpec {
     if (!emitter || typeof emitter !== 'object') {
-        throw new Error('build() must return an emitter (filament.straight(), led.die(), lambertDisc() or sphereSource()).');
+        throw new Error('build() must return an emitter (filament.straight(), filament.helix(), led.die(), lambertDisc() or sphereSource()).');
     }
     const spectrum = normalizeSpectrum(emitter.spectrum);
     const power = normalizePower(emitter.power);
@@ -633,6 +652,20 @@ function normalizeEmitter(emitter: EmitterSpec | undefined): EmitterSpec {
         requireVec(emitter.b, 'filament to');
         if (Math.hypot(emitter.b[0] - emitter.a[0], emitter.b[1] - emitter.a[1], emitter.b[2] - emitter.a[2]) <= 0) {
             throw new Error('A filament needs distinct from and to points.');
+        }
+        return { ...emitter, spectrum, power, a: [...emitter.a], b: [...emitter.b] };
+    }
+    if (emitter.kind === 'helix') {
+        requireVec(emitter.a, 'filament from');
+        requireVec(emitter.b, 'filament to');
+        const length = Math.hypot(emitter.b[0] - emitter.a[0], emitter.b[1] - emitter.a[1], emitter.b[2] - emitter.a[2]);
+        if (length <= 0) {
+            throw new Error('A filament needs distinct from and to points.');
+        }
+        requireRange(emitter.coilRadiusMm, emitter.radiusMm * 1.5, 1e3, 'coil radius (half the coil diameter, at least 1.5 wire radii)');
+        requireRange(emitter.pitchMm, emitter.radiusMm * 2.2, 1e3, 'coil pitch (more than the wire diameter)');
+        if (length / emitter.pitchMm > 2000) {
+            throw new Error(`A coil of ${Math.round(length / emitter.pitchMm)} turns is more than the 2000 the tracer handles.`);
         }
         return { ...emitter, spectrum, power, a: [...emitter.a], b: [...emitter.b] };
     }

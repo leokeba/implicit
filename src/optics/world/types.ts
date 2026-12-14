@@ -84,6 +84,13 @@ interface EmitterBase {
 export type EmitterSpec =
     /** A straight filament: Lambertian emission from a tube's side. */
     | (EmitterBase & { kind: 'tube'; a: Vec3; b: Vec3; radiusMm: number })
+    /**
+     * A coiled filament: a wire of radius `radiusMm` wound on a helix of
+     * centreline radius `coilRadiusMm` around the axis from a to b, advancing
+     * `pitchMm` per turn. Lambertian from the wire's surface; it shadows
+     * (and absorbs) its own light between turns.
+     */
+    | (EmitterBase & { kind: 'helix'; a: Vec3; b: Vec3; radiusMm: number; coilRadiusMm: number; pitchMm: number })
     /** A small Lambertian sphere: isotropic overall (validation V1). */
     | (EmitterBase & { kind: 'sphere'; center: Vec3; radiusMm: number })
     /** A flat Lambertian disc emitting from its front face (LED die, validation V2 and V6). */

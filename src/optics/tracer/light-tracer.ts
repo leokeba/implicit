@@ -332,6 +332,12 @@ export class LightTracer {
             uniforms.set1i('uOptEmitterKind', 0);
             uniforms.set3f('uOptEmitterA', ...emitter.a);
             uniforms.set3f('uOptEmitterB', ...emitter.b);
+        } else if (emitter.kind === 'helix') {
+            uniforms.set1i('uOptEmitterKind', 3);
+            uniforms.set3f('uOptEmitterA', ...emitter.a);
+            uniforms.set3f('uOptEmitterB', ...emitter.b);
+            uniforms.set1f('uOptCoilRadius', emitter.coilRadiusMm);
+            uniforms.set1f('uOptCoilPitch', emitter.pitchMm);
         } else if (emitter.kind === 'sphere') {
             uniforms.set1i('uOptEmitterKind', 1);
             uniforms.set3f('uOptEmitterA', ...emitter.center);
@@ -482,7 +488,7 @@ export class LightTracer {
         ]);
         let emitterA: Vec3;
         let emitterB: Vec3;
-        if (emitter.kind === 'tube') {
+        if (emitter.kind === 'tube' || emitter.kind === 'helix') {
             emitterA = s(emitter.a);
             emitterB = s(emitter.b);
         } else if (emitter.kind === 'disc') {

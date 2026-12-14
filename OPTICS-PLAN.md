@@ -2,7 +2,7 @@
 
 ## Status (2026-12-14)
 
-**Several bodies (milestone L3).** The Light workbench traces the active scene (L0), from a committed `studies/<id>/study.ts` (L1), into several plane sensors and a far-field sensor, with filament, sphere, Lambertian-disc and LED-die sources, and a one-click validation suite (L2). A world now holds several bodies: the followed scene and a study's own GLSL, placed and rotated, each with its material; validation covers V1–V6 (L3). Section 5 lists what each milestone covers and what it leaves to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
+**Several bodies (milestone L3).** The Light workbench traces the active scene (L0), from a committed `studies/<id>/study.ts` (L1), into several plane sensors and a far-field sensor, with filament, sphere, Lambertian-disc and LED-die sources, and a one-click validation suite (L2). A world now holds several bodies: the followed scene and a study's own GLSL, placed and rotated, each with its material; filaments can be coiled, shading and catching their own light; validation covers V1–V7 (L3). Section 5 lists what each milestone covers and what it leaves to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
 
 It started as a brief for a separate sister app (kept in the appendix). The plan departs from that brief in three ways:
 
@@ -433,15 +433,16 @@ Still open from 1b/1c after L1: several bodies, emitters and sensors per world; 
 
 Still open from 1b/1c after L2: several bodies and emitters per world; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); V3, V4 and V7; PNG/JSON export.
 
-### Milestone L3: Several bodies, study GLSL (done, 2026-12-14)
+### Milestone L3: Several bodies, study GLSL, coiled filaments (done, 2026-12-14)
 
 - **`bodies: [...]`** replaces the single `body`: up to eight, ids distinct, at most one following the scene. `followedScene({ form, material, transform, lipschitz })` and `glslBody({ id, glsl, entry, uniforms, boundsMm, shellMm, material, transform, lipschitz })`; `transform` is `{ translateMm, rotateDeg }` (X, then Y, then Z). The Lipschitz bound moved from the trace settings to each body. `build()` rejects unknown keys, so a misspelt key is an error, not a silently empty world.
 - **Study GLSL** is inline in `study.ts` for now (study folders bundle `.ts`/`.js` only): global functions and consts defining `float field(vec3 p)` in mm, reading float uniforms by name, so changing a value never recompiles. A body is solid (d < 0) or, with `shellMm`, a sheet around d = 0; it is kept inside `boundsMm`.
 - **Composition** (`world/compose.ts`, `world/glsl-rename.ts`): each body's module gets its top-level functions, consts, structs, macros and uniforms prefixed `ob<i>_`, so the scene library can appear twice and two studies can both call their entry `field`. The trace shader sphere-traces the minimum over bodies, skipping a body whose world box is farther than the best distance so far; placement, form, material and Lipschitz bound are per-body uniform arrays, and the program key is the bodies' GLSL and uniform names only.
 - **Overlay:** study bodies are drawn as the outline of their placed box (the raymarched viewport shows only the scene).
-- **Validation:** V3 (screen with a hole: flux through the aperture, centre illuminance) and V4 (integrating sphere with a port, flux leaving through the port, f / (1 − ρ(1 − f))). The suite passes V1–V6: V3 −1.4σ / +1.7σ, V4 −1.9σ (relative error 1.6e-4; +0.2σ with another seed, +1.0σ at ρ = 0.95), the others unchanged to the digit. The suite takes about 40 s. With the default scene as a printed body, first-light runs at about 46 M photons/s.
+- **Coiled filament** (`filament.helix({ from, to, wireDiameterMm, coilDiameterMm, pitchMm, temperatureK, power })`): emission is area-uniform on the wire's tube, with the `(1 − κ r cos φ)` metric factor applied by rejection, and cosine-weighted about the wire's normal. The coil is intersected by marching the distance to its centreline (Newton from the three nearest turns, θ clamped so the ends are rounded) inside its bounding cylinder, from every photon's first segment on, so its turns shade each other. A hit counts within a tenth of the 1e-4 mm tolerance: the full tolerance inflated the wire enough to bias the caught share by +3σ. Light caught by the coil ends as "Back on the source" (absorbed; tungsten's reflectance comes with the spectral emissivity in Phase 3).
+- **Validation:** V3 (screen with a hole: flux through the aperture, centre illuminance), V4 (integrating sphere with a port, flux leaving through the port, f / (1 − ρ(1 − f))) and V7 (the share of a coil's light its own turns catch, for a tight and a loose coil, against an independent CPU Monte Carlo over a capsule chain, `scripts/coil-reference.mjs`). The suite passes V1–V7: V3 −1.4σ / +1.7σ, V4 −1.9σ (relative error 1.6e-4; +0.2σ with another seed, +1.0σ at ρ = 0.95), V7 −0.2σ (tight coil, 44.88 % caught) and −0.4σ (loose, 20.73 %), the others unchanged to the digit. The suite takes about 42 s. With the default scene as a printed body, first-light runs at about 46 M photons/s.
 
-Still open from 1b/1c: several emitters per world; helix, arc and curve filaments and LED grids; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); study GLSL in sibling `.glsl` files; the Lipschitz audit; V7; PNG/JSON export. In the viewport, a study without a scene body still shows the scene.
+Still open from 1b/1c: several emitters per world; arc and curve filaments and LED grids; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); study GLSL in sibling `.glsl` files; the Lipschitz audit; PNG/JSON export. In the viewport, a study without a scene body still shows the scene.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
@@ -542,7 +543,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V4 | Isotropic source at the centre of a Lambertian sphere, reflectance `ρ`, with a port that is a share `f` of its area | flux through the port `Φ f / (1 − ρ (1 − f))` (the sphere spreads reflected light evenly; equivalent to the uniform wall irradiance `E = Φ / (4πR² (1 − ρ))` of the closed sphere) |
 | V5 | Blackbody at T, no geometry | emitted lumens = `683 ∫ V B_T / ∫ B_T` × in-band flux, computed in TS |
 | V6 | Lambertian disc, far field | `I(γ) = I₀ cos γ`, checked as band averages over γ |
-| V7 | Coil vs straight filament of the same wire, Planck mode | coil output < straight output; ratio stable as photon count grows (regression guard, not analytic) |
+| V7 | Coiled filament alone, a tight and a loose coil | share of its light caught by its own turns, against an independent CPU Monte Carlo (`scripts/coil-reference.mjs`); a straight wire catches none, so the coil always gives out less |
 
 Beyond the suite:
 
