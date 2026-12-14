@@ -3,6 +3,7 @@
     import { LOG_DECADES, rampGradient } from '../../optics/sensors/false-colour';
     import type { StudyParamSpec } from '../../optics/study/params';
     import { downloadTextFile } from '../../ui/file-export';
+    import FarFieldPolar from './FarFieldPolar.svelte';
 
     let { session }: { session: LightSession } = $props();
 
@@ -263,53 +264,63 @@
             </section>
         {/if}
 
-        <section class="inspector-group">
-            <h3>Receiver illuminance</h3>
-            <div class="light-map-frame">
-                <canvas
-                    class="light-map"
-                    bind:this={mapCanvas}
-                    width="1"
-                    height="1"
-                    onpointermove={handleMapPointer}
-                    onpointerleave={() => { hover = null; }}
-                ></canvas>
-                <span class="light-axis light-axis-u">u {axisLabels.u} →</span>
-                <span class="light-axis light-axis-v">v {axisLabels.v} ↑</span>
-            </div>
-            <div class="light-legend">
-                <span class="light-legend-bar" style={`background: ${rampGradient()}`}></span>
-                <div class="light-legend-labels">
-                    <span>{readout ? formatLux(legendMin) : '–'}</span>
-                    <div class="segmented" role="group" aria-label="Map scale">
-                        <button type="button" aria-pressed={view.scale === 'linear'} onclick={() => session.setScale('linear')}>Linear</button>
-                        <button type="button" aria-pressed={view.scale === 'log'} onclick={() => session.setScale('log')}>Log</button>
-                    </div>
-                    <span>{readout ? formatLux(readout.maxLux) : '–'}</span>
+        {#if farReadout}
+            <section class="inspector-group">
+                <h3>Far-field intensity</h3>
+                <FarFieldPolar readout={farReadout} />
+                <p class="group-caption">Intensity of the light leaving the world bounds, which act as the luminaire: γ 0° points down (−Y), C0 along +X, C90 along +Z.</p>
+            </section>
+        {:else}
+            <section class="inspector-group">
+                <h3>Receiver illuminance</h3>
+                <div class="light-map-frame">
+                    <canvas
+                        class="light-map"
+                        bind:this={mapCanvas}
+                        width="1"
+                        height="1"
+                        onpointermove={handleMapPointer}
+                        onpointerleave={() => { hover = null; }}
+                    ></canvas>
+                    <span class="light-axis light-axis-u">u {axisLabels.u} →</span>
+                    <span class="light-axis light-axis-v">v {axisLabels.v} ↑</span>
                 </div>
-            </div>
-            <p class="group-caption light-hover">
-                {#if hover && readout}
-                    u {hoverPositionMm(hover.u, readout.binsU, 0)} mm, v {hoverPositionMm(hover.v, readout.binsV, 1)} mm: {formatLux(hover.lux)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
-                {:else}
-                    Point at the map to read a bin.{#if readout && planeSpec} Bins: {readout.binsU} × {readout.binsV} over {planeSpec.sizeMm[0]} × {planeSpec.sizeMm[1]} mm.{/if}
-                {/if}
-            </p>
-        </section>
+                <div class="light-legend">
+                    <span class="light-legend-bar" style={`background: ${rampGradient()}`}></span>
+                    <div class="light-legend-labels">
+                        <span>{readout ? formatLux(legendMin) : '–'}</span>
+                        <div class="segmented" role="group" aria-label="Map scale">
+                            <button type="button" aria-pressed={view.scale === 'linear'} onclick={() => session.setScale('linear')}>Linear</button>
+                            <button type="button" aria-pressed={view.scale === 'log'} onclick={() => session.setScale('log')}>Log</button>
+                        </div>
+                        <span>{readout ? formatLux(readout.maxLux) : '–'}</span>
+                    </div>
+                </div>
+                <p class="group-caption light-hover">
+                    {#if hover && readout}
+                        u {hoverPositionMm(hover.u, readout.binsU, 0)} mm, v {hoverPositionMm(hover.v, readout.binsV, 1)} mm: {formatLux(hover.lux)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
+                    {:else}
+                        Point at the map to read a bin.{#if readout && planeSpec} Bins: {readout.binsU} × {readout.binsV} over {planeSpec.sizeMm[0]} × {planeSpec.sizeMm[1]} mm.{/if}
+                    {/if}
+                </p>
+            </section>
+        {/if}
 
         <section class="inspector-summary" aria-label="Light summary">
-            <article class="summary-chip">
-                <span class="summary-chip-label">Centre</span>
-                <strong class="summary-chip-value">{readout ? `${formatLux(readout.centreLux)} ± ${formatLux(readout.centreLuxSigma)}` : '–'}</strong>
-            </article>
-            <article class="summary-chip">
-                <span class="summary-chip-label">Peak</span>
-                <strong class="summary-chip-value">{readout ? formatLux(readout.maxLux) : '–'}</strong>
-            </article>
-            <article class="summary-chip">
-                <span class="summary-chip-label">On receiver</span>
-                <strong class="summary-chip-value">{readout && view.emission ? `${readout.lumens.toPrecision(3)} lm (${formatPercent(readout.lumens / view.emission.luminousLm)})` : '–'}</strong>
-            </article>
+            {#if readout}
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Centre</span>
+                    <strong class="summary-chip-value">{formatLux(readout.centreLux)} ± {formatLux(readout.centreLuxSigma)}</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Peak</span>
+                    <strong class="summary-chip-value">{formatLux(readout.maxLux)}</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">On receiver</span>
+                    <strong class="summary-chip-value">{view.emission ? `${readout.lumens.toPrecision(3)} lm (${formatPercent(readout.lumens / view.emission.luminousLm)})` : '–'}</strong>
+                </article>
+            {/if}
             <article class="summary-chip">
                 <span class="summary-chip-label">Source</span>
                 <strong class="summary-chip-value">{view.emission ? `${view.emission.luminousLm.toPrecision(3)} lm, ${view.emission.inBandW.toPrecision(3)} W visible` : '–'}</strong>
@@ -322,14 +333,16 @@
                 <span class="summary-chip-label">Rate</span>
                 <strong class="summary-chip-value">{view.photonsPerSecond > 0 ? `${formatCount(view.photonsPerSecond)}/s` : '–'}</strong>
             </article>
-            <article class="summary-chip">
-                <span class="summary-chip-label">Median error</span>
-                <strong class="summary-chip-value" title="Relative standard error, median over bins above 10 % of the peak">{readout?.medianRelativeError != null ? `${(readout.medianRelativeError * 100).toFixed(1)} %` : '–'}</strong>
-            </article>
-            <article class="summary-chip">
-                <span class="summary-chip-label">Colour</span>
-                <strong class="summary-chip-value">{readout?.chromaticity && readout.cct ? `${readout.cct.toFixed(0)} K (x ${readout.chromaticity.x.toFixed(3)}, y ${readout.chromaticity.y.toFixed(3)})` : '–'}</strong>
-            </article>
+            {#if readout}
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Median error</span>
+                    <strong class="summary-chip-value" title="Relative standard error, median over bins above 10 % of the peak">{readout?.medianRelativeError != null ? `${(readout.medianRelativeError * 100).toFixed(1)} %` : '–'}</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Colour</span>
+                    <strong class="summary-chip-value">{readout?.chromaticity && readout.cct ? `${readout.cct.toFixed(0)} K (x ${readout.chromaticity.x.toFixed(3)}, y ${readout.chromaticity.y.toFixed(3)})` : '–'}</strong>
+                </article>
+            {/if}
         </section>
 
         {#if view.checks.length > 0 || view.checksError}

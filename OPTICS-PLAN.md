@@ -1,8 +1,8 @@
 # Optics Plan (Emergent)
 
-## Status (2026-12-09)
+## Status (2026-12-14)
 
-**Studies are files (milestone L1).** The Light workbench traces the active scene (L0), and what it traces is now a committed `studies/<id>/study.ts`; section 5 lists what L0 and L1 cover and what they leave to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
+**Far field and the validation suite (milestone L2).** The Light workbench traces the active scene (L0), from a committed `studies/<id>/study.ts` (L1), into several plane sensors and a far-field sensor, with filament, sphere, Lambertian-disc and LED-die sources, and a one-click validation suite (L2). Section 5 lists what each milestone covers and what it leaves to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
 
 It started as a brief for a separate sister app (kept in the appendix). The plan departs from that brief in three ways:
 
@@ -268,7 +268,7 @@ Every photon leaves the emitter carrying weight 1 and one wavelength λ, sampled
 | Sensor | Bins | Readout per bin |
 | --- | --- | --- |
 | `plane` (rect or disc, absorbing) | `u × v` grid, area `A` | `E = (Φ/N) Σw / A` [W/m²], `Ev = 683 (Φ/N) Σ wV(λ) / A` [lx] |
-| `farField` (photons escaping the world bounds) | equal-solid-angle grid, uniform in `cos θ` × `φ` | `I = (Φ/N) Σw / ΔΩ` [W/sr], `Iv` [cd] |
+| `farField` (photons escaping the world bounds) | photometric C-γ grid, uniform in γ (0° straight down) × C (C0 along +X, C90 along +Z), as in luminaire datasheets | `I = (Φ/N) Σw / ΔΩ` [W/sr], `Iv` [cd], with `ΔΩ = ΔC (cos γ₀ − cos γ₁)` |
 | `bodySurface` (Phase 2) | cylindrical (angle, height) over a body; natural for vases | incident / transmitted flux density on the wall |
 | `slice` (Phase 3, transparent) | grid on a plane photons pass through | fluence-like crossing density (cross-sections) |
 
@@ -332,7 +332,7 @@ export default defineStudy({
             emitters: [sources[params.source]],
             sensors: [
                 plane({ id: 'floor', center: [0, -params.receiverDistanceMm, 0], normal: [0, 1, 0], sizeMm: [400, 400], bins: [256, 256] }),
-                farField({ id: 'intensity', bins: [90, 180] }),
+                farField({ id: 'intensity', gammaBins: 90, cBins: 24 }),
             ],
             trace: { maxBounces: 16, seed: 1, errorTarget: 0.02 },
         };
@@ -422,7 +422,16 @@ What the workbench traces now comes from committed source, like a scene:
 - **Checks:** a study may declare `checks({ params, world, readout, emission })` returning expected vs measured values with a σ. The panel evaluates them at every fold and shows the deviation in σ (pass within 3σ). V1 moved from a hard-wired special case to `src/studies/validation-v1/study.ts`: centre illuminance against `Φ/(4πd²)` and flux on the receiver against the rectangle's solid angle. Both pass at 300 M photons (+1.8σ and +1.4σ).
 - **Throughput:** back-pressure now keeps up to three frames of trace work in flight, growing the per-frame batch count while the queue runs dry and shrinking it only when the queue is full. A single fence was the bottleneck: on ANGLE/Metal its status often arrives a frame late, and the old loop read that as a busy GPU, settling around two batches per frame. Measured on this Mac: about 13.5 M photons/s for V1 (was 2–9 M/s, depending on fence timing) and about 13.7 M/s with the default scene as a printed body (was 3 M/s), with the UI above 50 fps.
 
-Still open from 1b/1c: several bodies, emitters and sensors per world; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); the far-field sensor; a *Validate* action that runs every `validation-*` study in turn.
+Still open from 1b/1c after L1: several bodies, emitters and sensors per world; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); the far-field sensor; a *Validate* action that runs every `validation-*` study in turn.
+
+### Milestone L2: Far field, more sources, the validation suite (done, 2026-12-14)
+
+- **Several sensors per world:** up to four planes and one far field, stacked in one sensor atlas (one slot per sensor). The event code carries the sensor index, so the splat pass routes each photon to its slot and the bookkeeping counters stay per kind. The panel picks the sensor to show; CSV export follows the selection.
+- **Far-field sensor** (`farField({ id, gammaBins, cBins })`): escaped photons binned on a C-γ grid, uniform in γ rather than the equal-solid-angle grid section 4.8 first planned, because datasheets, IES files and the polar plot all use uniform γ. The readout gives candela per bin with its error, the C-averaged curve, and lumens per γ row, so `measure.farFieldBand(readout, γ₀, γ₁)` integrates any band with its σ. The panel draws the photometric polar diagram (C0–C180, C90–C270 and the mean over C) next to peak, nadir and escaped flux.
+- **Sources:** `lambertDisc` (area-uniform, cosine-weighted, opaque from both sides) and `led.die` (a disc die facing `normal`) join the filament and sphere. Spectra are `planck(T)` or `whiteLed(cct)`: a 450 nm pump plus one broad phosphor Gaussian, whose peak and pump share are solved (nested golden-section search) to land on the Planckian locus at the CCT in CIE 1960 uv. Power is `{ electricalW, radiatedFraction }`, `{ luminousLm }` or `{ radiantW }` for any spectrum.
+- **Validation suite:** **Run validation suite** in the panel runs every `validation-*` study to its photon budget with study defaults (overrides set aside), records each check and returns to the open study. New cases V2 (Lambertian disc onto a coaxial plane, the full E(r) of the disc), V5 (luminous flux of Planck and white-LED spectra, traced and through the far field) and V6 (Lambertian disc in the far field, four γ bands against `I₀ cos γ`). All four cases pass: V1 +1.8σ / +1.4σ, V2 +0.3σ, V5 −1.1σ / −0.8σ, V6 between −2.1σ and 0σ. V1 runs at about 45 M photons/s on this Mac.
+
+Still open from 1b/1c: several bodies and emitters per world; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); V3, V4 and V7; PNG/JSON export.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
@@ -513,7 +522,7 @@ Each item is added when a study needs it:
 
 ## 6. Validation
 
-Validation studies live in `src/studies/validation-*/`. Each declares its analytic expectation in the study file. A *Validate* action runs all of them to a photon budget and reports, per case, the measured deviation in units of the estimated statistical error. Pass means within 3σ and within the stated tolerance. This is the optics counterpart of the manual smoke pass: run it after any change under `src/optics/`.
+Validation studies live in `src/studies/validation-*/`. Each declares its analytic expectation in the study file. **Run validation suite** in the Light panel runs all of them to a photon budget and reports, per case, the measured deviation in units of the estimated statistical error. Pass means within 3σ and within the stated tolerance. This is the optics counterpart of the manual smoke pass: run it after any change under `src/optics/`.
 
 | Case | Setup | Reference |
 | --- | --- | --- |
@@ -522,7 +531,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V3 | Spherical source above an absorbing screen with a circular hole, receiver below | umbra/penumbra radii from similar triangles; profile from source/aperture overlap computed in TS |
 | V4 | Isotropic source at the centre of a closed Lambertian sphere, reflectance `ρ` | uniform wall irradiance `E = Φ / (4πR² (1 − ρ))` |
 | V5 | Blackbody at T, no geometry | emitted lumens = `683 ∫ V B_T / ∫ B_T` × in-band flux, computed in TS |
-| V6 | Lambertian disc, far field | `I(θ) = I₀ cos θ` |
+| V6 | Lambertian disc, far field | `I(γ) = I₀ cos γ`, checked as band averages over γ |
 | V7 | Coil vs straight filament of the same wire, Planck mode | coil output < straight output; ratio stable as photon count grows (regression guard, not analytic) |
 
 Beyond the suite:
