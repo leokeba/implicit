@@ -2,7 +2,7 @@
 
 ## Status (2026-12-14)
 
-**Phases S1 to S5 done (2026-12-14); S6 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
+**Phases S1 to S5 done (2026-12-14), plus a first round of general CSG vocabulary; S6 not started.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
 
 Revised 2026-12-14 after a review:
 
@@ -414,9 +414,22 @@ Exit, as measured: the `threaded_coupler` plug (seven uniforms with their labels
 - **The silhouette behind it** (`silhouette.ts`): the model's outer radius by height, sampled on the slicer's GPU grid at the current values (96 layers of 96²; at each layer the largest r + |d| over the cells inside), re-measured a quarter second after the values or the file stop changing.
   - It is aligned by the curve's `halfHeight`, so a curve read in the scene's frame lines up with the part it shapes. A curve read inside a `translate` shows offset.
   - It has its own radius scale, labelled in millimetres along the top.
-- **Not in S5:** rotate gizmos, because the vocabulary has no rotation yet; a rotate op would bring its own.
+- **Not in S5:** rotate gizmos. `rotate` now exists (see below), but its angles are edited as numbers; a ring gizmo is still to come.
 
 Exit, as measured: dragging the coupler head's half-height dot wrote only that literal (0.17 → 0.449, and typing 0.17 restored the line). Dragging the vase profile's second point wrote only its value (1.15 → 1.214, restored the same way). Leo's own drags in the same session moved `grip`'s half-height and offset and the vase's `halfHeight` through the handles.
+
+### CSG vocabulary (done 2026-12-14)
+
+Added ahead of S6, from the core layer above. Each is a runtime builder, a compiler case (with its pick winner), a catalog entry (palette, wraps, argument menus) and, where it applies, handles:
+
+- **Primitives:** `sphere({ radius })`, `box({ halfSize: [x, y, z], rounding? })` (rounding inside the extents, so no separate `roundBox`), `torus({ radius, thickness })` (ring around y), `cone({ halfHeight, bottomRadius, topRadius })`, `capsule({ radius, halfHeight })` (halfHeight is the outer extent, as for cylinders).
+- **Booleans:** `intersect(...shapes)`, and `smoothUnion`, `smoothSubtract`, `smoothIntersect`, which take `{ blend }` first and then the shapes, so the shapes stay a variadic tail as in `union`. `blend` is a distance (the polynomial smooth min), clamped above zero.
+- **Transforms and domain operations:** `rotate(shape, { x?, y?, z? })` in degrees, about x, then y, then z; `scale(shape, factor)`, uniform, d(p/s)·s; `mirror(shape, 'x' | 'y' | 'z')`; `repeatPolar(shape, { count })` around y, keeping the copy in the sector around +x. The count is a slot like any number, so a uniform can drive it.
+- **Modifier:** `shell(shape, { thickness })`, |d| − thickness.
+- **Handles:** a radius dot for spheres, capsules and the torus (plus a thickness dot on its tube), half-height and both radii for cones, and the three half-sizes for boxes. Handles stop at `rotate`, `scale`, `mirror` and `repeatPolar`: below those, a dot in world space would not move the way the value does. The booleans and `shell` pass their children's handles through.
+- **Examples:** `src/scenes/ribbed_lantern` (printable: cylinder ∩ sphere barrel, torus-carved waist, slanted capsule ribs repeated by a uniform count, smooth-unioned) and `src/scenes/shape_gallery` (every primitive and operator side by side; not for printing).
+
+Exit, as measured: a GPU parity check of `smoothUnion(rotate(box), repeatPolar(translate(capsule)))` against hand-written GLSL (rotation as explicit matrices) gave a maximum difference of 3.6e-7 both ways, which pins the rotation order and the polar sector. The lantern slices in vase mode (341 layers), and every number in the gallery maps to a literal the Shape tab edits.
 
 ### Phase S6: analytic distance bounds
 
@@ -429,7 +442,8 @@ Includes value ranges and gradient bounds for fields, and a bound for each shape
   - `implicit/shape` is standalone, so a `study.ts` can import it once `study-library.ts` adds it to the study runtimes.
   - The compile happens on the core side, so optics still sees only GLSL and the import rule holds.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
-- **More vocabulary, one design at a time.**
+- **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `twist`, `bend`, `repeatLinear`, `elongate` and `offset`.
+- **Rotate gizmos**, and handles below frame changes (by carrying the frame, not just an offset).
 
 ## Risks
 

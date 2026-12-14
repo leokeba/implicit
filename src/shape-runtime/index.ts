@@ -382,6 +382,46 @@ export function sweep(section: Shape2D, options: { halfHeight: Num; orbit?: { ra
     return shapeNode('sweep', [section, options]);
 }
 
+/** A sphere at the origin. */
+export function sphere(options: { radius: Num }): Shape {
+    const object = checkObject(options, 'sphere(...)');
+    checkNum(object.radius, 'sphere: radius');
+    return shapeNode('sphere', [options]);
+}
+
+/** A box centred on the origin, ±halfSize on each axis; `rounding` rounds its edges inside those extents. */
+export function box(options: { halfSize: Vec3; rounding?: Num }): Shape {
+    const object = checkObject(options, 'box(...)');
+    checkVec3(object.halfSize, 'box: halfSize');
+    checkOptionalNum(object.rounding, 'box: rounding');
+    return shapeNode('box', [options]);
+}
+
+/** A ring around the y axis: `radius` to the tube's centre, `thickness` the tube's radius. */
+export function torus(options: { radius: Num; thickness: Num }): Shape {
+    const object = checkObject(options, 'torus(...)');
+    checkNum(object.radius, 'torus: radius');
+    checkNum(object.thickness, 'torus: thickness');
+    return shapeNode('torus', [options]);
+}
+
+/** A capped cone (or frustum) around the y axis, ±halfHeight, from bottomRadius to topRadius. */
+export function cone(options: { halfHeight: Num; bottomRadius: Num; topRadius: Num }): Shape {
+    const object = checkObject(options, 'cone(...)');
+    checkNum(object.halfHeight, 'cone: halfHeight');
+    checkNum(object.bottomRadius, 'cone: bottomRadius');
+    checkNum(object.topRadius, 'cone: topRadius');
+    return shapeNode('cone', [options]);
+}
+
+/** A capsule along the y axis; halfHeight is the outer extent, round ends included. */
+export function capsule(options: { radius: Num; halfHeight: Num }): Shape {
+    const object = checkObject(options, 'capsule(...)');
+    checkNum(object.radius, 'capsule: radius');
+    checkNum(object.halfHeight, 'capsule: halfHeight');
+    return shapeNode('capsule', [options]);
+}
+
 /** Moves a shape by `offset`; its fields read the moved frame. */
 export function translate(shape: Shape, offset: Vec3): Shape {
     checkShape(shape, 'translate: shape');
@@ -405,6 +445,91 @@ export function subtract(from: Shape, ...cutters: Shape[]): Shape {
     }
     cutters.forEach((shape, index) => checkShape(shape, `subtract: cutter ${index + 1}`));
     return shapeNode('subtract', [from, ...cutters]);
+}
+
+/** Everything inside all of the shapes. */
+export function intersect(...shapes: Shape[]): Shape {
+    if (shapes.length < 2) {
+        throw new Error('intersect(...) needs at least two shapes.');
+    }
+    shapes.forEach((shape, index) => checkShape(shape, `intersect: shape ${index + 1}`));
+    return shapeNode('intersect', shapes);
+}
+
+function smooth(op: string, options: unknown, shapes: Shape[], minimum: number): Shape {
+    const object = checkObject(options, `${op}({ blend }, ...shapes)`);
+    checkNum(object.blend, `${op}: blend`);
+    if (shapes.length < minimum) {
+        throw new Error(`${op}({ blend }, ...shapes) needs at least ${minimum} shapes.`);
+    }
+    shapes.forEach((shape, index) => checkShape(shape, `${op}: shape ${index + 1}`));
+    return shapeNode(op, [options, ...shapes]);
+}
+
+/** A union whose seams are filleted over `blend` (a distance). */
+export function smoothUnion(options: { blend: Num }, ...shapes: Shape[]): Shape {
+    return smooth('smoothUnion', options, shapes, 2);
+}
+
+/** The first shape minus the others, the cut edges rounded over `blend`. */
+export function smoothSubtract(options: { blend: Num }, from: Shape, ...cutters: Shape[]): Shape {
+    return smooth('smoothSubtract', options, [from, ...cutters], 2);
+}
+
+/** An intersection whose edges are rounded over `blend`. */
+export function smoothIntersect(options: { blend: Num }, ...shapes: Shape[]): Shape {
+    return smooth('smoothIntersect', options, shapes, 2);
+}
+
+/** A hollow skin of the shape's surface, `thickness` to each side of it. */
+export function shell(shape: Shape, options: { thickness: Num }): Shape {
+    checkShape(shape, 'shell: shape');
+    const object = checkObject(options, 'shell(shape, options)');
+    checkNum(object.thickness, 'shell: thickness');
+    return shapeNode('shell', [shape, options]);
+}
+
+/**
+ * Rotates a shape by angles in degrees about the x, then y, then z axis
+ * (right-handed); its fields read the rotated frame.
+ */
+export function rotate(shape: Shape, angles: { x?: Num; y?: Num; z?: Num }): Shape {
+    checkShape(shape, 'rotate: shape');
+    const object = checkObject(angles, 'rotate(shape, angles)');
+    checkOptionalNum(object.x, 'rotate: x');
+    checkOptionalNum(object.y, 'rotate: y');
+    checkOptionalNum(object.z, 'rotate: z');
+    return shapeNode('rotate', [shape, angles]);
+}
+
+/** Scales a shape uniformly about the origin; its fields read the scaled frame. */
+export function scale(shape: Shape, factor: Num): Shape {
+    checkShape(shape, 'scale: shape');
+    checkNum(factor, 'scale: factor');
+    return shapeNode('scale', [shape, factor]);
+}
+
+export type Axis = 'x' | 'y' | 'z';
+const AXES: readonly string[] = ['x', 'y', 'z'];
+
+/** Mirrors the shape's positive side of `axis` onto the negative side. */
+export function mirror(shape: Shape, axis: Axis): Shape {
+    checkShape(shape, 'mirror: shape');
+    if (!AXES.includes(axis)) {
+        throw new Error(`mirror: axis must be 'x', 'y' or 'z', got ${describe(axis)}.`);
+    }
+    return shapeNode('mirror', [shape, axis]);
+}
+
+/**
+ * Repeats a shape `count` times around the y axis: the copy shown is the
+ * one in the sector around +x, so move the shape out along x first.
+ */
+export function repeatPolar(shape: Shape, options: { count: Num }): Shape {
+    checkShape(shape, 'repeatPolar: shape');
+    const object = checkObject(options, 'repeatPolar(shape, options)');
+    checkNum(object.count, 'repeatPolar: count');
+    return shapeNode('repeatPolar', [shape, options]);
 }
 
 /** Adds a field to a shape's distance: positive values shrink it. */

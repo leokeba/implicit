@@ -1,0 +1,54 @@
+import { defineScene } from 'implicit/scene';
+import {
+    box, capsule, cone, cylinder, intersect, mirror, repeatPolar, rotate, roundCylinder, scale, shell, smoothIntersect,
+    smoothSubtract, smoothUnion, sphere, subtract, torus, translate, union,
+} from 'implicit/shape';
+
+// Every primitive and operator of implicit/shape, side by side: a
+// reference to read and a scene to click through in the Shape tab (each
+// step selects; steps only moved by translate show handles). Not meant
+// for printing.
+
+// Top row: primitives, each at the origin of its own frame.
+const ball = sphere({ radius: 0.17 });
+const block = box({ halfSize: [0.15, 0.15, 0.15], rounding: 0.03 });
+const ring = torus({ radius: 0.15, thickness: 0.04 });
+const tip = cone({ halfHeight: 0.17, bottomRadius: 0.17, topRadius: 0.05 });
+const pill = capsule({ radius: 0.07, halfHeight: 0.2 });
+const post = cylinder({ radius: 0.12, halfHeight: 0.17 });
+const puck = roundCylinder({ radius: 0.17, halfHeight: 0.08, rounding: 0.04 });
+
+const primitives = union(
+    translate(ball, [-1.2, 0.45, 0]),
+    translate(block, [-0.8, 0.45, 0]),
+    translate(ring, [-0.4, 0.45, 0]),
+    translate(tip, [0, 0.45, 0]),
+    translate(pill, [0.4, 0.45, 0]),
+    translate(post, [0.8, 0.45, 0]),
+    translate(puck, [1.2, 0.45, 0]),
+);
+
+// Middle row: boolean operators on the same two operands, each result moved into place.
+const left = translate(block, [-0.08, 0, 0]);
+const right = translate(ball, [0.08, 0, 0]);
+const joined = translate(union(left, right), [-1.2, 0, 0]);
+const filleted = translate(smoothUnion({ blend: 0.05 }, left, right), [-0.8, 0, 0]);
+const carved = translate(subtract(left, right), [-0.4, 0, 0]);
+const rounded = smoothSubtract({ blend: 0.04 }, left, right);
+const shared = translate(intersect(left, right), [0.4, 0, 0]);
+const softShared = translate(smoothIntersect({ blend: 0.04 }, left, right), [0.8, 0, 0]);
+// A shell is a skin both sides of the surface: cut it open to see inside.
+const hollow = translate(subtract(shell(ball, { thickness: 0.015 }), translate(block, [0.1, 0.1, -0.1])), [1.2, 0, 0]);
+
+// Bottom row: frame operators.
+const tilted = translate(rotate(pill, { x: 30, z: 45 }), [-0.8, -0.45, 0]);
+const grown = translate(scale(tip, 1.4), [-0.3, -0.45, 0]);
+const twins = translate(mirror(translate(ball, [0.12, 0.08, 0]), 'x'), [0.3, -0.45, 0]);
+const crown = translate(repeatPolar(translate(rotate(tip, { z: -30 }), [0.15, 0, 0]), { count: 6 }), [0.9, -0.45, 0]);
+
+const gallery = union(primitives, joined, filleted, carved, rounded, shared, softShared, hollow, tilted, grown, twins, crown);
+
+export default defineScene({
+    title: 'Shape Gallery',
+    shape: gallery,
+});

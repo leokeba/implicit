@@ -187,6 +187,10 @@ class HandleContext {
             }
             seen.add(node);
             let next = offset;
+            if (FRAME_CHANGES.has(node.op)) {
+                // Handles stay in translated frames: past a turn, scale or fold their positions would mislead.
+                return null;
+            }
             if (node.op === 'translate') {
                 const moved = this.vec3(node.args[1]);
                 if (!moved) {
@@ -254,6 +258,37 @@ class HandleContext {
                 push('radius', at('0.radius'), 'radius', options(0).radius, offset, X, 0);
                 push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, offset, Y, 0);
                 return;
+            case 'sphere':
+                push('radius', at('0.radius'), 'radius', options(0).radius, offset, X, 0);
+                return;
+            case 'capsule':
+                push('radius', at('0.radius'), 'radius', options(0).radius, offset, X, 0);
+                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, offset, Y, 0);
+                return;
+            case 'torus': {
+                const radius = this.constant(options(0).radius);
+                push('radius', at('0.radius'), 'radius', options(0).radius, offset, X, 0);
+                if (radius !== null) {
+                    push('radius', at('0.thickness'), 'thickness', options(0).thickness, add(offset, scale(X, radius)), Y, 0);
+                }
+                return;
+            }
+            case 'cone': {
+                const halfHeight = this.constant(options(0).halfHeight);
+                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, offset, Y, 0);
+                if (halfHeight !== null) {
+                    push('radius', at('0.bottomRadius'), 'bottomRadius', options(0).bottomRadius, add(offset, scale(Y, -halfHeight)), X, 0);
+                    push('radius', at('0.topRadius'), 'topRadius', options(0).topRadius, add(offset, scale(Y, halfHeight)), X, 0);
+                }
+                return;
+            }
+            case 'box': {
+                const halfSize = options(0).halfSize;
+                if (Array.isArray(halfSize)) {
+                    [X, Y, Z].forEach((axis, index) => push(index === 1 ? 'height' : 'radius', at(`0.halfSize.${index}`), `halfSize.${AXIS_NAMES[index]}`, halfSize[index], offset, axis, 0));
+                }
+                return;
+            }
             case 'sweep':
                 push('height', at('1.halfHeight'), 'halfHeight', options(1).halfHeight, offset, Y, 0);
                 return;
@@ -266,12 +301,17 @@ class HandleContext {
                 }
                 return;
             case 'displace':
+            case 'shell':
                 if (isShapeNode(args[0])) {
                     this.collect(args[0], step, at('0'), offset, out);
                 }
                 return;
             case 'union':
             case 'subtract':
+            case 'intersect':
+            case 'smoothUnion':
+            case 'smoothSubtract':
+            case 'smoothIntersect':
                 args.forEach((child, index) => {
                     if (isShapeNode(child)) {
                         this.collect(child, step, at(String(index)), offset, out);
@@ -413,6 +453,9 @@ class HandleContext {
         };
     }
 }
+
+/** Shapes whose children live in a turned, scaled or folded frame. */
+const FRAME_CHANGES = new Set(['rotate', 'scale', 'mirror', 'repeatPolar']);
 
 function shapeChildren(node: ShapeNode): ShapeNode[] {
     const children: ShapeNode[] = [];

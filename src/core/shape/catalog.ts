@@ -47,6 +47,7 @@ export interface BuilderSpec {
 
 const num = (name: string, template: string, optional = false): ParamSpec => ({ name, type: 'num', template, optional });
 const options = (params: ParamSpec[]): ParamSpec => ({ name: 'options', type: { options: params }, template: '' });
+const SHAPE: ParamSpec = { name: 'shape', type: 'shape', template: '' };
 
 export const BUILDERS: BuilderSpec[] = [
     // Uniforms -------------------------------------------------------------
@@ -90,6 +91,44 @@ export const BUILDERS: BuilderSpec[] = [
         params: [options([num('radius', '0.5'), num('halfHeight', '1')])],
     },
     {
+        name: 'sphere',
+        importName: 'sphere',
+        kind: 'shape',
+        description: 'A sphere at the origin.',
+        params: [options([num('radius', '0.5')])],
+    },
+    {
+        name: 'box',
+        importName: 'box',
+        kind: 'shape',
+        description: 'A box, ±halfSize on each axis, optionally with rounded edges.',
+        params: [options([
+            { name: 'halfSize', type: 'vec3', template: '[0.5, 0.5, 0.5]' },
+            num('rounding', '0.05', true),
+        ])],
+    },
+    {
+        name: 'torus',
+        importName: 'torus',
+        kind: 'shape',
+        description: 'A ring around the y axis: radius to the tube\'s centre, thickness the tube\'s radius.',
+        params: [options([num('radius', '0.5'), num('thickness', '0.1')])],
+    },
+    {
+        name: 'cone',
+        importName: 'cone',
+        kind: 'shape',
+        description: 'A capped cone around the y axis, from bottomRadius to topRadius.',
+        params: [options([num('halfHeight', '0.5'), num('bottomRadius', '0.5'), num('topRadius', '0.2')])],
+    },
+    {
+        name: 'capsule',
+        importName: 'capsule',
+        kind: 'shape',
+        description: 'A capsule along the y axis (halfHeight includes the round ends).',
+        params: [options([num('radius', '0.2'), num('halfHeight', '0.5')])],
+    },
+    {
         name: 'sweep',
         importName: 'sweep',
         kind: 'shape',
@@ -130,10 +169,77 @@ export const BUILDERS: BuilderSpec[] = [
         variadic: { type: 'shape', min: 2, template: '' },
     },
     {
+        name: 'intersect',
+        importName: 'intersect',
+        kind: 'shape',
+        description: 'Only what is inside every shape.',
+        params: [],
+        variadic: { type: 'shape', min: 2, template: '' },
+    },
+    {
+        name: 'smoothUnion',
+        importName: 'smoothUnion',
+        kind: 'shape',
+        description: 'A union with its seams filleted over blend.',
+        params: [options([num('blend', '0.05')])],
+        variadic: { type: 'shape', min: 3, template: '' },
+    },
+    {
+        name: 'smoothSubtract',
+        importName: 'smoothSubtract',
+        kind: 'shape',
+        description: 'The first shape minus the others, the cut edges rounded over blend.',
+        params: [options([num('blend', '0.05')])],
+        variadic: { type: 'shape', min: 3, template: '' },
+    },
+    {
+        name: 'smoothIntersect',
+        importName: 'smoothIntersect',
+        kind: 'shape',
+        description: 'An intersection with its edges rounded over blend.',
+        params: [options([num('blend', '0.05')])],
+        variadic: { type: 'shape', min: 3, template: '' },
+    },
+    {
+        name: 'shell',
+        importName: 'shell',
+        kind: 'shape',
+        description: 'A hollow skin, thickness to each side of the surface.',
+        params: [SHAPE, options([num('thickness', '0.02')])],
+    },
+    {
+        name: 'rotate',
+        importName: 'rotate',
+        kind: 'shape',
+        description: 'Turns a shape by degrees about x, then y, then z.',
+        params: [SHAPE, options([num('x', '0', true), num('y', '0', true), num('z', '0', true)])],
+    },
+    {
+        name: 'scale',
+        importName: 'scale',
+        kind: 'shape',
+        description: 'Scales a shape uniformly about the origin.',
+        params: [SHAPE, num('factor', '1')],
+    },
+    {
+        name: 'mirror',
+        importName: 'mirror',
+        kind: 'shape',
+        description: 'Mirrors the positive side of an axis (\'x\', \'y\' or \'z\') onto the negative.',
+        params: [SHAPE, { name: 'axis', type: 'string', template: "'x'" }],
+    },
+    {
+        name: 'repeatPolar',
+        importName: 'repeatPolar',
+        kind: 'shape',
+        description: 'Repeats a shape count times around the y axis (move it out along x first).',
+        params: [SHAPE, options([num('count', '6')])],
+    },
+    {
         name: 'displace',
         importName: 'displace',
         kind: 'shape',
-        description: 'Offsets a surface by a field (positive grows it).',
+        description: 'Offsets a surface by a field (positive shrinks it).',
         params: [
             { name: 'shape', type: 'shape', template: '' },
             num('amount', '0'),
@@ -334,6 +440,15 @@ export const SHAPE_WRAPS: Array<{ name: string; description: string; code: (shap
     { name: 'clipY', description: 'Cut it flat at ±halfHeight', code: ([shape]) => `clipY(${shape}, { halfHeight: 1 })`, min: 1, max: 1, kind: 'shape' },
     { name: 'union', description: 'Join the selected shapes', code: (shapes) => `union(${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'subtract', description: 'The first selected minus the others', code: (shapes) => `subtract(${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
+    { name: 'rotate', description: 'Turn it', code: ([shape]) => `rotate(${shape}, { x: 0, y: 0, z: 0 })`, min: 1, max: 1, kind: 'shape' },
+    { name: 'scale', description: 'Scale it', code: ([shape]) => `scale(${shape}, 1)`, min: 1, max: 1, kind: 'shape' },
+    { name: 'mirror', description: 'Mirror it across an axis', code: ([shape]) => `mirror(${shape}, 'x')`, min: 1, max: 1, kind: 'shape' },
+    { name: 'repeatPolar', description: 'Repeat it around the y axis', code: ([shape]) => `repeatPolar(${shape}, { count: 6 })`, min: 1, max: 1, kind: 'shape' },
+    { name: 'shell', description: 'Hollow it to a skin', code: ([shape]) => `shell(${shape}, { thickness: 0.02 })`, min: 1, max: 1, kind: 'shape' },
+    { name: 'intersect', description: 'Keep what the selected shapes share', code: (shapes) => `intersect(${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
+    { name: 'smoothUnion', description: 'Join the selected shapes with a fillet', code: (shapes) => `smoothUnion({ blend: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
+    { name: 'smoothSubtract', description: 'The first selected minus the others, rounded', code: (shapes) => `smoothSubtract({ blend: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
+    { name: 'smoothIntersect', description: 'Keep what the selected shapes share, rounded', code: (shapes) => `smoothIntersect({ blend: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'sweep', description: 'Sweep the section up the y axis', code: ([section]) => `sweep(${section}, { halfHeight: 1 })`, min: 1, max: 1, kind: 'section' },
 ];
 
@@ -367,7 +482,16 @@ export const PALETTE: Array<{ group: string; entries: PaletteEntry[] }> = [
     },
     {
         group: 'Shapes',
-        entries: [builderEntry('cylinder', 'cylinder'), builderEntry('roundCylinder', 'roundCylinder'), builderEntry('radial', 'body')],
+        entries: [
+            builderEntry('cylinder', 'cylinder'),
+            builderEntry('roundCylinder', 'roundCylinder'),
+            builderEntry('radial', 'body'),
+            builderEntry('sphere', 'ball'),
+            builderEntry('box', 'block'),
+            builderEntry('torus', 'ring'),
+            builderEntry('cone', 'cone'),
+            builderEntry('capsule', 'pill'),
+        ],
     },
     {
         group: '2D sections',

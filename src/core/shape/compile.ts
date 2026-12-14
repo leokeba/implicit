@@ -73,6 +73,7 @@ export interface CompiledShapeProgram {
 }
 
 const TAU = '6.28318530718';
+const DEGREES = '0.0174532925199';
 
 const RESERVED_UNIFORM_NAMES = new Set([
     'mapScene', 'uShapeSlots', 'attribute', 'const', 'uniform', 'varying', 'layout', 'centroid', 'flat', 'smooth',
@@ -514,6 +515,28 @@ class ShapeCompiler {
                 const d = body.local('vec2', `vec2(length(${p}.xz) - ${n(options(0).radius, '0.radius')} + ${rounding}, abs(${p}.y) - ${n(options(0).halfHeight, '0.halfHeight')} + ${rounding})`, '_d');
                 return `(min(max(${d}.x, ${d}.y), 0.0) + length(max(${d}, 0.0)) - ${rounding})`;
             }
+            case 'sphere':
+                return `(length(${p}) - ${n(options(0).radius, '0.radius')})`;
+            case 'box': {
+                const box = options(0);
+                const halfSize = this.vec3(box.halfSize, frame, body, site, '0.halfSize');
+                if (box.rounding === undefined) {
+                    return `sdBox(${p}, ${halfSize})`;
+                }
+                const rounding = body.once(n(box.rounding, '0.rounding'));
+                return `sdRoundBox(${p}, ${halfSize} - ${rounding}, ${rounding})`;
+            }
+            case 'torus':
+                return `sdTorus(${p}, vec2(${n(options(0).radius, '0.radius')}, ${n(options(0).thickness, '0.thickness')}))`;
+            case 'cone': {
+                const cone = options(0);
+                return `sdCappedCone(${p}, ${n(cone.halfHeight, '0.halfHeight')}, ${n(cone.bottomRadius, '0.bottomRadius')}, ${n(cone.topRadius, '0.topRadius')})`;
+            }
+            case 'capsule': {
+                const radius = body.once(n(options(0).radius, '0.radius'));
+                const reach = body.local('float', `max(${n(options(0).halfHeight, '0.halfHeight')} - ${radius}, 0.0)`);
+                return `sdVerticalCapsule(${p} + vec3(0.0, ${reach}, 0.0), 2.0 * ${reach}, ${radius})`;
+            }
             case 'radial':
                 return `max(length(${p}.xz) - ${n(options(0).radius, '0.radius')}, abs(${p}.y) - ${n(options(0).halfHeight, '0.halfHeight')})`;
             case 'sweep': {
@@ -534,25 +557,72 @@ class ShapeCompiler {
                 return this.emit(a[0] as ShapeNode, { p: moved, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
             }
             case 'union':
-            case 'subtract': {
-                const distances = a.map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(index)) }));
-                const combine = node.op === 'union'
-                    ? (left: string, right: string) => `min(${left}, ${right})`
-                    : (left: string, right: string) => `max(${left}, -${right})`;
+            case 'subtract':
+            case 'intersect':
+            case 'smoothUnion':
+            case 'smoothSubtract':
+            case 'smoothIntersect': {
+                const smooth = node.op.startsWith('smooth');
+                const first = smooth ? 1 : 0;
+                const blend = smooth ? body.local('float', `max(${n(options(0).blend, '0.blend')}, 1e-5)`) : '';
+                const distances = a.slice(first).map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(first + index)) }));
+                const kind = smooth ? node.op.slice('smooth'.length).toLowerCase() : node.op;
+                const combine = (left: string, right: string): string => {
+                    switch (kind) {
+                        case 'union':
+                            return smooth ? `opSmoothUnion(${left}, ${right}, ${blend})` : `min(${left}, ${right})`;
+                        case 'subtract':
+                            return smooth ? `opSmoothSubtraction(${right}, ${left}, ${blend})` : `max(${left}, -${right})`;
+                        default:
+                            return smooth ? `opSmoothIntersection(${left}, ${right}, ${blend})` : `max(${left}, ${right})`;
+                    }
+                };
                 if (!this.pick) {
                     return distances.reduce(combine);
                 }
-                // The winner: the nearer shape of a union, the cutter where it cuts.
+                // The winner: the nearer shape of a union, the cutter where it cuts, the farther of an intersection.
                 let distance = distances[0];
                 let id = this.idOf(body, distance);
                 for (const next of distances.slice(1)) {
-                    const wins = node.op === 'union' ? `${next} < ${distance}` : `-${next} > ${distance}`;
+                    const wins = kind === 'union' ? `${next} < ${distance}` : kind === 'subtract' ? `-${next} > ${distance}` : `${next} > ${distance}`;
                     const nextId = body.local('int', `${wins} ? ${this.idOf(body, next)} : ${id}`, '_k');
                     distance = body.local('float', combine(distance, next));
                     id = nextId;
                 }
                 body.ids.set(distance, id);
                 return distance;
+            }
+            case 'shell': {
+                const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
+                return this.tag(body, `(abs(${distance}) - ${n(options(1).thickness, '1.thickness')})`, this.idOf(body, distance));
+            }
+            case 'scale': {
+                const factor = body.once(n(a[1], '1'));
+                const scaled = body.local('vec3', `${p} / ${factor}`, '_p');
+                const distance = this.emit(a[0] as ShapeNode, { p: scaled, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+                return this.tag(body, `(${distance} * ${factor})`, this.idOf(body, distance));
+            }
+            case 'rotate': {
+                // The point turns back by each angle: z first, as the shape turned about x first.
+                const angles = options(1);
+                const rotated = body.local('vec3', p, '_p');
+                for (const [axis, plane] of [['z', 'xy'], ['y', 'zx'], ['x', 'yz']] as const) {
+                    if (angles[axis] !== undefined) {
+                        body.lines.push(`    ${rotated}.${plane} = rot2(${n(angles[axis], `1.${axis}`)} * ${DEGREES}) * ${rotated}.${plane};`);
+                    }
+                }
+                return this.emit(a[0] as ShapeNode, { p: rotated, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+            }
+            case 'mirror': {
+                const axis = a[1] as string;
+                const mirrored = body.local('vec3', p, '_p');
+                body.lines.push(`    ${mirrored}.${axis} = abs(${mirrored}.${axis});`);
+                return this.emit(a[0] as ShapeNode, { p: mirrored, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+            }
+            case 'repeatPolar': {
+                const repeated = body.local('vec3', p, '_p');
+                body.lines.push(`    ${repeated}.xz = opSymPolar(${repeated}.xz, max(${n(options(1).count, '1.count')}, 1.0));`);
+                return this.emit(a[0] as ShapeNode, { p: repeated, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
             }
             case 'displace': {
                 const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
