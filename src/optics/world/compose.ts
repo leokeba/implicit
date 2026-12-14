@@ -1,48 +1,65 @@
 /**
- * Composes the trace shader for one world: the followed geometry module (or
- * none) spliced into the trace template. Only structure lives in the
- * source; every value (placement, emitter, sensor, uniforms) is a uniform,
- * so editing a value never recompiles.
+ * Composes the trace shader for one world: every body's geometry module,
+ * its globals prefixed per body, spliced into the trace template with a
+ * dispatcher `optModuleField(body, p)`. Only structure lives in the source;
+ * every value (placement, material, emitter, sensors, module uniforms) is a
+ * uniform, so editing a value never recompiles.
  */
 
-import { geometryStructureKey, type GeometryModule } from '../geometry/contract';
+import type { BodyProgram } from './bodies';
+import { prefixGlslSymbols, prefixedName } from './glsl-rename';
 import traceFragmentTemplate from '../shaders/trace.frag.glsl?raw';
 
 const GEOMETRY_TOKEN = '__GEOMETRY_GLSL__';
 
-export function composeTraceFragmentSource(module: GeometryModule | null): string {
+/** The prefix of body `index`'s globals and uniforms. */
+export function bodyPrefix(index: number): string {
+    return `ob${index}`;
+}
+
+/** The name a body's module uniform has in the composed shader. */
+export function bodyUniformName(index: number, name: string): string {
+    return prefixedName(bodyPrefix(index), name);
+}
+
+export function composeTraceFragmentSource(bodies: BodyProgram[]): string {
     const index = traceFragmentTemplate.indexOf(GEOMETRY_TOKEN);
     if (index === -1) {
         throw new Error(`The trace template is missing ${GEOMETRY_TOKEN}.`);
     }
     return traceFragmentTemplate.slice(0, index)
-        + composeGeometryBlock(module)
+        + composeGeometryBlock(bodies)
         + traceFragmentTemplate.slice(index + GEOMETRY_TOKEN.length);
 }
 
 /** The program cache key: what the source depends on. */
-export function traceProgramKey(module: GeometryModule | null): string {
-    return module ? geometryStructureKey(module) : 'empty';
+export function traceProgramKey(bodies: BodyProgram[]): string {
+    return bodies.map((body) => `${body.entry}\n${body.uniformNames.join(',')}\n${body.glsl}`).join('\n\u0000\n') || 'empty';
 }
 
-function composeGeometryBlock(module: GeometryModule | null): string {
-    if (!module) {
-        return [
-            '#define OPT_HAS_BODY 0',
-            'float optModuleField(vec3 p) { return 1e30; }',
-        ].join('\n');
+function composeGeometryBlock(bodies: BodyProgram[]): string {
+    const lines = [`#define OPT_BODY_COUNT ${bodies.length}`];
+    if (bodies.length === 0) {
+        return lines.join('\n');
     }
-    const uniforms = Object.keys(module.uniforms)
-        .sort()
-        .map((name) => `uniform float ${name};`)
-        .join('\n');
-    return [
-        `// Geometry module ${module.id}`,
-        uniforms,
+    const dispatch: string[] = [];
+    bodies.forEach((body, index) => {
+        const prefix = bodyPrefix(index);
+        const renamed = prefixGlslSymbols(body.glsl, prefix, body.uniformNames);
+        lines.push(
+            '',
+            `// Body ${index}: ${body.label.replace(/\s+/g, ' ')}`,
+            ...body.uniformNames.map((name) => `uniform float ${renamed.rename(name)};`),
+            renamed.source,
+        );
+        dispatch.push(`    if (body == ${index}) { return ${renamed.rename(body.entry)}(p); }`);
+    });
+    lines.push(
         '',
-        module.glsl,
-        '',
-        `float optModuleField(vec3 p) { return ${module.entry}(p); }`,
-        '#define OPT_HAS_BODY 1',
-    ].join('\n');
+        'float optModuleField(int body, vec3 p) {',
+        ...dispatch,
+        '    return 1e30;',
+        '}',
+    );
+    return lines.join('\n');
 }

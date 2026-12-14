@@ -9,8 +9,10 @@ precision highp sampler2D;
 // (sensor u, sensor v, event code, wavelength in nm). The code packs the
 // event kind and the sensor: kind + 16 · (sensor index + 1), 0 for none.
 //
-// Everything is in millimetres, y up. The body is the followed geometry
-// module, sphere-traced; the emitter, the sensor planes and the world
+// Everything is in millimetres, y up. The bodies (the followed scene, a
+// study's own GLSL) are sphere-traced together through the minimum of their
+// fields; the composer prefixes each module's globals and generates
+// optModuleField(body, p). The emitter, the sensor planes and the world
 // boundary are intersected analytically. A photon crossing the boundary
 // lands on the far-field sensor, when the world has one, binned by its
 // direction in C-γ: u = C / 360° from +X towards +Z, v = γ / 180° from −Y.
@@ -56,15 +58,26 @@ uniform vec3 uOptPlaneV[OPT_MAX_PLANES];
 uniform vec2 uOptPlaneHalfSize[OPT_MAX_PLANES];
 uniform int uOptFarFieldSensor;               // index in the world's sensors, -1 for none
 
-uniform float uOptBodyScale;          // module units to mm
-uniform vec3 uOptBodyMin;             // mm
-uniform vec3 uOptBodyMax;             // mm
-uniform int uOptBodyForm;             // 0 solid, 1 shell
-uniform float uOptShellHalfThickness; // mm
-uniform float uOptFloorThickness;     // mm, 0 = open bottom
-uniform int uOptMaterial;             // 0 absorber, 1 lambert, 2 mirror
-uniform float uOptReflectance;
-uniform float uOptStepScale;          // 1 / Lipschitz bound
+#if OPT_BODY_COUNT > 0
+// Per body. Local = rows · (p − translate), in mm; the module reads local / scale.
+uniform vec3 uOptBodyTranslate[OPT_BODY_COUNT];
+uniform vec3 uOptBodyRow0[OPT_BODY_COUNT];
+uniform vec3 uOptBodyRow1[OPT_BODY_COUNT];
+uniform vec3 uOptBodyRow2[OPT_BODY_COUNT];
+uniform float uOptBodyScale[OPT_BODY_COUNT];       // module units to mm
+uniform vec3 uOptBodyMin[OPT_BODY_COUNT];          // local mm: the box the material is kept in
+uniform vec3 uOptBodyMax[OPT_BODY_COUNT];
+uniform vec3 uOptBodyWorldMin[OPT_BODY_COUNT];     // world mm, around the placed box
+uniform vec3 uOptBodyWorldMax[OPT_BODY_COUNT];
+uniform int uOptBodyForm[OPT_BODY_COUNT];          // 0 solid, 1 printed wall, 2 sheet
+uniform float uOptShellHalfThickness[OPT_BODY_COUNT];
+uniform float uOptFloorThickness[OPT_BODY_COUNT];  // printed wall only, 0 = open bottom
+uniform int uOptMaterial[OPT_BODY_COUNT];          // 0 absorber, 1 lambert, 2 mirror
+uniform float uOptReflectance[OPT_BODY_COUNT];
+uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
+uniform vec3 uOptBodiesMin;                        // world mm, all bodies
+uniform vec3 uOptBodiesMax;
+#endif
 
 uniform int uOptMaxBounces;
 uniform vec3 uOptWorldCenter;
@@ -282,7 +295,7 @@ vec2 optBoxSpan(vec3 ro, vec3 rd, vec3 lo, vec3 hi) {
     return vec2(max(max(tn.x, tn.y), tn.z), min(min(tf.x, tf.y), tf.z));
 }
 
-// --- The body ------------------------------------------------------------------
+// --- The bodies ----------------------------------------------------------------
 
 float optBoxBound(vec3 p, vec3 lo, vec3 hi) {
     // Max of the six half-space distances: a lower bound on the distance to
@@ -291,54 +304,87 @@ float optBoxBound(vec3 p, vec3 lo, vec3 hi) {
     return max(max(outside.x, outside.y), outside.z);
 }
 
-float optBodyField(vec3 p) {
-    float d = optModuleField(p / uOptBodyScale) * uOptBodyScale;
-    if (uOptBodyForm == 0) {
-        return max(d, optBoxBound(p, uOptBodyMin, uOptBodyMax));
+#if OPT_BODY_COUNT > 0
+// One body's distance, already divided by its Lipschitz bound.
+float optBodyField(int i, vec3 p) {
+    vec3 x = p - uOptBodyTranslate[i];
+    vec3 q = vec3(dot(uOptBodyRow0[i], x), dot(uOptBodyRow1[i], x), dot(uOptBodyRow2[i], x));
+    float scale = uOptBodyScale[i];
+    float d = optModuleField(i, q / scale) * scale;
+    vec3 lo = uOptBodyMin[i];
+    vec3 hi = uOptBodyMax[i];
+    float h = uOptShellHalfThickness[i];
+    float field;
+    if (uOptBodyForm[i] == 0) {
+        field = max(d, optBoxBound(q, lo, hi));
+    } else if (uOptBodyForm[i] == 2) {
+        field = max(abs(d) - h, optBoxBound(q, lo, hi));
+    } else {
+        // The printed wall: one bead centred on the surface, clipped a full
+        // bead inside the print height. Caps lying on the domain limits
+        // (which vase mode does not print) would otherwise survive as a
+        // sliver thinner than the hit tolerance and close the vase.
+        float inset = 2.0 * h;
+        vec3 wallMin = vec3(lo.x, lo.y + inset, lo.z);
+        vec3 wallMax = vec3(hi.x, hi.y - inset, hi.z);
+        field = max(abs(d) - h, optBoxBound(q, wallMin, wallMax));
+        if (uOptFloorThickness[i] > 0.0) {
+            vec3 floorMax = vec3(hi.x, lo.y + uOptFloorThickness[i], hi.z);
+            field = min(field, max(d, optBoxBound(q, lo, floorMax)));
+        }
     }
-    // The printed wall: one bead centred on the surface, clipped a full bead
-    // inside the print height. Caps lying on the domain limits (which vase
-    // mode does not print) would otherwise survive as a sliver thinner than
-    // the hit tolerance and close the vase.
-    float inset = 2.0 * uOptShellHalfThickness;
-    vec3 wallMin = vec3(uOptBodyMin.x, uOptBodyMin.y + inset, uOptBodyMin.z);
-    vec3 wallMax = vec3(uOptBodyMax.x, uOptBodyMax.y - inset, uOptBodyMax.z);
-    float wall = max(abs(d) - uOptShellHalfThickness, optBoxBound(p, wallMin, wallMax));
-    if (uOptFloorThickness > 0.0) {
-        vec3 floorMax = vec3(uOptBodyMax.x, uOptBodyMin.y + uOptFloorThickness, uOptBodyMax.z);
-        wall = min(wall, max(d, optBoxBound(p, uOptBodyMin, floorMax)));
-    }
-    return wall;
+    return field * uOptStepScale[i];
 }
 
-vec3 optBodyNormal(vec3 p) {
+// The nearest body: a body whose world box is farther than the best so far
+// cannot be nearer, so its (possibly costly) field is skipped.
+float optWorldField(vec3 p, out int body) {
+    float best = OPT_INF;
+    body = -1;
+    for (int i = 0; i < OPT_BODY_COUNT; i++) {
+        if (optBoxBound(p, uOptBodyWorldMin[i], uOptBodyWorldMax[i]) >= best) {
+            continue;
+        }
+        float d = optBodyField(i, p);
+        if (d < best) {
+            best = d;
+            body = i;
+        }
+    }
+    return best;
+}
+
+vec3 optBodyNormal(int i, vec3 p) {
     const float h = 0.002;
     const vec2 k = vec2(1.0, -1.0);
     return normalize(
-        k.xyy * optBodyField(p + k.xyy * h) +
-        k.yyx * optBodyField(p + k.yyx * h) +
-        k.yxy * optBodyField(p + k.yxy * h) +
-        k.xxx * optBodyField(p + k.xxx * h));
+        k.xyy * optBodyField(i, p + k.xyy * h) +
+        k.yyx * optBodyField(i, p + k.yyx * h) +
+        k.yxy * optBodyField(i, p + k.yxy * h) +
+        k.xxx * optBodyField(i, p + k.xxx * h));
 }
+#endif
 
-// Returns the hit distance, OPT_INF when the body is not hit before tLimit,
-// or -1 when the march ran out of steps (counted as lost, never guessed).
-float optTraceBody(vec3 ro, vec3 rd, float tLimit) {
-#if OPT_HAS_BODY
-    vec3 margin = vec3(uOptShellHalfThickness + OPT_HIT_EPS);
-    vec2 span = optBoxSpan(ro, rd, uOptBodyMin - margin, uOptBodyMax + margin);
+// Returns the hit distance and the body hit, OPT_INF when no body is hit
+// before tLimit, or -1 when the march ran out of steps (counted as lost,
+// never guessed).
+float optTraceBodies(vec3 ro, vec3 rd, float tLimit, out int body) {
+    body = -1;
+#if OPT_BODY_COUNT > 0
+    vec2 span = optBoxSpan(ro, rd, uOptBodiesMin, uOptBodiesMax);
     float t = max(span.x, 0.0);
     float tEnd = min(span.y, tLimit);
     if (t > tEnd) {
         return OPT_INF;
     }
     for (int i = 0; i < OPT_MAX_STEPS; i++) {
-        float d = optBodyField(ro + rd * t);
+        float d = optWorldField(ro + rd * t, body);
         if (d < OPT_HIT_EPS) {
             return t;
         }
-        t += d * uOptStepScale;
+        t += d;
         if (t > tEnd) {
+            body = -1;
             return OPT_INF;
         }
     }
@@ -370,23 +416,27 @@ void main() {
         float tWorld = optWorldExit(ro, rd);
         float tLimit = min(min(tSensor, tEmitter), tWorld);
 
-        float tBody = optTraceBody(ro, rd, tLimit);
+        int body;
+        float tBody = optTraceBodies(ro, rd, tLimit, body);
         if (tBody < 0.0) {
             outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_LOST, -1), lambda);
             return;
         }
+#if OPT_BODY_COUNT > 0
         if (tBody < tLimit) {
             vec3 p = ro + rd * tBody;
-            if (uOptMaterial == 0 || optRandom() >= uOptReflectance) {
+            int material = uOptMaterial[body];
+            if (material == 0 || optRandom() >= uOptReflectance[body]) {
                 outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_BODY, -1), lambda);
                 return;
             }
-            vec3 n = optBodyNormal(p);
+            vec3 n = optBodyNormal(body, p);
             n = dot(n, rd) > 0.0 ? -n : n;
-            rd = uOptMaterial == 2 ? reflect(rd, n) : optCosineDirection(n);
+            rd = material == 2 ? reflect(rd, n) : optCosineDirection(n);
             ro = p + n * (4.0 * OPT_HIT_EPS);
             continue;
         }
+#endif
         if (tSensor <= tLimit && tSensor < OPT_INF) {
             outEvent = vec4(uv, optEventCode(OPT_EVENT_SENSOR, sensor), lambda);
             return;

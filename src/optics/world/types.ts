@@ -1,15 +1,17 @@
-import type { Vec3 } from '../geometry/contract';
+import type { GeometryBounds, Vec3 } from '../geometry/contract';
 
-/** Everything the tracer needs besides the geometry module itself. All lengths in mm, y up. */
+/** Everything the tracer needs besides the followed scene's module. All lengths in mm, y up. */
 export interface LightWorld {
-    /** The followed scene, or null for an empty world (validation). */
-    body: BodyPlacement | null;
+    /** Up to MAX_BODIES bodies, ids unique; at most one follows the scene. Empty for an empty world. */
+    bodies: BodySpec[];
     emitter: EmitterSpec;
     /** Up to MAX_PLANE_SENSORS planes and at most one far field, ids unique. */
     sensors: SensorSpec[];
     trace: TraceSettings;
 }
 
+/** Bodies one world can hold; each adds its module to the trace shader. */
+export const MAX_BODIES = 8;
 /** Plane sensors the trace shader can hold (OPT_MAX_PLANES in trace.frag.glsl). */
 export const MAX_PLANE_SENSORS = 4;
 /** Bins per side of one sensor; keeps the stacked atlas inside any GPU's texture limit. */
@@ -22,9 +24,41 @@ export type BodyMaterial =
     | { kind: 'lambert'; reflectance: number }
     | { kind: 'mirror'; reflectance: number };
 
-export interface BodyPlacement {
-    form: BodyFormRequest;
+/**
+ * A body's placement: local coordinates (mm) are rotated by `rotateDeg`
+ * (about X, then Y, then Z) and then moved by `translateMm`.
+ */
+export interface BodyTransform {
+    translateMm: Vec3;
+    rotateDeg: Vec3;
+}
+
+export type BodySource =
+    /** The scene open in the studio, read as its printed wall or as a solid. */
+    | { kind: 'scene'; form: BodyFormRequest }
+    /**
+     * A study's own GLSL ES 3.00 module, in mm: global functions and consts
+     * defining `float <entry>(vec3 p)`, reading the float `uniforms` by name.
+     * `boundsMm` encloses the material, in local coordinates; with a
+     * `shellMm`, the body is a sheet of that thickness centred on d = 0
+     * instead of the solid d < 0.
+     */
+    | {
+        kind: 'glsl';
+        glsl: string;
+        entry: string;
+        uniforms: Record<string, number>;
+        boundsMm: GeometryBounds;
+        shellMm: number | null;
+    };
+
+export interface BodySpec {
+    id: string;
+    source: BodySource;
     material: BodyMaterial;
+    transform: BodyTransform;
+    /** Declared Lipschitz bound of the field; sphere-tracing steps are scaled by its inverse. */
+    lipschitz: number;
 }
 
 /** The emitted spectrum's shape; its scale comes from the power. */
@@ -87,8 +121,6 @@ export interface TraceSettings {
     /** Stop refining after this many photons. */
     photonBudget: number;
     seed: number;
-    /** Declared Lipschitz bound of the scene field; steps are scaled by its inverse. */
-    lipschitz: number;
 }
 
 /** Atlas width × height of a sensor's bins: u × v for planes, C × γ for the far field. */

@@ -20,10 +20,12 @@ import {
 } from '../sensors/readout';
 import type { EmissionSummary } from '../world/emission';
 import {
+    MAX_BODIES,
     MAX_PLANE_SENSORS,
     MAX_SENSOR_BINS,
     type BodyMaterial,
-    type BodyPlacement,
+    type BodySpec,
+    type BodyTransform,
     type EmitterSpec,
     type FarFieldSensorSpec,
     type LightWorld,
@@ -40,7 +42,8 @@ export type { FarFieldBand, FarFieldReadout, PlaneReadout, SensorReadout, WorldR
 export type { EmissionSummary } from '../world/emission';
 export type {
     BodyMaterial,
-    BodyPlacement,
+    BodySpec,
+    BodyTransform,
     EmitterSpec,
     FarFieldSensorSpec,
     LightWorld,
@@ -80,8 +83,8 @@ export interface StudyBuildContext {
 }
 
 export interface StudyWorldInput {
-    /** The followed scene and its material; omit (or null) for an empty world. */
-    body?: BodyPlacement | null;
+    /** Up to eight bodies from followedScene() and glslBody(), ids distinct; omit for an empty world. */
+    bodies?: BodySpec[];
     emitter: EmitterSpec;
     /** Up to four plane() sensors and at most one farField(), with distinct ids. */
     sensors: SensorSpec[];
@@ -179,9 +182,71 @@ function finiteOr(value: number | undefined, fallback: number): number {
 
 // --- Builders ----------------------------------------------------------------------
 
-/** The scene open in the workbench, as printed (vase wall) or as a solid. */
-export function followedScene(options: { form?: 'printed' | 'solid'; material?: BodyMaterial } = {}): BodyPlacement {
-    return { form: options.form ?? 'printed', material: options.material ?? absorber() };
+export interface TransformInput {
+    translateMm?: Vec3;
+    /** Degrees about X, then Y, then Z. */
+    rotateDeg?: Vec3;
+}
+
+function toTransform(input: TransformInput | undefined): BodyTransform {
+    return { translateMm: input?.translateMm ?? [0, 0, 0], rotateDeg: input?.rotateDeg ?? [0, 0, 0] };
+}
+
+/**
+ * The scene open in the workbench, as printed (the vase-mode wall) or as a
+ * solid. Raise `lipschitz` for scenes whose field overestimates distance
+ * (warps, smooth unions, noise): steps shrink by the same factor.
+ */
+export function followedScene(options: {
+    id?: string;
+    form?: 'printed' | 'solid';
+    material?: BodyMaterial;
+    transform?: TransformInput;
+    lipschitz?: number;
+} = {}): BodySpec {
+    return {
+        id: options.id ?? 'scene',
+        source: { kind: 'scene', form: options.form ?? 'printed' },
+        material: options.material ?? absorber(),
+        transform: toTransform(options.transform),
+        lipschitz: options.lipschitz ?? 1,
+    };
+}
+
+/**
+ * A body from the study's own GLSL ES 3.00, in mm: global functions and
+ * consts defining `float <entry>(vec3 p)` (default `field`), negative inside.
+ * `uniforms` are floats the source reads by name, so changing them never
+ * recompiles. The material is kept inside `boundsMm` (local coordinates);
+ * with `shellMm` the body is the sheet of that thickness around d = 0
+ * instead of the solid d < 0. Globals are prefixed per body when composed,
+ * so two bodies may reuse names.
+ */
+export function glslBody(options: {
+    id: string;
+    glsl: string;
+    entry?: string;
+    uniforms?: Record<string, number>;
+    boundsMm: GeometryBounds;
+    shellMm?: number;
+    material?: BodyMaterial;
+    transform?: TransformInput;
+    lipschitz?: number;
+}): BodySpec {
+    return {
+        id: options.id,
+        source: {
+            kind: 'glsl',
+            glsl: options.glsl,
+            entry: options.entry ?? 'field',
+            uniforms: { ...(options.uniforms ?? {}) },
+            boundsMm: options.boundsMm,
+            shellMm: options.shellMm ?? null,
+        },
+        material: options.material ?? absorber(),
+        transform: toTransform(options.transform),
+        lipschitz: options.lipschitz ?? 1,
+    };
 }
 
 export function absorber(): BodyMaterial {
@@ -403,6 +468,25 @@ export const analytic = {
         });
     },
     /**
+     * Share of an isotropic source's flux passing a coaxial circular
+     * aperture of radius a at distance d (validation V3):
+     * (1 − d / √(d² + a²)) / 2. Exact for a uniform sphere source too, as
+     * long as the sphere lies wholly on one side of the aperture plane.
+     */
+    apertureFraction(radiusMm: number, distanceMm: number): number {
+        return (1 - distanceMm / Math.hypot(distanceMm, radiusMm)) / 2;
+    },
+    /**
+     * Share of the flux of a source inside an integrating sphere that leaves
+     * through its port (validation V4): f / (1 − ρ (1 − f)), with f the
+     * port's share of the sphere's area (for an isotropic source at the
+     * centre, also the share leaving directly) and ρ the Lambertian wall
+     * reflectance. Follows from the sphere spreading reflected light evenly.
+     */
+    integratingSphereEscape(portFraction: number, reflectance: number): number {
+        return portFraction / (1 - reflectance * (1 - portFraction));
+    },
+    /**
      * Mean intensity of a Lambertian emitter facing straight down
      * (I = (Φv/π) cos γ) over the band γ0–γ1: the flux in the band,
      * Φv (sin²γ1 − sin²γ0), over its solid angle (validation V6).
@@ -422,35 +506,119 @@ export const DEFAULT_TRACE: TraceSettings = {
     maxBounces: 8,
     photonBudget: 100e6,
     seed: 1,
-    lipschitz: 1,
 };
 
 /** Checks a build() result and fills defaults; throws with a readable message. */
 export function normalizeStudyWorld(input: unknown): LightWorld {
     if (!input || typeof input !== 'object') {
-        throw new Error('build() must return { emitter, sensors, body?, trace? }.');
+        throw new Error('build() must return { emitter, sensors, bodies?, trace? }.');
     }
     const world = input as Partial<StudyWorldInput>;
+    const unknown = Object.keys(world).filter((key) => !['bodies', 'emitter', 'sensors', 'trace'].includes(key));
+    if (unknown.length > 0) {
+        throw new Error(`build() returned unknown keys: ${unknown.join(', ')} (expected bodies, emitter, sensors, trace).`);
+    }
     return {
-        body: world.body ? normalizeBody(world.body) : null,
+        bodies: normalizeBodies(world.bodies),
         emitter: normalizeEmitter(world.emitter),
         sensors: normalizeSensors(world.sensors),
         trace: normalizeTrace(world.trace),
     };
 }
 
-function normalizeBody(body: BodyPlacement): BodyPlacement {
-    if (body.form !== 'printed' && body.form !== 'solid') {
-        throw new Error(`body.form must be 'printed' or 'solid', not '${String(body.form)}'.`);
+function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
+    if (bodies === undefined) {
+        return [];
     }
-    const material = body.material;
-    if (!material || !['absorber', 'lambert', 'mirror'].includes(material.kind)) {
-        throw new Error('body.material must come from absorber(), lambert() or mirror().');
+    if (!Array.isArray(bodies)) {
+        throw new Error('bodies must be an array of followedScene() and glslBody().');
     }
-    if (material.kind !== 'absorber') {
-        requireRange(material.reflectance, 0, 1, `body.material.reflectance`);
+    if (bodies.length > MAX_BODIES) {
+        throw new Error(`A world holds at most ${MAX_BODIES} bodies (got ${bodies.length}).`);
     }
-    return { form: body.form, material: { ...material } };
+    const ids = new Set<string>();
+    let scenes = 0;
+    return bodies.map((body, index) => {
+        if (!body || typeof body !== 'object' || !body.source) {
+            throw new Error(`bodies[${index}] must come from followedScene() or glslBody().`);
+        }
+        const label = `body '${String(body.id)}'`;
+        if (typeof body.id !== 'string' || !body.id.trim()) {
+            throw new Error(`bodies[${index}] needs an id.`);
+        }
+        if (ids.has(body.id)) {
+            throw new Error(`Two bodies share the id '${body.id}'.`);
+        }
+        ids.add(body.id);
+        const material = body.material;
+        if (!material || !['absorber', 'lambert', 'mirror'].includes(material.kind)) {
+            throw new Error(`${label}: material must come from absorber(), lambert() or mirror().`);
+        }
+        if (material.kind !== 'absorber') {
+            requireRange(material.reflectance, 0, 1, `${label}: material.reflectance`);
+        }
+        requireVec(body.transform?.translateMm, `${label}: transform.translateMm`);
+        requireVec(body.transform?.rotateDeg, `${label}: transform.rotateDeg`);
+        requireRange(body.lipschitz, 1, 64, `${label}: lipschitz`);
+        const common = {
+            id: body.id,
+            material: { ...material },
+            transform: { translateMm: [...body.transform.translateMm] as Vec3, rotateDeg: [...body.transform.rotateDeg] as Vec3 },
+            lipschitz: body.lipschitz,
+        };
+        const { source } = body;
+        if (source.kind === 'scene') {
+            scenes++;
+            if (scenes > 1) {
+                throw new Error('Only one body can follow the scene.');
+            }
+            if (source.form !== 'printed' && source.form !== 'solid') {
+                throw new Error(`${label}: form must be 'printed' or 'solid', not '${String(source.form)}'.`);
+            }
+            return { ...common, source: { kind: 'scene', form: source.form } };
+        }
+        if (source.kind !== 'glsl') {
+            throw new Error(`bodies[${index}] must come from followedScene() or glslBody().`);
+        }
+        if (typeof source.glsl !== 'string' || !source.glsl.trim()) {
+            throw new Error(`${label}: glsl must be GLSL source.`);
+        }
+        if (/^\s*(#version|uniform\b|void\s+main\b)/m.test(source.glsl)) {
+            throw new Error(`${label}: glsl holds functions and consts only (no #version, uniform or main); pass values as uniforms.`);
+        }
+        if (typeof source.entry !== 'string' || !/^[A-Za-z_]\w*$/.test(source.entry)) {
+            throw new Error(`${label}: entry must be the name of a GLSL function.`);
+        }
+        const uniforms: Record<string, number> = {};
+        for (const [name, value] of Object.entries(source.uniforms ?? {})) {
+            if (!/^[A-Za-z_]\w*$/.test(name)) {
+                throw new Error(`${label}: '${name}' is not a GLSL uniform name.`);
+            }
+            if (typeof value !== 'number' || !Number.isFinite(value)) {
+                throw new Error(`${label}: uniform ${name} must be a finite number.`);
+            }
+            uniforms[name] = value;
+        }
+        requireVec(source.boundsMm?.min, `${label}: boundsMm.min`);
+        requireVec(source.boundsMm?.max, `${label}: boundsMm.max`);
+        if (![0, 1, 2].every((axis) => source.boundsMm.min[axis] < source.boundsMm.max[axis])) {
+            throw new Error(`${label}: boundsMm.min must be below boundsMm.max on every axis.`);
+        }
+        if (source.shellMm !== null) {
+            requireRange(source.shellMm, 0.005, 100, `${label}: shellMm`);
+        }
+        return {
+            ...common,
+            source: {
+                kind: 'glsl',
+                glsl: source.glsl,
+                entry: source.entry,
+                uniforms,
+                boundsMm: { min: [...source.boundsMm.min] as Vec3, max: [...source.boundsMm.max] as Vec3 },
+                shellMm: source.shellMm,
+            },
+        };
+    });
 }
 
 function normalizeEmitter(emitter: EmitterSpec | undefined): EmitterSpec {
@@ -565,12 +733,10 @@ function normalizeTrace(trace: Partial<TraceSettings> | undefined): TraceSetting
     requireRange(merged.maxBounces, 0, 256, 'trace.maxBounces');
     requireRange(merged.photonBudget, 1, 1e12, 'trace.photonBudget');
     requireRange(merged.seed, 0, 2 ** 31 - 1, 'trace.seed');
-    requireRange(merged.lipschitz, 1, 64, 'trace.lipschitz');
     return {
         maxBounces: Math.round(merged.maxBounces),
         photonBudget: merged.photonBudget,
         seed: Math.round(merged.seed),
-        lipschitz: merged.lipschitz,
     };
 }
 

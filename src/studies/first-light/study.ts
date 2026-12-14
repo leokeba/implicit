@@ -76,7 +76,9 @@ export default defineStudy({
                 : absorber();
 
         return {
-            body: params.bodyForm === 2 ? null : followedScene({ form: params.bodyForm === 1 ? 'solid' : 'printed', material }),
+            bodies: params.bodyForm === 2
+                ? []
+                : [followedScene({ form: params.bodyForm === 1 ? 'solid' : 'printed', material, lipschitz: params.lipschitz })],
             emitter,
             sensors: [
                 plane({
@@ -91,7 +93,6 @@ export default defineStudy({
                 maxBounces: params.maxBounces,
                 photonBudget: params.photonBudgetM * 1e6,
                 seed: params.seed,
-                lipschitz: params.lipschitz,
             },
         };
     },

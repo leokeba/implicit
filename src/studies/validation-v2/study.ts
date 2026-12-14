@@ -20,7 +20,6 @@ export default defineStudy({
 
     build({ params }) {
         return {
-            body: null,
             emitter: lambertDisc({
                 center: [0, 0, 0],
                 normal: [0, -1, 0],

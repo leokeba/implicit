@@ -2,7 +2,7 @@
 
 ## Status (2026-12-14)
 
-**Far field and the validation suite (milestone L2).** The Light workbench traces the active scene (L0), from a committed `studies/<id>/study.ts` (L1), into several plane sensors and a far-field sensor, with filament, sphere, Lambertian-disc and LED-die sources, and a one-click validation suite (L2). Section 5 lists what each milestone covers and what it leaves to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
+**Several bodies (milestone L3).** The Light workbench traces the active scene (L0), from a committed `studies/<id>/study.ts` (L1), into several plane sensors and a far-field sensor, with filament, sphere, Lambertian-disc and LED-die sources, and a one-click validation suite (L2). A world now holds several bodies: the followed scene and a study's own GLSL, placed and rotated, each with its material; validation covers V1–V6 (L3). Section 5 lists what each milestone covers and what it leaves to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
 
 It started as a brief for a separate sister app (kept in the appendix). The plan departs from that brief in three ways:
 
@@ -431,7 +431,17 @@ Still open from 1b/1c after L1: several bodies, emitters and sensors per world; 
 - **Sources:** `lambertDisc` (area-uniform, cosine-weighted, opaque from both sides) and `led.die` (a disc die facing `normal`) join the filament and sphere. Spectra are `planck(T)` or `whiteLed(cct)`: a 450 nm pump plus one broad phosphor Gaussian, whose peak and pump share are solved (nested golden-section search) to land on the Planckian locus at the CCT in CIE 1960 uv. Power is `{ electricalW, radiatedFraction }`, `{ luminousLm }` or `{ radiantW }` for any spectrum.
 - **Validation suite:** **Run validation suite** in the panel runs every `validation-*` study to its photon budget with study defaults (overrides set aside), records each check and returns to the open study. New cases V2 (Lambertian disc onto a coaxial plane, the full E(r) of the disc), V5 (luminous flux of Planck and white-LED spectra, traced and through the far field) and V6 (Lambertian disc in the far field, four γ bands against `I₀ cos γ`). All four cases pass: V1 +1.8σ / +1.4σ, V2 +0.3σ, V5 −1.1σ / −0.8σ, V6 between −2.1σ and 0σ. V1 runs at about 45 M photons/s on this Mac.
 
-Still open from 1b/1c: several bodies and emitters per world; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); V3, V4 and V7; PNG/JSON export.
+Still open from 1b/1c after L2: several bodies and emitters per world; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); V3, V4 and V7; PNG/JSON export.
+
+### Milestone L3: Several bodies, study GLSL (done, 2026-12-14)
+
+- **`bodies: [...]`** replaces the single `body`: up to eight, ids distinct, at most one following the scene. `followedScene({ form, material, transform, lipschitz })` and `glslBody({ id, glsl, entry, uniforms, boundsMm, shellMm, material, transform, lipschitz })`; `transform` is `{ translateMm, rotateDeg }` (X, then Y, then Z). The Lipschitz bound moved from the trace settings to each body. `build()` rejects unknown keys, so a misspelt key is an error, not a silently empty world.
+- **Study GLSL** is inline in `study.ts` for now (study folders bundle `.ts`/`.js` only): global functions and consts defining `float field(vec3 p)` in mm, reading float uniforms by name, so changing a value never recompiles. A body is solid (d < 0) or, with `shellMm`, a sheet around d = 0; it is kept inside `boundsMm`.
+- **Composition** (`world/compose.ts`, `world/glsl-rename.ts`): each body's module gets its top-level functions, consts, structs, macros and uniforms prefixed `ob<i>_`, so the scene library can appear twice and two studies can both call their entry `field`. The trace shader sphere-traces the minimum over bodies, skipping a body whose world box is farther than the best distance so far; placement, form, material and Lipschitz bound are per-body uniform arrays, and the program key is the bodies' GLSL and uniform names only.
+- **Overlay:** study bodies are drawn as the outline of their placed box (the raymarched viewport shows only the scene).
+- **Validation:** V3 (screen with a hole: flux through the aperture, centre illuminance) and V4 (integrating sphere with a port, flux leaving through the port, f / (1 − ρ(1 − f))). The suite passes V1–V6: V3 −1.4σ / +1.7σ, V4 −1.9σ (relative error 1.6e-4; +0.2σ with another seed, +1.0σ at ρ = 0.95), the others unchanged to the digit. The suite takes about 40 s. With the default scene as a printed body, first-light runs at about 46 M photons/s.
+
+Still open from 1b/1c: several emitters per world; helix, arc and curve filaments and LED grids; pinned `geometry('scene:<id>')` targets (needs Phase 0 item 1); study GLSL in sibling `.glsl` files; the Lipschitz audit; V7; PNG/JSON export. In the viewport, a study without a scene body still shows the scene.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
@@ -528,8 +538,8 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | --- | --- | --- |
 | V1 | Small isotropic sphere source, plane at distance `d` | `E(r) = Φ d / (4π (d² + r²)^{3/2})` |
 | V2 | Lambertian disc source radius `a`, coaxial plane at `h` | on-axis `E = M a² / (a² + h²)`, `M = Φ / (π a²)` |
-| V3 | Spherical source above an absorbing screen with a circular hole, receiver below | umbra/penumbra radii from similar triangles; profile from source/aperture overlap computed in TS |
-| V4 | Isotropic source at the centre of a closed Lambertian sphere, reflectance `ρ` | uniform wall irradiance `E = Φ / (4πR² (1 − ρ))` |
+| V3 | Spherical source above an absorbing screen with a circular hole, receiver below | flux through the hole `Φ (1 − d / √(d² + a²)) / 2` (exact for a sphere source); centre illuminance as if unobstructed |
+| V4 | Isotropic source at the centre of a Lambertian sphere, reflectance `ρ`, with a port that is a share `f` of its area | flux through the port `Φ f / (1 − ρ (1 − f))` (the sphere spreads reflected light evenly; equivalent to the uniform wall irradiance `E = Φ / (4πR² (1 − ρ))` of the closed sphere) |
 | V5 | Blackbody at T, no geometry | emitted lumens = `683 ∫ V B_T / ∫ B_T` × in-band flux, computed in TS |
 | V6 | Lambertian disc, far field | `I(γ) = I₀ cos γ`, checked as band averages over γ |
 | V7 | Coil vs straight filament of the same wire, Planck mode | coil output < straight output; ratio stable as photon count grows (regression guard, not analytic) |

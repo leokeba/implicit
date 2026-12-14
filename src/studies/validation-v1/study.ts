@@ -18,7 +18,6 @@ export default defineStudy({
 
     build({ params }) {
         return {
-            body: null,
             emitter: sphereSource({
                 center: [0, 0, 0],
                 radiusMm: 1,

@@ -25,7 +25,8 @@ import { readWorld, type PlaneReadout, type SensorReadout, type WorldReadout } f
 import type { StudyCatalog, StudyEntry } from './study/catalog';
 import { clampStudyParam, resolveStudyParams, type StudyParamSpec, type StudyParamValues } from './study/params';
 import { normalizeStudyWorld, type StudySceneInfo } from './study/runtime';
-import { LightTracer, PHOTONS_PER_BATCH, type OverlayCamera, type TraceBody } from './tracer/light-tracer';
+import { LightTracer, PHOTONS_PER_BATCH, type OverlayCamera } from './tracer/light-tracer';
+import { bodiesBounds, resolveBodies, scaleBounds, type TraceBody } from './world/bodies';
 import { composeTraceFragmentSource, traceProgramKey } from './world/compose';
 import { emissionSpectrum, emissionSummary, spectrumKey, type EmissionSummary } from './world/emission';
 import type { BodyFormRequest, LightWorld, PlaneSensorSpec, SensorSpec } from './world/types';
@@ -141,7 +142,7 @@ export class LightSession {
     private fatalError: string | null = null;
 
     private world: LightWorld | null = null;
-    private body: TraceBody | null = null;
+    private bodies: TraceBody[] = [];
     private worldCenter: Vec3 = [0, 0, 0];
     private worldRadius = 1;
     private emission: EmissionSummary | null = null;
@@ -512,8 +513,9 @@ export class LightSession {
             ...(this.study?.files ?? []).map((file) => `# study_file = studies/${this.study?.id}/${file.name} fnv1a:${file.hash}`),
             `# params = ${JSON.stringify(this.state.params)}`,
             `# overrides = ${JSON.stringify(this.activeOverrides())}`,
-            `# geometry = ${world.body && this.module ? `${this.module.id} ${this.module.hash} (${world.body.form})` : 'none'}`,
-            `# geometry_uniforms = ${world.body && this.module ? JSON.stringify(this.module.uniforms) : '{}'}`,
+            ...(this.bodies.length > 0
+                ? this.bodies.map((body) => `# body = ${body.id}: ${body.provenance} ${JSON.stringify({ material: body.material, uniforms: body.uniforms, translateMm: body.translateMm })}`)
+                : ['# bodies = none']),
             `# photons = ${this.state.readout.photons}`,
             `# seed = ${world.trace.seed}`,
             `# emitter = ${JSON.stringify(world.emitter)}`,
@@ -597,16 +599,15 @@ export class LightSession {
 
         // The printed and solid readings come from different feeds; switching
         // re-delivers the module, which rebuilds again.
-        if (world.body && world.body.form !== this.subscribedForm) {
-            this.subscribeGeometry(world.body.form);
+        const sceneBody = world.bodies.find((body) => body.source.kind === 'scene');
+        if (sceneBody?.source.kind === 'scene' && sceneBody.source.form !== this.subscribedForm) {
+            this.subscribeGeometry(sceneBody.source.form);
             return;
         }
 
         this.world = world;
-        this.body = world.body
-            ? { uniforms: this.module.uniforms, unitsToMm: this.module.unitsToMm, boundsMm, form: this.module.form }
-            : null;
-        this.updateWorldBounds(world, world.body ? boundsMm : null);
+        this.bodies = resolveBodies(world.bodies, this.module);
+        this.updateWorldBounds(world, bodiesBounds(this.bodies));
 
         const key = spectrumKey(world.emitter.spectrum);
         if (this.spectrumKey !== key) {
@@ -615,10 +616,10 @@ export class LightSession {
         }
         this.emission = emissionSummary(world.emitter);
 
-        const traceModule = world.body ? this.module : null;
+        const programs = this.bodies.map((body) => body.program);
         // A failed compile is retried with whatever source comes next.
         this.compileError = null;
-        this.tracer.requestTraceProgram(traceProgramKey(traceModule), composeTraceFragmentSource(traceModule));
+        this.tracer.requestTraceProgram(traceProgramKey(programs), composeTraceFragmentSource(programs));
 
         try {
             this.tracer.setAtlasLayout(layoutAtlas(world.sensors));
@@ -714,6 +715,7 @@ export class LightSession {
     /** Forgets the traced world so no stale readout outlives a broken study. */
     private dropWorld(): void {
         this.world = null;
+        this.bodies = [];
         this.emission = null;
         this.accumulator = null;
         this.pixels = null;
@@ -823,7 +825,7 @@ export class LightSession {
                 const remaining = world.trace.photonBudget - this.accumulator.photons - this.photonsSinceFold;
                 const batches = Math.max(0, Math.min(this.batchesPerFrame, Math.ceil(remaining / PHOTONS_PER_BATCH)));
                 if (batches > 0) {
-                    tracer.trace({ world, body: this.body, worldCenter: this.worldCenter, worldRadius: this.worldRadius }, this.batchIndex, batches);
+                    tracer.trace({ world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius }, this.batchIndex, batches);
                     this.batchIndex += batches;
                     this.photonsSinceFold += batches * PHOTONS_PER_BATCH;
                     tracer.markSubmitted();
@@ -931,20 +933,13 @@ export class LightSession {
         }
         this.overlayKey = key;
         const mmToScene = 1 / (this.module?.unitsToMm ?? 1);
-        tracer.drawOverlay(camera, world, this.selectedPlaneSpec(), mmToScene);
+        tracer.drawOverlay(camera, world, this.bodies, this.selectedPlaneSpec(), mmToScene);
     }
 
     private fail(message: string): void {
         this.fatalError = message;
         this.publish({ status: 'error', message });
     }
-}
-
-function scaleBounds(bounds: GeometryBounds, scale: number): GeometryBounds {
-    return {
-        min: [bounds.min[0] * scale, bounds.min[1] * scale, bounds.min[2] * scale],
-        max: [bounds.max[0] * scale, bounds.max[1] * scale, bounds.max[2] * scale],
-    };
 }
 
 function formatError(error: number): string {

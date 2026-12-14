@@ -18,10 +18,12 @@ import {
     type PendingProgram,
 } from '../../core/gl/program';
 import { UniformBinder } from '../../core/gl/uniforms';
-import type { GeometryBounds, GeometryForm, Vec3 } from '../geometry/contract';
+import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import type { TallyAccumulator } from '../sensors/accumulator';
 import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
+import { bodyCorners, type TraceBody } from '../world/bodies';
+import { bodyUniformName } from '../world/compose';
 import type { LightWorld, PlaneSensorSpec } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
@@ -34,17 +36,12 @@ import splatVertexSource from '../shaders/splat.vert.glsl?raw';
 export const PHOTON_GRID = 128;
 export const PHOTONS_PER_BATCH = PHOTON_GRID * PHOTON_GRID;
 
-/** The followed body as the trace pass needs it, already in mm. */
-export interface TraceBody {
-    uniforms: Record<string, number>;
-    unitsToMm: number;
-    boundsMm: GeometryBounds;
-    form: GeometryForm;
-}
-
 export interface TraceFrame {
     world: LightWorld;
-    body: TraceBody | null;
+    /** The world's bodies, resolved, in the order the program was composed. */
+    bodies: TraceBody[];
+    /** Around all bodies, world mm; null without bodies. */
+    bodiesBounds: GeometryBounds | null;
     worldCenter: Vec3;
     worldRadius: number;
 }
@@ -322,7 +319,7 @@ export class LightTracer {
     }
 
     private bindTraceUniforms(uniforms: UniformBinder, frame: TraceFrame): void {
-        const { world, body } = frame;
+        const { world, bodies } = frame;
         const { emitter, trace } = world;
 
         uniforms.set1i('uOptSeed', trace.seed);
@@ -365,27 +362,32 @@ export class LightTracer {
         uniforms.set1i('uOptPlaneCount', planes);
         uniforms.set1i('uOptFarFieldSensor', farField);
 
-        if (body && world.body) {
+        bodies.forEach((body, index) => {
             for (const [name, value] of Object.entries(body.uniforms)) {
-                uniforms.set1f(name, value);
+                uniforms.set1f(bodyUniformName(index, name), value);
             }
-            uniforms.set1f('uOptBodyScale', body.unitsToMm);
-            uniforms.set3f('uOptBodyMin', ...body.boundsMm.min);
-            uniforms.set3f('uOptBodyMax', ...body.boundsMm.max);
-            if (body.form.kind === 'shell') {
-                uniforms.set1i('uOptBodyForm', 1);
-                uniforms.set1f('uOptShellHalfThickness', body.form.thicknessMm / 2);
-                uniforms.set1f('uOptFloorThickness', body.form.floorMm);
-            } else {
-                uniforms.set1i('uOptBodyForm', 0);
-                uniforms.set1f('uOptShellHalfThickness', 0);
-                uniforms.set1f('uOptFloorThickness', 0);
-            }
-            const material = world.body.material;
-            uniforms.set1i('uOptMaterial', material.kind === 'absorber' ? 0 : material.kind === 'lambert' ? 1 : 2);
-            uniforms.set1f('uOptReflectance', material.kind === 'absorber' ? 0 : material.reflectance);
+            const at = (name: string): string => `${name}[${index}]`;
+            uniforms.set3f(at('uOptBodyTranslate'), ...body.translateMm);
+            uniforms.set3f(at('uOptBodyRow0'), ...body.rows[0]);
+            uniforms.set3f(at('uOptBodyRow1'), ...body.rows[1]);
+            uniforms.set3f(at('uOptBodyRow2'), ...body.rows[2]);
+            uniforms.set1f(at('uOptBodyScale'), body.unitsToMm);
+            uniforms.set3f(at('uOptBodyMin'), ...body.localBounds.min);
+            uniforms.set3f(at('uOptBodyMax'), ...body.localBounds.max);
+            uniforms.set3f(at('uOptBodyWorldMin'), ...body.worldBounds.min);
+            uniforms.set3f(at('uOptBodyWorldMax'), ...body.worldBounds.max);
+            uniforms.set1i(at('uOptBodyForm'), body.form);
+            uniforms.set1f(at('uOptShellHalfThickness'), body.halfThicknessMm);
+            uniforms.set1f(at('uOptFloorThickness'), body.floorMm);
+            const { material } = body;
+            uniforms.set1i(at('uOptMaterial'), material.kind === 'absorber' ? 0 : material.kind === 'lambert' ? 1 : 2);
+            uniforms.set1f(at('uOptReflectance'), material.kind === 'absorber' ? 0 : material.reflectance);
+            uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
+        });
+        if (frame.bodiesBounds) {
+            uniforms.set3f('uOptBodiesMin', ...frame.bodiesBounds.min);
+            uniforms.set3f('uOptBodiesMax', ...frame.bodiesBounds.max);
         }
-        uniforms.set1f('uOptStepScale', 1 / Math.max(1, trace.lipschitz));
         uniforms.set1i('uOptMaxBounces', trace.maxBounces);
         uniforms.set3f('uOptWorldCenter', ...frame.worldCenter);
         uniforms.set1f('uOptWorldRadius', frame.worldRadius);
@@ -462,7 +464,7 @@ export class LightTracer {
      * source over the viewport. `mmToScene` converts optics millimetres into
      * the viewport's scene units.
      */
-    public drawOverlay(camera: OverlayCamera, world: LightWorld, mapPlane: PlaneSensorSpec | null, mmToScene: number): void {
+    public drawOverlay(camera: OverlayCamera, world: LightWorld, bodies: TraceBody[], mapPlane: PlaneSensorSpec | null, mmToScene: number): void {
         const gl = this.gl;
         const width = this.canvas.width;
         const height = this.canvas.height;
@@ -509,6 +511,22 @@ export class LightTracer {
         for (const plane of planes) {
             values.push(...corner(plane, -1, -1), 0, 0, ...corner(plane, 1, -1), 0, 0, ...corner(plane, 1, 1), 0, 0, ...corner(plane, -1, 1), 0, 0);
         }
+        // Study bodies the viewport cannot draw: the edges of their boxes (lines).
+        const outlineStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
+        for (const body of bodies) {
+            if (body.followsScene) {
+                continue;
+            }
+            const corners = bodyCorners(body).map(s);
+            for (let index = 0; index < 8; index++) {
+                for (const bit of [1, 2, 4]) {
+                    if (!(index & bit)) {
+                        values.push(...corners[index], 0, 0, ...corners[index | bit], 0, 0);
+                    }
+                }
+            }
+        }
+        const outlineCount = values.length / OVERLAY_FLOATS_PER_VERTEX - outlineStart;
         const vertices = new Float32Array(values);
 
         gl.useProgram(this.overlayProgram);
@@ -543,6 +561,10 @@ export class LightTracer {
             u.set4f('uColor', 0.98, 0.78, 0.35, selected ? 0.9 : 0.45);
             gl.drawArrays(gl.LINE_LOOP, 7 + index * 4, 4);
         });
+        if (outlineCount > 0) {
+            u.set4f('uColor', 0.55, 0.75, 1, 0.7);
+            gl.drawArrays(gl.LINES, outlineStart, outlineCount);
+        }
         u.set4f('uColor', 1, 0.85, 0.45, 1);
         gl.drawArrays(gl.LINES, 4, 2);
         u.set1i('uMode', 2);
