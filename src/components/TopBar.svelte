@@ -6,6 +6,8 @@
 
     export let sceneOptions: SceneOption[];
     export let sceneId: string;
+    /** Workspace scenes laid over a bundled scene of the same id. */
+    export let overriddenSceneIds: ReadonlyMap<string, unknown>;
     export let printerModels: PrinterModel[];
     export let filamentProfiles: FilamentProfile[];
     export let printerModelId: string;
@@ -43,7 +45,7 @@
             <span>Scene</span>
             <select id="topbar-scene" name="scene" value={sceneId} on:change={(event) => onCommitScene((event.currentTarget as HTMLSelectElement).value)}>
                 {#each sceneOptions as scene}
-                    <option value={scene.id}>{scene.name}</option>
+                    <option value={scene.id}>{scene.name}{overriddenSceneIds.has(scene.id) ? ' · override' : ''}</option>
                 {/each}
             </select>
         </label>

@@ -198,6 +198,7 @@ async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promis
         kind: 'local-folder',
         writable: true,
         label: root.name,
+        overlaysBundled: true,
 
         async listContents(): Promise<WorkspaceContents> {
             const [scenes, scriptFiles, printerFiles, filamentFiles, studies] = await Promise.all([
@@ -230,6 +231,29 @@ async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promis
             const sceneDir = await scenesDir.getDirectoryHandle(sceneId, { create: true });
             await writeFile(sceneDir, fileName, source);
             return readSceneBundle(sceneId, sceneDir);
+        },
+
+        async removeScene(sceneId) {
+            if (!SCENE_ID_PATTERN.test(sceneId)) {
+                throw new Error(`Unsafe scene id: ${sceneId}`);
+            }
+            const sceneDir = await scenesDir.getDirectoryHandle(sceneId);
+            const names: string[] = [];
+            for await (const [fileName, handle] of sceneDir.entries()) {
+                if (handle.kind === 'file' && SCENE_FILE_PATTERN.test(fileName)) {
+                    names.push(fileName);
+                }
+            }
+            for (const fileName of names) {
+                await sceneDir.removeEntry(fileName);
+                fileTextCache.delete(`${SCENES_DIR_NAME}/${sceneId}/${fileName}`);
+            }
+            // Anything else in the folder (notes, renders) keeps it.
+            try {
+                await scenesDir.removeEntry(sceneId);
+            } catch {
+                // Not empty.
+            }
         },
 
         async savePostprocessDocument(document: PostprocessScriptDocument) {

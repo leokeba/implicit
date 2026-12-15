@@ -36,6 +36,8 @@
     export let onClose: (() => void) | null = null;
     /** Selects and scrolls to a span of `documentFileName`; a new nonce repeats it. */
     export let reveal: { fileName: string; start: number; end: number; nonce: number } | null = null;
+    /** A line under the header about the open document, with one action (a scene that overrides a bundled one). */
+    export let notice: { text: string; title: string; actionLabel: string; onAction: () => void | Promise<void> } | null = null;
 
     let view: EditorView | null = null;
     let revealedNonce = 0;
@@ -217,6 +219,13 @@
             {/if}
         </div>
     </header>
+
+    {#if notice}
+        <div class="scene-editor-notice">
+            <span class="scene-editor-notice-text" title={notice.title}>{notice.text}</span>
+            <button class="chrome-button chrome-button-ghost" type="button" on:click={notice.onAction}>{notice.actionLabel}</button>
+        </div>
+    {/if}
 
     {#if source !== null}
         <div class="scene-editor-body">

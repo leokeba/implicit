@@ -1142,6 +1142,26 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   font-size: var(--text-sm);
 }
 
+.scene-editor-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 4px 6px 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+.scene-editor-notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .scene-editor-statusbar {
   display: flex;
   align-items: center;

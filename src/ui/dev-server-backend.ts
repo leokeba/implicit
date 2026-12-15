@@ -16,6 +16,7 @@ interface WorkspaceApiFile {
 
 interface WorkspaceApiResponse {
     label?: unknown;
+    overlaysBundled?: unknown;
     scenes?: unknown;
     postprocessScripts?: unknown;
     printers?: unknown;
@@ -38,11 +39,13 @@ export async function probeDevServerBackend(): Promise<WorkspaceBackend | null> 
         kind: 'dev-server',
         writable: true,
         label: typeof payload.label === 'string' && payload.label ? payload.label : 'src',
+        overlaysBundled: payload.overlaysBundled === true,
         async listContents() {
             const next = await fetchWorkspace();
             return next ? normalizeWorkspace(next) : null;
         },
         saveSceneFile,
+        removeScene,
         savePostprocessDocument,
     };
 }
@@ -121,6 +124,13 @@ async function saveSceneFile(sceneId: string, fileName: string, source: string):
         throw new Error('Scene save returned an invalid payload.');
     }
     return bundle;
+}
+
+async function removeScene(sceneId: string): Promise<void> {
+    const response = await fetch(`${SCENE_ENDPOINT}/${encodeURIComponent(sceneId)}`, { method: 'DELETE' });
+    if (!response.ok) {
+        throw new Error(await readErrorPayload(response, 'Scene removal'));
+    }
 }
 
 async function savePostprocessDocument(document: PostprocessScriptDocument): Promise<PostprocessScriptDocument> {

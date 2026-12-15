@@ -34,9 +34,17 @@ export interface WorkspaceBackend {
     readonly writable: boolean;
     /** Workspace root name for status messages, e.g. 'implicit-designs'. */
     readonly label: string;
+    /**
+     * True when the folder is laid over the bundled defaults, so a scene of a
+     * bundled id is an override that can be removed. False when the folder is
+     * the bundled sources themselves (the dev server without IMPLICIT_WORKSPACE).
+     */
+    readonly overlaysBundled: boolean;
     /** Null means "keep whatever is currently loaded" (bundled snapshots). */
     listContents(): Promise<WorkspaceContents | null>;
     saveSceneFile(sceneId: string, fileName: string, source: string): Promise<SceneBundle>;
+    /** Deletes a scene folder's scene files (and the folder, once empty). */
+    removeScene(sceneId: string): Promise<void>;
     savePostprocessDocument(document: PostprocessScriptDocument): Promise<PostprocessScriptDocument>;
 }
 
@@ -57,8 +65,12 @@ export const bundledWorkspaceBackend: WorkspaceBackend = {
     kind: 'bundled',
     writable: false,
     label: 'the bundled snapshot',
+    overlaysBundled: false,
     listContents: async () => null,
     saveSceneFile: async () => {
+        throw new Error('Bundled scenes are read-only.');
+    },
+    removeScene: async () => {
         throw new Error('Bundled scenes are read-only.');
     },
     savePostprocessDocument: async () => {

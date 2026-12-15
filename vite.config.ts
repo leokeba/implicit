@@ -43,16 +43,18 @@ interface WorkspaceApiFile {
 interface WorkspaceRoot {
   dir: string;
   label: string;
+  /** False when the folder is src/ itself: its scenes are the bundled ones, not overrides. */
+  overlaysBundled: boolean;
 }
 
 function resolveWorkspaceRoot(mode: string): WorkspaceRoot {
   const env = loadEnv(mode, process.cwd(), '');
   const configured = env.IMPLICIT_WORKSPACE?.trim();
   if (!configured) {
-    return { dir: path.resolve('src'), label: 'src' };
+    return { dir: path.resolve('src'), label: 'src', overlaysBundled: false };
   }
   const dir = path.resolve(configured);
-  return { dir, label: path.basename(dir) };
+  return { dir, label: path.basename(dir), overlaysBundled: dir !== path.resolve('src') };
 }
 
 function createWorkspaceFilesApiPlugin(workspace: WorkspaceRoot): Plugin {
@@ -113,7 +115,7 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
           readFilesIn(filamentsDirectory, PRESET_FILE_PATTERN),
           readFolderBundles(studiesDirectory, STUDY_FILE_PATTERN),
         ]);
-        sendJson(res, 200, { label: workspace.label, scenes, postprocessScripts, printers, filaments, studies });
+        sendJson(res, 200, { label: workspace.label, overlaysBundled: workspace.overlaysBundled, scenes, postprocessScripts, printers, filaments, studies });
         return;
       }
 
@@ -138,6 +140,28 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
         await fs.mkdir(sceneDirectory, { recursive: true });
         await fs.writeFile(path.join(sceneDirectory, fileName), source, 'utf8');
         sendJson(res, 200, { scene: await readFolderBundle(scenesDirectory, sceneId, SCENE_FILE_PATTERN) });
+        return;
+      }
+
+      if (isSceneRequest && req.method === 'DELETE') {
+        const sceneId = decodeURIComponent(url.pathname.slice(`${SCENE_API_PREFIX}/`.length));
+        if (!isSafeSceneId(sceneId)) {
+          sendJson(res, 400, { error: 'Expected /scenes/<sceneId> with a safe name.' });
+          return;
+        }
+        // Removing a scene from src/ would delete a bundled default, not an override.
+        if (!workspace.overlaysBundled) {
+          sendJson(res, 403, { error: 'The workspace is the bundled src/ folder: its scenes are not overrides.' });
+          return;
+        }
+
+        const sceneDirectory = path.join(scenesDirectory, sceneId);
+        for (const file of await readFilesIn(sceneDirectory, SCENE_FILE_PATTERN)) {
+          await fs.unlink(path.join(sceneDirectory, file.fileName));
+        }
+        // Anything else in the folder (notes, renders) keeps it.
+        await fs.rmdir(sceneDirectory).catch(() => undefined);
+        sendJson(res, 200, {});
         return;
       }
 

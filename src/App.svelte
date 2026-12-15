@@ -6,6 +6,7 @@
         mergeWithBundledScenes,
         overlayBundledScene,
         SCENE_GLSL_FILE,
+        sceneOverrideFiles,
         type SceneBundle,
     } from './core/shader-pipeline';
     import type { VaseSlicerSettings } from './core/slicer';
@@ -132,6 +133,15 @@
     const postprocessSavePending = $derived($postprocessDocs.savePending);
 
     let workspaceBackend: WorkspaceBackend = $state(bundledWorkspaceBackend);
+    /** The workspace's own scene folders as last listed, before the bundled overlay. */
+    let workspaceScenes: SceneBundle[] = $state([]);
+    /** Workspace scenes that replace a bundled one, by id, with the files that differ. */
+    const sceneOverrides = $derived(new Map(workspaceBackend.overlaysBundled
+        ? workspaceScenes.flatMap((bundle) => {
+            const files = sceneOverrideFiles(bundle);
+            return files === null ? [] : [[bundle.id, files] as const];
+        })
+        : []));
     let pendingLocalFolder: StoredLocalFolder | null = $state(null);
     let sceneEditorStatus = $state('Scene editor ready.');
     let activeSceneFileName: string = $state(SCENE_GLSL_FILE);
@@ -1634,6 +1644,7 @@
      * unsaved edits, since a refresh would replace the working copy.
      */
     function applyWorkspaceContents(contents: WorkspaceContents): void {
+        workspaceScenes = contents.scenes;
         studyLibrary.sync(mergeWithBundledStudies(contents.studies));
         studio.syncPresets(
             mergeWithBundledPrinterModels(contents.printerModels),
@@ -1654,6 +1665,39 @@
                 void studio.syncSceneBundles(scenes).then(applySceneRegistryResult);
             }
         }
+    }
+
+    /**
+     * Deletes a workspace scene that overrides a bundled one, so the bundled
+     * scene shows again. Asks first: the folder's files are gone for good
+     * unless the workspace is under version control.
+     */
+    async function removeSceneOverride(sceneId: string): Promise<void> {
+        const bundle = workspaceScenes.find((candidate) => candidate.id === sceneId);
+        if (!bundle || !sceneOverrides.has(sceneId)) {
+            return;
+        }
+        if (sceneDocumentsDirty) {
+            sceneEditorStatus = 'Save or revert the unsaved scene edits before removing an override.';
+            status.setWorkspaceStatus(sceneEditorStatus);
+            return;
+        }
+        const folder = `${workspaceBackend.label}/scenes/${sceneId}`;
+        const fileNames = Object.keys(bundle.files).sort().join(', ');
+        if (!window.confirm(`Delete ${fileNames} from ${folder}? The bundled ${sceneId} takes its place.`)) {
+            return;
+        }
+        try {
+            await workspaceBackend.removeScene(sceneId);
+            const contents = await workspaceBackend.listContents();
+            if (contents) {
+                applyWorkspaceContents(contents);
+            }
+            sceneEditorStatus = `Removed ${folder}: the bundled ${sceneId} is back.`;
+        } catch (error) {
+            sceneEditorStatus = `Removing ${folder} failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
+        status.setWorkspaceStatus(sceneEditorStatus);
     }
 
     async function activateWorkspaceBackend(backend: WorkspaceBackend): Promise<void> {
@@ -1885,7 +1929,24 @@
         // dedicated editor column has its own close button.
         onClose: layoutMode === 'wide' ? toggleEditor : null,
         reveal: editorDocumentMode === 'scene' ? editorReveal : null,
+        notice: editorDocumentMode === 'scene' ? sceneOverrideNotice(activeSceneBundle?.id ?? null) : null,
     }));
+
+    function sceneOverrideNotice(sceneId: string | null): { text: string; title: string; actionLabel: string; onAction: () => Promise<void> } | null {
+        const files = sceneId ? sceneOverrides.get(sceneId) : undefined;
+        if (!sceneId || !files) {
+            return null;
+        }
+        const differs = files.length === 0
+            ? 'its files match the bundled ones'
+            : `${files.join(', ')} ${files.length === 1 ? 'differs' : 'differ'}`;
+        return {
+            text: `Overrides the bundled scene: ${differs}.`,
+            title: `${workspaceBackend.label}/scenes/${sceneId} is laid over the bundled scene of the same id. Removing it deletes the folder's scene files.`,
+            actionLabel: 'Remove override',
+            onAction: () => removeSceneOverride(sceneId),
+        };
+    }
     const showEditorColumn = $derived(layoutMode === 'wide' && $workspace.editorVisible && !viewerFullscreen);
     const showSidePanel = $derived(!$workspace.inspectorCollapsed && !viewerFullscreen);
 
@@ -2039,6 +2100,7 @@
     <TopBar
         {sceneOptions}
         {sceneId}
+        overriddenSceneIds={sceneOverrides}
         {printerModels}
         {filamentProfiles}
         printerModelId={config.settings.printerModelId}

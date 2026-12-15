@@ -258,6 +258,21 @@ export function mergeWithBundledScenes(workspace: SceneBundle[]): SceneBundle[] 
     return Array.from(byId.values()).sort((left, right) => left.id.localeCompare(right.id));
 }
 
+/**
+ * The files of a workspace scene that replace bundled ones: those whose
+ * source differs from the bundled file of the same name, plus files the
+ * bundled scene does not have. Null when the id is not a bundled scene.
+ */
+export function sceneOverrideFiles(bundle: SceneBundle): string[] | null {
+    const bundledFiles = bundledSceneFiles.get(bundle.id);
+    if (!bundledFiles) {
+        return null;
+    }
+    return Object.keys(bundle.files)
+        .filter((fileName) => bundledFiles[fileName] !== bundle.files[fileName])
+        .sort();
+}
+
 /** One workspace scene with the bundled files of the same id underneath it. */
 export function overlayBundledScene(bundle: SceneBundle): SceneBundle {
     const bundledFiles = bundledSceneFiles.get(bundle.id);
