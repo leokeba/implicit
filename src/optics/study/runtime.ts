@@ -32,6 +32,7 @@ import {
     type FarFieldSensorSpec,
     type LightWorld,
     type PlaneSensorSpec,
+    type PortalSpec,
     type PowerSpec,
     type SensorSpec,
     type SpectrumSpec,
@@ -51,6 +52,7 @@ export type {
     FarFieldSensorSpec,
     LightWorld,
     PlaneSensorSpec,
+    PortalSpec,
     PowerSpec,
     SensorSpec,
     SpectrumSpec,
@@ -773,7 +775,19 @@ export const DEFAULT_TRACE: TraceSettings = {
     maxBounces: 8,
     photonBudget: 100e6,
     seed: 1,
+    portal: null,
 };
+
+/**
+ * Portal importance sampling, for `trace.portal`: a share of the photons
+ * (half by default) leave aimed at the sphere around `center`, the rest by
+ * the emitter's own law, each weighted so every figure stays unbiased. Put
+ * it over the opening light escapes an enclosure by: far more photons get
+ * out, and the figures beyond it converge that much faster.
+ */
+export function portal(options: { center: Vec3; radiusMm: number; share?: number }): PortalSpec {
+    return { center: [...options.center], radiusMm: options.radiusMm, share: options.share ?? 0.5 };
+}
 
 /** Checks a build() result and fills defaults; throws with a readable message. */
 export function normalizeStudyWorld(input: unknown): LightWorld {
@@ -1057,7 +1071,22 @@ function normalizeTrace(trace: Partial<TraceSettings> | undefined): TraceSetting
         maxBounces: Math.round(merged.maxBounces),
         photonBudget: merged.photonBudget,
         seed: Math.round(merged.seed),
+        portal: normalizePortal(merged.portal),
     };
+}
+
+function normalizePortal(portal: PortalSpec | null | undefined): PortalSpec | null {
+    if (portal === null || portal === undefined) {
+        return null;
+    }
+    if (typeof portal !== 'object') {
+        throw new Error('trace.portal must come from portal({ center, radiusMm, share }).');
+    }
+    requireVec(portal.center, 'portal centre');
+    requireRange(portal.radiusMm, 1e-4, 1e5, 'portal radius');
+    // Below 1, so the cosine law keeps covering every direction (weights stay ≤ 1 / (1 − share)).
+    requireRange(portal.share, 0.01, 0.95, 'portal share');
+    return { center: [...portal.center], radiusMm: portal.radiusMm, share: portal.share };
 }
 
 function requireRange(value: unknown, min: number, max: number, label: string): void {

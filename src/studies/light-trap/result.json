@@ -1,7 +1,7 @@
 {
     "study": "light-trap",
     "files": {
-        "study.ts": "fnv1a:04ea6452"
+        "study.ts": "fnv1a:991f64a2"
     },
     "params": {
         "apertureMm": 8,
@@ -20,6 +20,7 @@
         "receiverDistanceMm": 300,
         "receiverSizeMm": 400,
         "receiverBins": 128,
+        "neckPortal": 0,
         "photonBudgetM": 300,
         "seed": 1
     },
@@ -27,14 +28,14 @@
     "figures": [
         {
             "label": "Aperture efficiency (on the receiver)",
-            "value": 0.0058476730513177385,
-            "sigma": 9.049443527024531e-05,
+            "value": 0.005847673048563219,
+            "sigma": 9.049443527905692e-05,
             "unit": "%"
         },
         {
             "label": "Out of the trap (receiver + far field)",
-            "value": 0.0058476730513177385,
-            "sigma": 9.049443527024531e-05,
+            "value": 0.005847673048563219,
+            "sigma": 9.049443527905692e-05,
             "unit": "%"
         },
         {
@@ -45,26 +46,26 @@
         },
         {
             "label": "Centre illuminance",
-            "value": 6.828172102267494,
-            "sigma": 0.8298842810559083,
+            "value": 6.8281721123887165,
+            "sigma": 0.8298842809119061,
             "unit": "lx"
         },
         {
             "label": "Spot radius (50 % of centre)",
-            "value": 20.914063100507363,
+            "value": 20.914063098361005,
             "sigma": null,
             "unit": "mm"
         },
         {
             "label": "Penumbra width (90 \u2192 10 %)",
-            "value": 7.7458018194111276,
+            "value": 7.745801818597634,
             "sigma": null,
             "unit": "mm"
         },
         {
             "label": "Flux on receiver",
-            "value": 0.016285882050656418,
-            "sigma": 0.0002520287447876158,
+            "value": 0.016285882042985027,
+            "sigma": 0.00025202874481215635,
             "unit": "lm"
         },
         {

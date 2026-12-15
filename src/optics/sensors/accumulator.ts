@@ -13,7 +13,7 @@ export class TallyAccumulator {
     public readonly tally: Float64Array;
     /** Per atlas texel: ΣY². */
     public readonly tallySquared: Float64Array;
-    /** Per event kind: photon count, ΣY and ΣY² (interleaved by 3). */
+    /** Per event kind: photon count, ΣwY, Σ(wY)² and Σw (interleaved by 4). */
     public readonly events: Float64Array;
     public photons = 0;
 
@@ -21,7 +21,7 @@ export class TallyAccumulator {
         const texels = layout.width * layout.height;
         this.tally = new Float64Array(texels * 4);
         this.tallySquared = new Float64Array(texels);
-        this.events = new Float64Array(EVENT_COUNTER_SLOTS * 3);
+        this.events = new Float64Array(EVENT_COUNTER_SLOTS * 4);
     }
 
     /**
@@ -38,9 +38,9 @@ export class TallyAccumulator {
         for (let row = 0; row < COUNTER_ROWS; row++) {
             for (let slot = 0; slot < EVENT_COUNTER_SLOTS; slot++) {
                 const texel = (row * EVENT_COUNTER_SLOTS + slot) * 4;
-                this.events[slot * 3] += counters[texel];
-                this.events[slot * 3 + 1] += counters[texel + 1];
-                this.events[slot * 3 + 2] += counters[texel + 2];
+                for (let channel = 0; channel < 4; channel++) {
+                    this.events[slot * 4 + channel] += counters[texel + channel];
+                }
             }
         }
         this.photons += photons;

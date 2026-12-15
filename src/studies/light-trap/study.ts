@@ -1,4 +1,4 @@
-import { absorber, defineStudy, farField, farFieldReadout, filament, lambert, led, measure, pinnedScene, plane, planeReadout, planeSensor, type Vec3 } from 'implicit/study';
+import { absorber, defineStudy, farField, farFieldReadout, filament, lambert, led, measure, pinnedScene, plane, planeReadout, planeSensor, portal, type Vec3 } from 'implicit/study';
 
 // The light-trap benchmark (OPTICS-PLAN.md, Phase 1d): a source inside the
 // Light Trap scene, light leaving through the neck onto a receiver above,
@@ -35,6 +35,7 @@ export default defineStudy({
         receiverSizeMm: { default: 400, min: 20, max: 4000, step: 10, unit: 'mm', label: 'Receiver size', section: 'Receiver' },
         receiverBins: { default: 128, min: 32, max: 512, step: 16, label: 'Bins', section: 'Receiver' },
 
+        neckPortal: { default: 0, options: ['Off', 'On'], label: 'Aim at the neck', section: 'Trace', description: 'Portal sampling: half the photons leave aimed at the neck\'s opening, weighted so every figure stays unbiased. The figures beyond the neck converge many times faster.' },
         photonBudgetM: { default: 300, min: 1, max: 5000, step: 1, unit: 'M', label: 'Photon budget', section: 'Trace' },
         seed: { default: 1, min: 0, max: 100000, step: 1, label: 'Seed', section: 'Trace' },
     },
@@ -84,7 +85,12 @@ export default defineStudy({
                 }),
                 farField(),
             ],
-            trace: { maxBounces: white ? 32 : 1, photonBudget: params.photonBudgetM * 1e6, seed: params.seed },
+            trace: {
+                maxBounces: white ? 32 : 1,
+                photonBudget: params.photonBudgetM * 1e6,
+                seed: params.seed,
+                portal: params.neckPortal === 1 ? portal({ center: [0, top, 0], radiusMm: params.apertureMm / 2 + 0.5 }) : null,
+            },
         };
     },
 

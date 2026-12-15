@@ -92,7 +92,20 @@ uniform int uOptMaxBounces;
 uniform vec3 uOptWorldCenter;
 uniform float uOptWorldRadius;
 
+// Portal importance sampling: a share of the photons leave towards a sphere
+// (centre, radius) instead of by the cosine law, weighted by p_cos / p_mix.
+uniform vec4 uOptPortal;
+uniform float uOptPortalShare;        // 0: no portal
+
 layout(location = 0) out vec4 outEvent;
+layout(location = 1) out vec4 outWeight;  // x: the photon's weight (1 without a portal)
+
+float optWeight = 1.0;
+
+void optWriteEvent(vec4 event) {
+    outEvent = event;
+    outWeight = vec4(optWeight, 0.0, 0.0, 0.0);
+}
 
 // --- Random numbers: PCG hash, keyed on (seed, batch, photon) -------------
 
@@ -289,7 +302,7 @@ float optCoilHit(int e, vec3 ro, vec3 rd) {
     return OPT_INF;
 }
 
-void optEmitCoil(int e, out vec3 origin, out vec3 direction) {
+void optEmitCoil(int e, out vec3 origin, out vec3 normal) {
     OptCoil coil = optCoil(e);
     float R = coil.R;
     float r = coil.r;
@@ -315,7 +328,7 @@ void optEmitCoil(int e, out vec3 origin, out vec3 direction) {
     vec3 h = optHelixPoint(theta, coil);
     // Start just off the wire, so the coil's own march sees the photon leave.
     origin = coil.origin + coil.x * h.x + coil.y * h.y + coil.z * h.z + n * (r + 4.0 * OPT_COIL_EPS);
-    direction = optCosineDirection(n);
+    normal = n;
 }
 
 // --- The arc -----------------------------------------------------------------
@@ -372,7 +385,7 @@ float optArcHit(int e, vec3 ro, vec3 rd) {
     return OPT_INF;
 }
 
-void optEmitArc(int e, out vec3 origin, out vec3 direction) {
+void optEmitArc(int e, out vec3 origin, out vec3 normal) {
     vec3 u = uOptEmitterB[e].xyz;
     vec3 v = uOptEmitterN[e].xyz;
     vec3 w = cross(u, v);
@@ -395,37 +408,37 @@ void optEmitArc(int e, out vec3 origin, out vec3 direction) {
     vec3 n = radial * cos(phi) + w * sin(phi);
     // Start just off the wire, so the arc's own march sees the photon leave.
     origin = uOptEmitterA[e].xyz + radial * R + n * (r + 4.0 * OPT_COIL_EPS);
-    direction = optCosineDirection(n);
+    normal = n;
 }
 
-void optEmit(int e, out vec3 origin, out vec3 direction) {
+// Samples a point on emitter e, area-uniform, and its outward normal.
+void optEmit(int e, out vec3 origin, out vec3 normal) {
     int kind = optEmitterKind(e);
     vec3 a = uOptEmitterA[e].xyz;
     float radius = uOptEmitterA[e].w;
     if (kind == 3) {
-        optEmitCoil(e, origin, direction);
+        optEmitCoil(e, origin, normal);
         return;
     }
     if (kind == 4) {
-        optEmitArc(e, origin, direction);
+        optEmitArc(e, origin, normal);
         return;
     }
     if (kind == 1) {
         vec3 n = optSphereDirection();
         origin = a + n * radius;
-        direction = optCosineDirection(n);
+        normal = n;
         return;
     }
     if (kind == 2) {
         // Area-uniform on the disc, Lambertian about its front normal.
-        vec3 normal = uOptEmitterN[e].xyz;
+        normal = uOptEmitterN[e].xyz;
         vec3 t;
         vec3 b;
         optBasis(normal, t, b);
         float r = radius * sqrt(optRandom());
         float phi = 2.0 * OPT_PI * optRandom();
         origin = a + (t * cos(phi) + b * sin(phi)) * r;
-        direction = optCosineDirection(normal);
         return;
     }
     // Tube side, area-uniform; the end caps are negligible for a wire.
@@ -438,7 +451,7 @@ void optEmit(int e, out vec3 origin, out vec3 direction) {
     float phi = 2.0 * OPT_PI * optRandom();
     vec3 n = t * cos(phi) + b * sin(phi);
     origin = a + axis * along + n * radius;
-    direction = optCosineDirection(n);
+    normal = n;
 }
 
 // --- Analytic intersections --------------------------------------------------
@@ -562,6 +575,46 @@ float optEmittersHit(vec3 ro, vec3 rd, int convexSource) {
         }
     }
     return best;
+}
+
+// The emission direction: Lambertian about `normal`, or with a portal, a
+// mixture of that and a uniform cone towards the portal sphere. optWeight
+// becomes p_cos / p_mix, so every tally stays unbiased; a cone direction
+// behind the surface carries weight 0.
+vec3 optEmitDirection(vec3 origin, vec3 normal) {
+    if (uOptPortalShare <= 0.0) {
+        return optCosineDirection(normal);
+    }
+    vec3 toPortal = uOptPortal.xyz - origin;
+    float portalDistance = length(toPortal);
+    if (portalDistance <= uOptPortal.w) {
+        return optCosineDirection(normal);
+    }
+    vec3 axis = toPortal / portalDistance;
+    float sinMax = uOptPortal.w / portalDistance;
+    // 1 − cos θmax without cancellation, so a far, small portal keeps its precision.
+    float oneMinusCos = sinMax * sinMax / (1.0 + sqrt(max(0.0, 1.0 - sinMax * sinMax)));
+    vec3 direction;
+    if (optRandom() < uOptPortalShare) {
+        // Uniform in the cone's solid angle: 1 − cos θ uniform in [0, 1 − cos θmax].
+        float h = optRandom() * oneMinusCos;
+        float sinTheta = sqrt(max(0.0, h * (2.0 - h)));
+        float phi = 2.0 * OPT_PI * optRandom();
+        vec3 t;
+        vec3 b;
+        optBasis(axis, t, b);
+        direction = normalize(axis * (1.0 - h) + (t * cos(phi) + b * sin(phi)) * sinTheta);
+    } else {
+        direction = optCosineDirection(normal);
+    }
+    // Inside the cone by the sine of the angle to its axis (stable for narrow
+    // cones), with a hair of slack so a direction sampled on the rim counts.
+    bool inCone = dot(direction, axis) > 0.0 && length(cross(direction, axis)) <= sinMax * (1.0 + 1e-5);
+    float pCos = max(dot(direction, normal), 0.0) / OPT_PI;
+    float pCone = inCone ? 1.0 / (2.0 * OPT_PI * oneMinusCos) : 0.0;
+    float pMix = (1.0 - uOptPortalShare) * pCos + uOptPortalShare * pCone;
+    optWeight = pMix > 0.0 ? pCos / pMix : 0.0;
+    return direction;
 }
 
 float optWorldExit(vec3 ro, vec3 rd) {
@@ -726,8 +779,9 @@ void main() {
     int source = optPickEmitter();
     float lambda = optSampleWavelength(source);
     vec3 ro;
-    vec3 rd;
-    optEmit(source, ro, rd);
+    vec3 normal;
+    optEmit(source, ro, normal);
+    vec3 rd = optEmitDirection(ro, normal);
     int convexSource = optEmitterKind(source) >= 3 ? -1 : source;
 
     for (int bounce = 0; bounce <= uOptMaxBounces; bounce++) {
@@ -744,7 +798,7 @@ void main() {
         int body;
         float tBody = optTraceBodies(ro, rd, tLimit, body);
         if (tBody < 0.0) {
-            outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_LOST, -1), lambda);
+            optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_LOST, -1), lambda));
             return;
         }
 #if OPT_BODY_COUNT > 0
@@ -752,7 +806,7 @@ void main() {
             vec3 p = ro + rd * tBody;
             int material = uOptMaterial[body];
             if (material == 0 || optRandom() >= uOptReflectance[body]) {
-                outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_BODY, -1), lambda);
+                optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_BODY, -1), lambda));
                 return;
             }
             vec3 n = optBodyNormal(body, p);
@@ -763,15 +817,15 @@ void main() {
         }
 #endif
         if (tSensor <= tLimit && tSensor < OPT_INF) {
-            outEvent = vec4(uv, optEventCode(OPT_EVENT_SENSOR, sensor), lambda);
+            optWriteEvent(vec4(uv, optEventCode(OPT_EVENT_SENSOR, sensor), lambda));
             return;
         }
         if (tEmitter <= tLimit && tEmitter < OPT_INF) {
-            outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_EMITTER, -1), lambda);
+            optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_EMITTER, -1), lambda));
             return;
         }
-        outEvent = vec4(optFarFieldUv(rd), optEventCode(OPT_EVENT_ESCAPED, uOptFarFieldSensor), lambda);
+        optWriteEvent(vec4(optFarFieldUv(rd), optEventCode(OPT_EVENT_ESCAPED, uOptFarFieldSensor), lambda));
         return;
     }
-    outEvent = vec4(0.0, 0.0, optEventCode(OPT_EVENT_BOUNCES, -1), lambda);
+    optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_BOUNCES, -1), lambda));
 }

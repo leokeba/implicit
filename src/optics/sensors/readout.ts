@@ -93,21 +93,23 @@ export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emis
     const lumensPerY = photons > 0 ? (LUMENS_PER_WATT_AT_PEAK * emission.inBandW) / photons : 0;
 
     const events: EventShare[] = EVENT_KINDS.map((kind, slot) => {
-        const count = accumulator.events[slot * 3];
+        const count = accumulator.events[slot * 4];
+        // The share is weighted: with portal sampling it is Σw / N, not count / N.
+        const weight = accumulator.events[slot * 4 + 3];
         return {
             key: kind.key,
             label: kind.label,
             photons: count,
-            fraction: photons > 0 ? count / photons : 0,
-            lumens: lumensPerY * accumulator.events[slot * 3 + 1],
+            fraction: photons > 0 ? weight / photons : 0,
+            lumens: lumensPerY * accumulator.events[slot * 4 + 1],
         };
     });
     const accounted = events.reduce((total, share) => total + share.photons, 0);
     let sumY = 0;
     let sumY2 = 0;
     for (let slot = 0; slot < EVENT_KINDS.length; slot++) {
-        sumY += accumulator.events[slot * 3 + 1];
-        sumY2 += accumulator.events[slot * 3 + 2];
+        sumY += accumulator.events[slot * 4 + 1];
+        sumY2 += accumulator.events[slot * 4 + 2];
     }
 
     return {
@@ -125,7 +127,7 @@ export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emis
     };
 }
 
-/** The slot's bins as (ΣX, ΣY, ΣZ, count) and ΣY² per bin, row-major. */
+/** The slot's bins as (ΣwX, ΣwY, ΣwZ, Σw) and Σ(wY)² per bin, row-major (w = 1 without a portal). */
 function sliceSlot(accumulator: TallyAccumulator, slot: AtlasSlot): { tally: Float64Array; squared: Float64Array } {
     const bins = slot.width * slot.height;
     const tally = new Float64Array(bins * 4);
@@ -143,13 +145,13 @@ function sensorTotals(tally: Float64Array, squared: Float64Array, photons: numbe
     let sumX = 0;
     let sumY = 0;
     let sumZ = 0;
-    let count = 0;
+    let sumW = 0;
     let sumY2 = 0;
     for (let bin = 0; bin < squared.length; bin++) {
         sumX += tally[bin * 4];
         sumY += tally[bin * 4 + 1];
         sumZ += tally[bin * 4 + 2];
-        count += tally[bin * 4 + 3];
+        sumW += tally[bin * 4 + 3];
         sumY2 += squared[bin];
     }
     const wattsPerPhoton = photons > 0 ? emission.inBandW / photons : 0;
@@ -158,7 +160,7 @@ function sensorTotals(tally: Float64Array, squared: Float64Array, photons: numbe
         sumY,
         lumens: LUMENS_PER_WATT_AT_PEAK * wattsPerPhoton * sumY,
         lumensSigma: LUMENS_PER_WATT_AT_PEAK * wattsPerPhoton * standardError(sumY, sumY2, photons),
-        watts: wattsPerPhoton * count,
+        watts: wattsPerPhoton * sumW,
         chromaticity: xy,
         cct: xy ? correlatedColourTemperature(xy.x, xy.y) : null,
     };

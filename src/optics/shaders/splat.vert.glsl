@@ -5,11 +5,13 @@ precision highp sampler2D;
 
 // Splat pass: one point per photon, no vertex buffers. The point lands on
 // its sensor's bin in the atlas (uMode 0) or on its event kind's counter
-// (uMode 1), and additive float blending accumulates the channels there.
+// (uMode 1), and additive float blending accumulates the channels there,
+// each scaled by the photon's weight (1 unless a portal biased emission).
 
 #define OPT_MAX_SENSORS 8
 
 uniform sampler2D uEvents;
+uniform sampler2D uWeights;
 uniform int uGridWidth;
 uniform ivec2 uTargetSize;
 uniform int uMode;
@@ -49,6 +51,7 @@ void optHidePoint() {
 void main() {
     ivec2 texel = ivec2(gl_VertexID % uGridWidth, gl_VertexID / uGridWidth);
     vec4 event = texelFetch(uEvents, texel, 0);
+    float weight = texelFetch(uWeights, texel, 0).x;
     int code = int(event.z + 0.5);
     int kind = code % OPT_SENSOR_STRIDE;
     int sensor = code / OPT_SENSOR_STRIDE - 1;
@@ -59,7 +62,9 @@ void main() {
     if (uMode == 1) {
         // Spread over rows so no float32 texel sums a whole batch.
         cell = vec2(float(kind), float(gl_VertexID % uCounterRows));
-        vTally = vec4(1.0, xyz.y, xyz.y * xyz.y, 0.0);
+        // Count, ΣY, ΣY², Σw: the count closes the bookkeeping exactly, Σw estimates the share.
+        float y = xyz.y * weight;
+        vTally = vec4(1.0, y, y * y, weight);
         vTallySquared = vec4(0.0);
     } else {
         if (sensor < 0 || sensor >= uSensorCount) {
@@ -68,8 +73,8 @@ void main() {
         }
         vec4 slot = uSensorSlot[sensor];
         cell = slot.xy + clamp(floor(event.xy * slot.zw), vec2(0.0), slot.zw - 1.0);
-        vTally = vec4(xyz, 1.0);
-        vTallySquared = vec4(xyz.y * xyz.y, 0.0, 0.0, 0.0);
+        vTally = vec4(xyz * weight, weight);
+        vTallySquared = vec4(xyz.y * xyz.y * weight * weight, 0.0, 0.0, 0.0);
     }
     gl_Position = vec4((cell + 0.5) / vec2(uTargetSize) * 2.0 - 1.0, 0.0, 1.0);
 }

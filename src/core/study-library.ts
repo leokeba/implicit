@@ -34,7 +34,7 @@ export function mergeWithBundledStudies(workspace: StudyBundle[]): StudyBundle[]
         const base = merged.get(bundle.id);
         merged.set(bundle.id, { id: bundle.id, files: { ...(base?.files ?? {}), ...bundle.files } });
     }
-    return [...merged.values()].sort((left, right) => left.id.localeCompare(right.id));
+    return [...merged.values()].sort(byStudyId);
 }
 
 export class StudyLibrary implements StudyCatalog {
@@ -118,5 +118,10 @@ function collectBundles(modules: Record<string, string>): StudyBundle[] {
     }
     return [...byId.entries()]
         .map(([id, files]) => ({ id, files }))
-        .sort((left, right) => left.id.localeCompare(right.id));
+        .sort(byStudyId);
+}
+
+/** Numbers in ids sort by value, so validation-v10 follows validation-v9. */
+function byStudyId(left: StudyBundle, right: StudyBundle): number {
+    return left.id.localeCompare(right.id, 'en', { numeric: true });
 }

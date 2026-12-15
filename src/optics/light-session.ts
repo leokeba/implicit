@@ -602,6 +602,7 @@ export class LightSession {
                 : ['# bodies = none']),
             `# photons = ${this.state.readout.photons}`,
             `# seed = ${world.trace.seed}`,
+            `# portal = ${JSON.stringify(world.trace.portal)}`,
             ...world.emitters.map((emitter) => `# emitter = ${JSON.stringify(emitter)}`),
             `# emitted_in_band_w = ${this.emission?.inBandW ?? 0}`,
             `# emitted_lm = ${this.emission?.luminousLm ?? 0}`,

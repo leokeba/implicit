@@ -90,6 +90,8 @@ export class LightTracer {
     private readonly overlayBuffer: WebGLBuffer;
 
     private readonly events: FloatTarget;
+    /** Each photon's weight (x), from portal sampling; 1 without a portal. */
+    private readonly weights: FloatTarget;
     private readonly eventsFbo: WebGLFramebuffer;
     private readonly counters: FloatTarget;
     private readonly countersFbo: WebGLFramebuffer;
@@ -131,7 +133,8 @@ export class LightTracer {
         this.overlayUniforms = new UniformBinder(gl, this.overlayProgram);
 
         this.events = this.createFloatTarget(PHOTON_GRID, PHOTON_GRID);
-        this.eventsFbo = this.createFramebuffer([this.events]);
+        this.weights = this.createFloatTarget(PHOTON_GRID, PHOTON_GRID);
+        this.eventsFbo = this.createFramebuffer([this.events, this.weights]);
         this.counters = this.createFloatTarget(EVENT_COUNTER_SLOTS, COUNTER_ROWS);
         this.countersFbo = this.createFramebuffer([this.counters]);
 
@@ -293,7 +296,11 @@ export class LightTracer {
             // Splat: one point per photon into the atlas, then the counters.
             gl.useProgram(this.splatProgram);
             gl.bindTexture(gl.TEXTURE_2D, this.events.texture);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, this.weights.texture);
+            gl.activeTexture(gl.TEXTURE0);
             this.splatUniforms.set1i('uEvents', 0);
+            this.splatUniforms.set1i('uWeights', 1);
             this.splatUniforms.set1i('uGridWidth', PHOTON_GRID);
             gl.enable(gl.BLEND);
             gl.blendEquation(gl.FUNC_ADD);
@@ -335,6 +342,9 @@ export class LightTracer {
         uniforms.set1i('uOptBandBins', BAND_BINS);
 
         uniforms.set1i('uOptEmitterCount', emitters.length);
+        const { portal } = trace;
+        uniforms.set4f('uOptPortal', portal?.center[0] ?? 0, portal?.center[1] ?? 0, portal?.center[2] ?? 0, portal?.radiusMm ?? 0);
+        uniforms.set1f('uOptPortalShare', portal?.share ?? 0);
         const packed = packEmitters(emitters, frame.emitterInBandW);
         uniforms.set4fv('uOptEmitterA[0]', packed.a);
         uniforms.set4fv('uOptEmitterB[0]', packed.b);
@@ -596,7 +606,7 @@ export class LightTracer {
         gl.deleteProgram(this.splatProgram);
         gl.deleteProgram(this.overlayProgram);
         this.releaseAtlas();
-        for (const target of [this.events, this.counters]) {
+        for (const target of [this.events, this.weights, this.counters]) {
             gl.deleteTexture(target.texture);
         }
         gl.deleteFramebuffer(this.eventsFbo);

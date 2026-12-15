@@ -259,13 +259,13 @@ Each body has one material in v1. Per-region materials come later, through an op
 | 3 | `glossy({ reflectance, roughness })` | microfacet reflector |
 | 4 | `dielectric({ ior, cauchyB })`, `medium({ sigmaA, sigmaS, g })` | refraction with dispersion; homogeneous volumes (haze, frosted solids) |
 
-Scattering is analog: a photon survives with probability equal to the albedo at its wavelength, and its weight never changes. That keeps every photon at equal weight, which keeps variance estimates simple (section 4.8).
+Scattering is analog: a photon survives with probability equal to the albedo at its wavelength, and its weight never changes. Only emission can set a weight other than 1, when a study declares a portal (Phase 3); the tallies carry Σw and Σ(wY)², so the variance estimates of section 4.8 hold either way.
 
 **Optical data for printed materials** is measured, not guessed: Phase 2 defines a calibration protocol. The measured values live as `optical-materials/<id>.json`. Linking them from filament presets (an optional `optical` block, so a scene's filament selects its optics) is a later gap to close, once there are a few measured materials.
 
 ### 4.8 Sensors and estimators
 
-Every photon leaves the emitter carrying weight 1 and one wavelength λ, sampled ∝ the emitter's spectral flux. With `N` photons emitted from total in-band flux `Φ`, each represents `Φ / N` watts at its wavelength.
+Every photon leaves the emitter carrying weight 1 (or `p_cos / p_mix` under portal sampling) and one wavelength λ, sampled ∝ the emitter's spectral flux. With `N` photons emitted from total in-band flux `Φ`, each represents `Φ / N` watts at its wavelength.
 
 | Sensor | Bins | Readout per bin |
 | --- | --- | --- |
@@ -479,10 +479,17 @@ Still open: in the viewport, a study without a followed scene still shades the o
 ### Result records (done, 2026-12-15)
 
 - **Download JSON** writes the run as a record (`optics/study/record.ts`): study id, each source file's fnv1a hash, the resolved params, the photon count, and every figure the run reports, each with its σ when it has one: `results()`, the measured side of `checks()`, the flux on each sensor, the share of each event kind (binomial σ) and the emitted lumens.
-- **`studies/<id>/result.json`**: committed next to `study.ts` (the study file patterns admit exactly that name; it is not hashed as a source), it is compared with the live run in the panel's *Committed result* section: each figure's deviation in combined σ (matches within 3σ), or its relative difference when it has no σ (within 1 %); the files changed since and the params that differ, with *Use its params*. The verdict waits for the record's photon count. `studies/light-trap/result.json` is the first: rerun on the same machine, every figure matches to the digit (the RNG is keyed on seed, batch and photon).
+- **`studies/<id>/result.json`**: committed next to `study.ts` (the study file patterns admit exactly that name; it is not hashed as a source), it is compared with the live run in the panel's *Committed result* section: each figure's deviation in combined σ (matches within 3σ), or its relative difference when it has no σ (within 1 %); the files changed since and the params that differ, with *Use its params*. The verdict waits for the record's photon count. `studies/light-trap/result.json` is the first: rerun on the same machine, every figure matches to about 1e-9 (the RNG is keyed on seed, batch and photon; only the float32 sums between folds, whose timing varies, differ).
 - **Download PNG**: the receiver map as shown (scale, ramp), each bin scaled to whole pixels at least 1024 wide; the file name carries the scale and the peak lux.
 - Not in the record yet (section 4.12): the traced geometry modules in full, the git commit.
 - **Line profile:** drag across the receiver map for the illuminance along that line, two samples per bin crossed, with a ±σ band and a readout under the pointer (`sensors/profile.ts`, `LineProfilePlot.svelte`); a click clears it. Studies get the same function as `measure.lineProfile(readout, sensor, fromMm, toMm)`. Phase 1 has nothing left open beyond the items listed under L2/L3.
+
+### Portal importance sampling (done, 2026-12-15)
+
+- **`trace.portal = portal({ center, radiusMm, share })`** (`PortalSpec` in `TraceSettings`): each photon leaves aimed at the sphere with probability `share` (uniform in the cone it subtends from the emission point; `1 − cos θmax` computed without cancellation, the cone test by the sine of the angle), else by the emitter's cosine law, and carries `w = p_cos / ((1 − share) p_cos + share p_cone)`: at most `1 / (1 − share)`, 0 for a cone direction behind the surface. The emitters now return a point and its normal, and `optEmitDirection` picks the direction; without a portal it draws exactly what it drew before, so earlier results are unchanged.
+- **Weighted tallies:** the trace pass writes the weight to a second target; the splat scales the atlas channels by w (ΣwX, ΣwY, ΣwZ, Σw, Σ(wY)²) and the counters keep the unweighted count beside ΣwY, Σ(wY)² and Σw. The count still closes the bookkeeping exactly; event shares are Σw / N.
+- **V10:** V3's screen with a 5 mm hole 100 mm below the source, half the photons aimed at it: hole flux −1.9σ, centre illuminance +1.4σ, weighted total against emitted flux +0.1σ; about 72× less variance on the hole flux than analog sampling. **light-trap** gains *Aim at the neck*: the default coil's aperture efficiency becomes 0.00594 % ± 0.0000053 % (analog 0.00585 % ± 0.00009 %, 1.0σ apart), σ 17× smaller at the same photon count.
+- Not done: the overlay does not draw the portal; one portal per world.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
@@ -552,7 +559,7 @@ Each item is added when a study needs it:
 - **Wavefront tracer** (section 4.9), so that:
   - `slice` sensors (cross-sections) work
   - photons can register on several sensors
-- **Portal importance sampling:** emission biased toward declared apertures, with weight correction. This brings back efficiency when most photons die inside the enclosure.
+- **Portal importance sampling** (done, below): emission biased toward declared apertures, with weight correction. This brings back efficiency when most photons die inside the enclosure.
 - **IES LM-63 / EULUMDAT export.**
 - **Heat-load sensor:** extended-band absorbed power per body surface (W/m²). This answers "will this bulb soften this PETG shade?".
 - **Spectral tungsten emissivity, glossy material, measured LED SPDs** from the workspace.
@@ -586,6 +593,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V7 | Coiled filament alone, a tight and a loose coil | share of its light caught by its own turns, against an independent CPU Monte Carlo (`scripts/coil-reference.mjs`); a straight wire catches none, so the coil always gives out less |
 | V8 | Grey-body sphere plus an upward LED grid far to its side, far field | lower hemisphere `Φ_sphere / 2`, upper `Φ_sphere / 2 + Φ_grid`: the flux-proportional emitter choice and per-emitter spectra |
 | V9 | Bent filament alone, a hairpin and a half ring | share of its light caught by the wire itself, against an independent CPU Monte Carlo (`scripts/arc-reference.mjs`) |
+| V10 | V3's screen with a small, far hole, half the photons aimed at it by a portal | the same closed forms for the hole flux and centre illuminance, and the weighted total equal to the emitted flux |
 
 Beyond the suite:
 

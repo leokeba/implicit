@@ -158,6 +158,21 @@ export interface TraceSettings {
     /** Stop refining after this many photons. */
     photonBudget: number;
     seed: number;
+    /** Aim a share of the emitted photons at this sphere (OPTICS-PLAN.md Phase 3); null: none. */
+    portal: PortalSpec | null;
+}
+
+/**
+ * Portal importance sampling: each photon leaves towards the sphere with
+ * probability `share` (uniform in the cone it subtends), else by the
+ * emitter's cosine law, and carries the weight p_cos / p_mix. Unbiased for
+ * any sphere; efficient when the sphere covers the opening light escapes by.
+ */
+export interface PortalSpec {
+    center: Vec3;
+    radiusMm: number;
+    /** Share of the photons aimed at the portal, 0 < share < 1. */
+    share: number;
 }
 
 /** Atlas width × height of a sensor's bins: u × v for planes, C × γ for the far field. */
