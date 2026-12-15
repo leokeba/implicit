@@ -16,12 +16,12 @@ export default defineStudy({
 
     build({ params }) {
         return {
-            emitter: sphereSource({
+            emitters: [sphereSource({
                 center: [0, 0, 0],
                 radiusMm: 1,
                 spectrum: params.spectrum === 1 ? whiteLed(Math.max(2200, params.temperatureK)) : planck(params.temperatureK),
                 power: { electricalW: 25, radiatedFraction: 0.9 },
-            }),
+            })],
             sensors: [farField()],
             trace: { photonBudget: params.photonBudgetM * 1e6, seed: params.seed },
         };

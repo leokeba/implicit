@@ -4,7 +4,8 @@ precision highp int;
 precision highp sampler2D;
 
 // Trace pass (OPTICS-PLAN.md section 4.9): one fragment is one photon. It
-// leaves the emitter with one wavelength, bounces off the body up to
+// leaves one of the emitters (chosen ∝ its in-band flux) with one wavelength
+// from that emitter's spectrum, bounces off the body up to
 // uOptMaxBounces times and ends in exactly one terminal event, written as
 // (sensor u, sensor v, event code, wavelength in nm). The code packs the
 // event kind and the sensor: kind + 16 · (sensor index + 1), 0 for none.
@@ -12,7 +13,7 @@ precision highp sampler2D;
 // Everything is in millimetres, y up. The bodies (the followed scene, a
 // study's own GLSL) are sphere-traced together through the minimum of their
 // fields; the composer prefixes each module's globals and generates
-// optModuleField(body, p). The emitter, the sensor planes and the world
+// optModuleField(body, p). The emitters, the sensor planes and the world
 // boundary are intersected analytically. A photon crossing the boundary
 // lands on the far-field sensor, when the world has one, binned by its
 // direction in C-γ: u = C / 360° from +X towards +Z, v = γ / 180° from −Y.
@@ -36,22 +37,22 @@ const float OPT_SENSOR_STRIDE = 16.0;
 const float OPT_COIL_EPS = 1e-4;   // mm, hit tolerance on the coil's wire
 const int OPT_COIL_STEPS = 160;
 #define OPT_MAX_PLANES 4
+#define OPT_MAX_EMITTERS 16
 
 uniform int uOptSeed;
 uniform int uOptBatch;
 uniform int uOptGridWidth;
 
-uniform sampler2D uOptSpectrumCdf;    // BAND_BINS + 1 texels, R32F
+uniform sampler2D uOptSpectrumCdf;    // (BAND_BINS + 1) × OPT_MAX_EMITTERS, R32F: one row per emitter
 uniform float uOptBandMinNm;
 uniform int uOptBandBins;
 
-uniform int uOptEmitterKind;          // 0 tube, 1 sphere, 2 disc, 3 coil
-uniform vec3 uOptEmitterA;            // tube or coil axis start, or sphere / disc centre
-uniform vec3 uOptEmitterB;            // tube or coil axis end
-uniform vec3 uOptEmitterNormal;       // disc front
-uniform float uOptEmitterRadius;      // wire, sphere or disc radius
-uniform float uOptCoilRadius;         // coil: radius of the wire's centreline
-uniform float uOptCoilPitch;          // coil: axial advance per turn
+// Per emitter, packed four vec4s each.
+uniform int uOptEmitterCount;
+uniform vec4 uOptEmitterA[OPT_MAX_EMITTERS];     // xyz: tube or coil axis start, or sphere / disc centre; w: wire, sphere or disc radius
+uniform vec4 uOptEmitterB[OPT_MAX_EMITTERS];     // xyz: tube or coil axis end; w: coil, radius of the wire's centreline
+uniform vec4 uOptEmitterN[OPT_MAX_EMITTERS];     // xyz: disc front; w: coil, axial advance per turn
+uniform vec4 uOptEmitterInfo[OPT_MAX_EMITTERS];  // x: kind (0 tube, 1 sphere, 2 disc, 3 coil); y: cumulative share of the flux
 
 uniform int uOptPlaneCount;
 uniform int uOptPlaneSensor[OPT_MAX_PLANES];  // index in the world's sensors
@@ -137,23 +138,41 @@ vec3 optSphereDirection() {
     return vec3(r * cos(phi), r * sin(phi), z);
 }
 
-float optSampleWavelength() {
+float optSampleWavelength(int e) {
     // Inverse CDF over 1 nm bins, uniform within a bin.
     float u = optRandom();
     int lo = 0;
     int hi = uOptBandBins;
     while (hi - lo > 1) {
         int mid = (lo + hi) / 2;
-        if (texelFetch(uOptSpectrumCdf, ivec2(mid, 0), 0).r <= u) {
+        if (texelFetch(uOptSpectrumCdf, ivec2(mid, e), 0).r <= u) {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    float c0 = texelFetch(uOptSpectrumCdf, ivec2(lo, 0), 0).r;
-    float c1 = texelFetch(uOptSpectrumCdf, ivec2(lo + 1, 0), 0).r;
+    float c0 = texelFetch(uOptSpectrumCdf, ivec2(lo, e), 0).r;
+    float c1 = texelFetch(uOptSpectrumCdf, ivec2(lo + 1, e), 0).r;
     float f = c1 > c0 ? clamp((u - c0) / (c1 - c0), 0.0, 1.0) : 0.5;
     return uOptBandMinNm + float(lo) + f;
+}
+
+int optEmitterKind(int e) {
+    return int(uOptEmitterInfo[e].x + 0.5);
+}
+
+// The emitter a photon leaves: drawn ∝ in-band flux, without a draw when there is only one.
+int optPickEmitter() {
+    if (uOptEmitterCount <= 1) {
+        return 0;
+    }
+    float u = optRandom();
+    for (int e = 0; e < OPT_MAX_EMITTERS; e++) {
+        if (e >= uOptEmitterCount - 1 || u < uOptEmitterInfo[e].y) {
+            return e;
+        }
+    }
+    return 0;
 }
 
 // --- The coil ----------------------------------------------------------------
@@ -161,34 +180,40 @@ float optSampleWavelength() {
 // c = pitch / 2π, for θ from 0 to θmax = 2π · axis length / pitch.
 
 struct OptCoil {
+    vec3 origin;
     vec3 x;
     vec3 y;
     vec3 z;
     float axisLength;
     float thetaMax;
     float c;
+    float R;   // radius of the wire's centreline
+    float r;   // wire radius
 };
 
-OptCoil optCoil() {
+OptCoil optCoil(int e) {
     OptCoil coil;
-    vec3 axis = uOptEmitterB - uOptEmitterA;
+    coil.origin = uOptEmitterA[e].xyz;
+    vec3 axis = uOptEmitterB[e].xyz - coil.origin;
     coil.axisLength = length(axis);
     coil.z = axis / coil.axisLength;
     optBasis(coil.z, coil.x, coil.y);
-    coil.c = uOptCoilPitch / (2.0 * OPT_PI);
+    coil.c = uOptEmitterN[e].w / (2.0 * OPT_PI);
     coil.thetaMax = coil.axisLength / coil.c;
+    coil.R = uOptEmitterB[e].w;
+    coil.r = uOptEmitterA[e].w;
     return coil;
 }
 
-vec3 optHelixPoint(float theta, float c) {
-    return vec3(uOptCoilRadius * cos(theta), uOptCoilRadius * sin(theta), c * theta);
+vec3 optHelixPoint(float theta, OptCoil coil) {
+    return vec3(coil.R * cos(theta), coil.R * sin(theta), coil.c * theta);
 }
 
 // Distance from q (coil frame) to the centreline: Newton on |q − h(θ)|²
 // from the three turns nearest q's height; θ is clamped, so the wire ends
 // are rounded.
 float optHelixDistance(vec3 q, OptCoil coil) {
-    float R = uOptCoilRadius;
+    float R = coil.R;
     float c = coil.c;
     float phi = atan(q.y, q.x);
     float k0 = floor((q.z / c - phi) / (2.0 * OPT_PI) + 0.5);
@@ -196,26 +221,26 @@ float optHelixDistance(vec3 q, OptCoil coil) {
     for (int dk = -1; dk <= 1; dk++) {
         float theta = clamp(phi + 2.0 * OPT_PI * (k0 + float(dk)), 0.0, coil.thetaMax);
         for (int i = 0; i < 3; i++) {
-            vec3 e = q - optHelixPoint(theta, c);
+            vec3 e = q - optHelixPoint(theta, coil);
             vec3 d1 = vec3(-R * sin(theta), R * cos(theta), c);
             vec3 d2 = vec3(-R * cos(theta), -R * sin(theta), 0.0);
             float g = -dot(e, d1);
             float gp = dot(d1, d1) - dot(e, d2);
             theta = clamp(theta - clamp(g / max(gp, 1e-12), -1.5, 1.5), 0.0, coil.thetaMax);
         }
-        best = min(best, length(q - optHelixPoint(theta, c)));
+        best = min(best, length(q - optHelixPoint(theta, coil)));
     }
     return best;
 }
 
 // Marches the wire inside the coil's bounding cylinder.
-float optCoilHit(vec3 ro, vec3 rd) {
-    OptCoil coil = optCoil();
-    vec3 q = ro - uOptEmitterA;
+float optCoilHit(int e, vec3 ro, vec3 rd) {
+    OptCoil coil = optCoil(e);
+    vec3 q = ro - coil.origin;
     vec3 o = vec3(dot(q, coil.x), dot(q, coil.y), dot(q, coil.z));
     vec3 d = vec3(dot(rd, coil.x), dot(rd, coil.y), dot(rd, coil.z));
-    float r = uOptEmitterRadius;
-    float bound = uOptCoilRadius + r + 2.0 * OPT_COIL_EPS;
+    float r = coil.r;
+    float bound = coil.R + r + 2.0 * OPT_COIL_EPS;
     float t0 = -OPT_INF;
     float t1 = OPT_INF;
     float a = d.x * d.x + d.y * d.y;
@@ -264,10 +289,10 @@ float optCoilHit(vec3 ro, vec3 rd) {
     return OPT_INF;
 }
 
-void optEmitCoil(out vec3 origin, out vec3 direction) {
-    OptCoil coil = optCoil();
-    float R = uOptCoilRadius;
-    float r = uOptEmitterRadius;
+void optEmitCoil(int e, out vec3 origin, out vec3 direction) {
+    OptCoil coil = optCoil(e);
+    float R = coil.R;
+    float r = coil.r;
     // Area-uniform on the tube: its area element is r (1 − κ r cos φ) per
     // unit length, φ measured from the principal normal (towards the axis),
     // κ = R / (R² + c²). Rejection keeps the inside of each turn from being
@@ -287,36 +312,40 @@ void optEmitCoil(out vec3 origin, out vec3 direction) {
     vec3 binormal = cross(tangent, principal);
     vec3 nLocal = principal * cos(phi) + binormal * sin(phi);
     vec3 n = coil.x * nLocal.x + coil.y * nLocal.y + coil.z * nLocal.z;
-    vec3 h = optHelixPoint(theta, coil.c);
+    vec3 h = optHelixPoint(theta, coil);
     // Start just off the wire, so the coil's own march sees the photon leave.
-    origin = uOptEmitterA + coil.x * h.x + coil.y * h.y + coil.z * h.z + n * (r + 4.0 * OPT_COIL_EPS);
+    origin = coil.origin + coil.x * h.x + coil.y * h.y + coil.z * h.z + n * (r + 4.0 * OPT_COIL_EPS);
     direction = optCosineDirection(n);
 }
 
-void optEmit(out vec3 origin, out vec3 direction) {
-    if (uOptEmitterKind == 3) {
-        optEmitCoil(origin, direction);
+void optEmit(int e, out vec3 origin, out vec3 direction) {
+    int kind = optEmitterKind(e);
+    vec3 a = uOptEmitterA[e].xyz;
+    float radius = uOptEmitterA[e].w;
+    if (kind == 3) {
+        optEmitCoil(e, origin, direction);
         return;
     }
-    if (uOptEmitterKind == 1) {
+    if (kind == 1) {
         vec3 n = optSphereDirection();
-        origin = uOptEmitterA + n * uOptEmitterRadius;
+        origin = a + n * radius;
         direction = optCosineDirection(n);
         return;
     }
-    if (uOptEmitterKind == 2) {
+    if (kind == 2) {
         // Area-uniform on the disc, Lambertian about its front normal.
+        vec3 normal = uOptEmitterN[e].xyz;
         vec3 t;
         vec3 b;
-        optBasis(uOptEmitterNormal, t, b);
-        float r = uOptEmitterRadius * sqrt(optRandom());
+        optBasis(normal, t, b);
+        float r = radius * sqrt(optRandom());
         float phi = 2.0 * OPT_PI * optRandom();
-        origin = uOptEmitterA + (t * cos(phi) + b * sin(phi)) * r;
-        direction = optCosineDirection(uOptEmitterNormal);
+        origin = a + (t * cos(phi) + b * sin(phi)) * r;
+        direction = optCosineDirection(normal);
         return;
     }
     // Tube side, area-uniform; the end caps are negligible for a wire.
-    vec3 axis = uOptEmitterB - uOptEmitterA;
+    vec3 axis = uOptEmitterB[e].xyz - a;
     vec3 w = normalize(axis);
     vec3 t;
     vec3 b;
@@ -324,7 +353,7 @@ void optEmit(out vec3 origin, out vec3 direction) {
     float along = optRandom();
     float phi = 2.0 * OPT_PI * optRandom();
     vec3 n = t * cos(phi) + b * sin(phi);
-    origin = uOptEmitterA + axis * along + n * uOptEmitterRadius;
+    origin = a + axis * along + n * radius;
     direction = optCosineDirection(n);
 }
 
@@ -371,24 +400,28 @@ float optEventCode(float kind, int sensor) {
     return kind + OPT_SENSOR_STRIDE * float(sensor + 1);
 }
 
-float optEmitterHit(vec3 ro, vec3 rd) {
-    if (uOptEmitterKind == 3) {
-        return optCoilHit(ro, rd);
+float optEmitterHit(int e, vec3 ro, vec3 rd) {
+    int kind = optEmitterKind(e);
+    vec3 ea = uOptEmitterA[e].xyz;
+    float radius = uOptEmitterA[e].w;
+    if (kind == 3) {
+        return optCoilHit(e, ro, rd);
     }
-    if (uOptEmitterKind == 2) {
+    if (kind == 2) {
         // The disc is opaque from both sides.
-        float denom = dot(rd, uOptEmitterNormal);
+        vec3 normal = uOptEmitterN[e].xyz;
+        float denom = dot(rd, normal);
         if (abs(denom) < 1e-9) {
             return OPT_INF;
         }
-        float t = dot(uOptEmitterA - ro, uOptEmitterNormal) / denom;
-        vec3 local = ro + rd * t - uOptEmitterA;
-        return t > OPT_RAY_EPS && dot(local, local) <= uOptEmitterRadius * uOptEmitterRadius ? t : OPT_INF;
+        float t = dot(ea - ro, normal) / denom;
+        vec3 local = ro + rd * t - ea;
+        return t > OPT_RAY_EPS && dot(local, local) <= radius * radius ? t : OPT_INF;
     }
-    if (uOptEmitterKind == 1) {
-        vec3 oc = ro - uOptEmitterA;
+    if (kind == 1) {
+        vec3 oc = ro - ea;
         float b = dot(oc, rd);
-        float c = dot(oc, oc) - uOptEmitterRadius * uOptEmitterRadius;
+        float c = dot(oc, oc) - radius * radius;
         float h = b * b - c;
         if (h < 0.0) {
             return OPT_INF;
@@ -397,14 +430,15 @@ float optEmitterHit(vec3 ro, vec3 rd) {
         return t > OPT_RAY_EPS ? t : OPT_INF;
     }
     // Capsule (Quilez): the wire with rounded ends.
-    vec3 ba = uOptEmitterB - uOptEmitterA;
-    vec3 oa = ro - uOptEmitterA;
+    vec3 eb = uOptEmitterB[e].xyz;
+    vec3 ba = eb - ea;
+    vec3 oa = ro - ea;
     float baba = dot(ba, ba);
     float bard = dot(ba, rd);
     float baoa = dot(ba, oa);
     float rdoa = dot(rd, oa);
     float oaoa = dot(oa, oa);
-    float r = uOptEmitterRadius;
+    float r = radius;
     float a = baba - bard * bard;
     float b = baba * rdoa - baoa * bard;
     float c = baba * oaoa - baoa * baoa - r * r * baba;
@@ -415,7 +449,7 @@ float optEmitterHit(vec3 ro, vec3 rd) {
         if (y > 0.0 && y < baba) {
             return t > OPT_RAY_EPS ? t : OPT_INF;
         }
-        vec3 oc = (y <= 0.0) ? oa : ro - uOptEmitterB;
+        vec3 oc = (y <= 0.0) ? oa : ro - eb;
         b = dot(rd, oc);
         c = dot(oc, oc) - r * r;
         h = b * b - c;
@@ -425,6 +459,22 @@ float optEmitterHit(vec3 ro, vec3 rd) {
         }
     }
     return OPT_INF;
+}
+
+// The nearest emitter hit. `convexSource` is the emitter the photon just left
+// when that one is convex (a tube, sphere or disc cannot be re-hit straight
+// away); -1 otherwise, since a coil's other turns can.
+float optEmittersHit(vec3 ro, vec3 rd, int convexSource) {
+    float best = OPT_INF;
+    for (int e = 0; e < OPT_MAX_EMITTERS; e++) {
+        if (e >= uOptEmitterCount) {
+            break;
+        }
+        if (e != convexSource) {
+            best = min(best, optEmitterHit(e, ro, rd));
+        }
+    }
+    return best;
 }
 
 float optWorldExit(vec3 ro, vec3 rd) {
@@ -586,19 +636,21 @@ void main() {
     uint photon = uint(texel.y * uOptGridWidth + texel.x);
     optState = optPcg(uint(uOptSeed) ^ optPcg(uint(uOptBatch) ^ optPcg(photon)));
 
-    float lambda = optSampleWavelength();
+    int source = optPickEmitter();
+    float lambda = optSampleWavelength(source);
     vec3 ro;
     vec3 rd;
-    optEmit(ro, rd);
+    optEmit(source, ro, rd);
+    int convexSource = optEmitterKind(source) == 3 ? -1 : source;
 
     for (int bounce = 0; bounce <= uOptMaxBounces; bounce++) {
         vec2 uv;
         int sensor;
         float tSensor = optSensorHit(ro, rd, uv, sensor);
-        // A photon leaving the tube, the sphere or the disc cannot re-hit it
-        // straight away (they are convex); one leaving a coil can hit
-        // another turn. Later segments can always hit the emitter.
-        float tEmitter = bounce == 0 && uOptEmitterKind != 3 ? OPT_INF : optEmitterHit(ro, rd);
+        // A photon leaving a tube, sphere or disc cannot re-hit it straight
+        // away (they are convex); one leaving a coil can hit another turn.
+        // Later segments can hit any emitter.
+        float tEmitter = optEmittersHit(ro, rd, bounce == 0 ? convexSource : -1);
         float tWorld = optWorldExit(ro, rd);
         float tLimit = min(min(tSensor, tEmitter), tWorld);
 

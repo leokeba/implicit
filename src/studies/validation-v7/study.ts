@@ -25,7 +25,7 @@ export default defineStudy({
     build({ params }) {
         const coil = COILS[params.coil];
         return {
-            emitter: filament.helix({
+            emitters: [filament.helix({
                 from: [0, -coil.lengthMm / 2, 0],
                 to: [0, coil.lengthMm / 2, 0],
                 wireDiameterMm: coil.wireDiameterMm,
@@ -33,7 +33,7 @@ export default defineStudy({
                 pitchMm: coil.pitchMm,
                 temperatureK: 2700,
                 power: { electricalW: 25, radiatedFraction: 0.9 },
-            }),
+            })],
             sensors: [farField()],
             trace: { photonBudget: params.photonBudgetM * 1e6, seed: params.seed },
         };

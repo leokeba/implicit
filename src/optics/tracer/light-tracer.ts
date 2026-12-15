@@ -25,7 +25,7 @@ import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName } from '../world/compose';
-import type { LightWorld, PlaneSensorSpec } from '../world/types';
+import { MAX_EMITTERS, type EmitterSpec, type LightWorld, type PlaneSensorSpec } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -45,6 +45,8 @@ export interface TraceFrame {
     bodiesBounds: GeometryBounds | null;
     worldCenter: Vec3;
     worldRadius: number;
+    /** Per emitter, in the world's order: its in-band flux, W; photons are shared out in proportion. */
+    emitterInBandW: number[];
 }
 
 /** What the overlay needs from the viewport camera (core's CameraState fits). */
@@ -136,7 +138,7 @@ export class LightTracer {
         this.spectrumTexture = requireObject(gl.createTexture(), 'texture');
         gl.bindTexture(gl.TEXTURE_2D, this.spectrumTexture);
         setNearest(gl);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, BAND_BINS + 1, 1, 0, gl.RED, gl.FLOAT, new Float32Array(BAND_BINS + 1));
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, BAND_BINS + 1, MAX_EMITTERS, 0, gl.RED, gl.FLOAT, new Float32Array((BAND_BINS + 1) * MAX_EMITTERS));
 
         this.mapTexture = requireObject(gl.createTexture(), 'texture');
         gl.bindTexture(gl.TEXTURE_2D, this.mapTexture);
@@ -214,10 +216,13 @@ export class LightTracer {
 
     // --- State ------------------------------------------------------------------
 
-    public setSpectrum(cdf: Float32Array): void {
+    /** One wavelength CDF per emitter, in the world's order. */
+    public setSpectra(cdfs: Float32Array[]): void {
         const gl = this.gl;
         gl.bindTexture(gl.TEXTURE_2D, this.spectrumTexture);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cdf.length, 1, gl.RED, gl.FLOAT, cdf);
+        cdfs.forEach((cdf, row) => {
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, cdf.length, 1, gl.RED, gl.FLOAT, cdf);
+        });
     }
 
     /** (Re)allocates the sensor atlas when its size changes. Clears it either way. */
@@ -321,7 +326,7 @@ export class LightTracer {
 
     private bindTraceUniforms(uniforms: UniformBinder, frame: TraceFrame): void {
         const { world, bodies } = frame;
-        const { emitter, trace } = world;
+        const { emitters, trace } = world;
 
         uniforms.set1i('uOptSeed', trace.seed);
         uniforms.set1i('uOptGridWidth', PHOTON_GRID);
@@ -329,27 +334,12 @@ export class LightTracer {
         uniforms.set1f('uOptBandMinNm', BAND_MIN_NM);
         uniforms.set1i('uOptBandBins', BAND_BINS);
 
-        if (emitter.kind === 'tube') {
-            uniforms.set1i('uOptEmitterKind', 0);
-            uniforms.set3f('uOptEmitterA', ...emitter.a);
-            uniforms.set3f('uOptEmitterB', ...emitter.b);
-        } else if (emitter.kind === 'helix') {
-            uniforms.set1i('uOptEmitterKind', 3);
-            uniforms.set3f('uOptEmitterA', ...emitter.a);
-            uniforms.set3f('uOptEmitterB', ...emitter.b);
-            uniforms.set1f('uOptCoilRadius', emitter.coilRadiusMm);
-            uniforms.set1f('uOptCoilPitch', emitter.pitchMm);
-        } else if (emitter.kind === 'sphere') {
-            uniforms.set1i('uOptEmitterKind', 1);
-            uniforms.set3f('uOptEmitterA', ...emitter.center);
-            uniforms.set3f('uOptEmitterB', ...emitter.center);
-        } else {
-            uniforms.set1i('uOptEmitterKind', 2);
-            uniforms.set3f('uOptEmitterA', ...emitter.center);
-            uniforms.set3f('uOptEmitterB', ...emitter.center);
-            uniforms.set3f('uOptEmitterNormal', ...emitter.normal);
-        }
-        uniforms.set1f('uOptEmitterRadius', emitter.radiusMm);
+        uniforms.set1i('uOptEmitterCount', emitters.length);
+        const packed = packEmitters(emitters, frame.emitterInBandW);
+        uniforms.set4fv('uOptEmitterA[0]', packed.a);
+        uniforms.set4fv('uOptEmitterB[0]', packed.b);
+        uniforms.set4fv('uOptEmitterN[0]', packed.n);
+        uniforms.set4fv('uOptEmitterInfo[0]', packed.info);
 
         let planes = 0;
         let farField = -1;
@@ -486,28 +476,12 @@ export class LightTracer {
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
 
-        const { emitter } = world;
         const s = (point: Vec3): Vec3 => [point[0] * mmToScene, point[1] * mmToScene, point[2] * mmToScene];
         const corner = (sensor: PlaneSensorSpec, su: number, sv: number): Vec3 => s([
             sensor.center[0] + (sensor.uAxis[0] * su * sensor.sizeMm[0] + sensor.vAxis[0] * sv * sensor.sizeMm[1]) / 2,
             sensor.center[1] + (sensor.uAxis[1] * su * sensor.sizeMm[0] + sensor.vAxis[1] * sv * sensor.sizeMm[1]) / 2,
             sensor.center[2] + (sensor.uAxis[2] * su * sensor.sizeMm[0] + sensor.vAxis[2] * sv * sensor.sizeMm[1]) / 2,
         ]);
-        let emitterA: Vec3;
-        let emitterB: Vec3;
-        if (emitter.kind === 'tube' || emitter.kind === 'helix') {
-            emitterA = s(emitter.a);
-            emitterB = s(emitter.b);
-        } else if (emitter.kind === 'disc') {
-            // The disc's axis, a few radii long, shows which way it faces.
-            const length = Math.max(4 * emitter.radiusMm, 5);
-            emitterA = s(emitter.center);
-            emitterB = s([0, 1, 2].map((axis) => emitter.center[axis] + emitter.normal[axis] * length) as Vec3);
-        } else {
-            emitterA = s(emitter.center);
-            emitterB = emitterA;
-        }
-        const emitterMid: Vec3 = [(emitterA[0] + emitterB[0]) / 2, (emitterA[1] + emitterB[1]) / 2, (emitterA[2] + emitterB[2]) / 2];
         const planes = world.sensors.filter((sensor): sensor is PlaneSensorSpec => sensor.kind === 'plane');
         const quad = mapPlane ?? planes[0] ?? null;
 
@@ -518,9 +492,8 @@ export class LightTracer {
         } else {
             values.push(...new Array(4 * OVERLAY_FLOATS_PER_VERTEX).fill(0));
         }
-        // Emitter (line) and its glow (point).
-        values.push(...emitterA, 0, 0, ...emitterB, 0, 0, ...emitterMid, 0, 0);
         // One outline (line loop) per plane.
+        const planeStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
         for (const plane of planes) {
             values.push(...corner(plane, -1, -1), 0, 0, ...corner(plane, 1, -1), 0, 0, ...corner(plane, 1, 1), 0, 0, ...corner(plane, -1, 1), 0, 0);
         }
@@ -540,6 +513,16 @@ export class LightTracer {
             }
         }
         const outlineCount = values.length / OVERLAY_FLOATS_PER_VERTEX - outlineStart;
+        // Each emitter: a line (its axis), then all the glows (points).
+        const emitterLines = world.emitters.map((emitter) => emitterSegment(emitter).map(s));
+        const lineStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
+        for (const [a, b] of emitterLines) {
+            values.push(...a, 0, 0, ...b, 0, 0);
+        }
+        const glowStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
+        for (const [a, b] of emitterLines) {
+            values.push((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, 0, 0);
+        }
         const vertices = new Float32Array(values);
 
         gl.useProgram(this.overlayProgram);
@@ -572,18 +555,20 @@ export class LightTracer {
         planes.forEach((plane, index) => {
             const selected = plane === quad;
             u.set4f('uColor', 0.98, 0.78, 0.35, selected ? 0.9 : 0.45);
-            gl.drawArrays(gl.LINE_LOOP, 7 + index * 4, 4);
+            gl.drawArrays(gl.LINE_LOOP, planeStart + index * 4, 4);
         });
         if (outlineCount > 0) {
             u.set4f('uColor', 0.55, 0.75, 1, 0.7);
             gl.drawArrays(gl.LINES, outlineStart, outlineCount);
         }
         u.set4f('uColor', 1, 0.85, 0.45, 1);
-        gl.drawArrays(gl.LINES, 4, 2);
+        gl.drawArrays(gl.LINES, lineStart, 2 * emitterLines.length);
         u.set1i('uMode', 2);
-        u.set1f('uPointSize', 28 * Math.min(window.devicePixelRatio || 1, 2));
+        // Many sources share the glow; the size shrinks so a grid stays readable.
+        const glow = emitterLines.length > 1 ? 14 : 28;
+        u.set1f('uPointSize', glow * Math.min(window.devicePixelRatio || 1, 2));
         u.set4f('uColor', 1, 0.8, 0.4, 0.9);
-        gl.drawArrays(gl.POINTS, 6, 1);
+        gl.drawArrays(gl.POINTS, glowStart, emitterLines.length);
 
         gl.disable(gl.BLEND);
         gl.bindVertexArray(null);
@@ -671,4 +656,56 @@ function requireObject<T>(value: T | null, what: string): T {
         throw new Error(`WebGL could not create a ${what}.`);
     }
     return value;
+}
+
+/**
+ * The emitters as the trace shader's four vec4 arrays (see trace.frag.glsl),
+ * with each one's cumulative share of the in-band flux, the photon's choice.
+ */
+function packEmitters(emitters: EmitterSpec[], inBandW: number[]): { a: Float32Array; b: Float32Array; n: Float32Array; info: Float32Array } {
+    const a = new Float32Array(4 * MAX_EMITTERS);
+    const b = new Float32Array(4 * MAX_EMITTERS);
+    const n = new Float32Array(4 * MAX_EMITTERS);
+    const info = new Float32Array(4 * MAX_EMITTERS);
+    const total = inBandW.reduce((sum, watts) => sum + Math.max(0, watts), 0);
+    let cumulative = 0;
+    emitters.forEach((emitter, index) => {
+        const o = 4 * index;
+        cumulative += Math.max(0, inBandW[index] ?? 0);
+        info[o + 1] = total > 0 ? cumulative / total : (index + 1) / emitters.length;
+        if (emitter.kind === 'tube' || emitter.kind === 'helix') {
+            a.set(emitter.a, o);
+            b.set(emitter.b, o);
+        } else {
+            a.set(emitter.center, o);
+            b.set(emitter.center, o);
+        }
+        a[o + 3] = emitter.radiusMm;
+        if (emitter.kind === 'tube') {
+            info[o] = 0;
+        } else if (emitter.kind === 'sphere') {
+            info[o] = 1;
+        } else if (emitter.kind === 'disc') {
+            info[o] = 2;
+            n.set(emitter.normal, o);
+        } else {
+            info[o] = 3;
+            b[o + 3] = emitter.coilRadiusMm;
+            n[o + 3] = emitter.pitchMm;
+        }
+    });
+    return { a, b, n, info };
+}
+
+/** The overlay's line for one emitter: its axis, a disc's facing direction, or a point. */
+function emitterSegment(emitter: EmitterSpec): [Vec3, Vec3] {
+    if (emitter.kind === 'tube' || emitter.kind === 'helix') {
+        return [emitter.a, emitter.b];
+    }
+    if (emitter.kind === 'disc') {
+        // The disc's axis, a few radii long, shows which way it faces.
+        const length = Math.max(4 * emitter.radiusMm, 5);
+        return [emitter.center, [0, 1, 2].map((axis) => emitter.center[axis] + emitter.normal[axis] * length) as Vec3];
+    }
+    return [emitter.center, emitter.center];
 }

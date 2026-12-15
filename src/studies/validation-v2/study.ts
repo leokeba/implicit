@@ -20,13 +20,13 @@ export default defineStudy({
 
     build({ params }) {
         return {
-            emitter: lambertDisc({
+            emitters: [lambertDisc({
                 center: [0, 0, 0],
                 normal: [0, -1, 0],
                 radiusMm: params.radiusMm,
                 spectrum: whiteLed(params.cct),
                 power: { luminousLm: 1000 },
-            }),
+            })],
             sensors: [
                 plane({
                     center: [0, -params.distanceMm, 0],

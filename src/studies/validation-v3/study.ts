@@ -42,12 +42,12 @@ export default defineStudy({
                     transform: { translateMm: [0, -height, 0] },
                 }),
             ],
-            emitter: sphereSource({
+            emitters: [sphereSource({
                 center: [0, 0, 0],
                 radiusMm: 0.5,
                 spectrum: planck(2700),
                 power: { electricalW: 25, radiatedFraction: 0.9 },
-            }),
+            })],
             sensors: [
                 plane({
                     center: [0, -(height + params.receiverDropMm), 0],

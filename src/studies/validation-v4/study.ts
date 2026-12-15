@@ -43,12 +43,12 @@ export default defineStudy({
                     material: lambert({ reflectance: params.reflectance }),
                 }),
             ],
-            emitter: sphereSource({
+            emitters: [sphereSource({
                 center: [0, 0, 0],
                 radiusMm: 0.1,
                 spectrum: whiteLed(4000),
                 power: { luminousLm: 1000 },
-            }),
+            })],
             sensors: [farField()],
             // Survival after n bounces is ρⁿ: at 0.95, 256 bounces leave 2e-6.
             trace: { maxBounces: 256, photonBudget: params.photonBudgetM * 1e6, seed: params.seed },

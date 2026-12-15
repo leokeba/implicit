@@ -21,6 +21,7 @@ import {
 import type { EmissionSummary } from '../world/emission';
 import {
     MAX_BODIES,
+    MAX_EMITTERS,
     MAX_PLANE_SENSORS,
     MAX_SENSOR_BINS,
     type BodyMaterial,
@@ -93,7 +94,12 @@ export interface StudyBuildContext {
 export interface StudyWorldInput {
     /** Up to eight bodies from followedScene(), pinnedScene() and glslBody(), ids distinct; omit for an empty world. */
     bodies?: BodySpec[];
-    emitter: EmitterSpec;
+    /**
+     * One to sixteen sources (filament.*, led.*, lambertDisc(), sphereSource();
+     * led.grid() returns several, spread with `...`). Each photon leaves one,
+     * chosen in proportion to its in-band flux.
+     */
+    emitters: EmitterSpec[];
     /** Up to four plane() sensors and at most one farField(), with distinct ids. */
     sensors: SensorSpec[];
     trace?: Partial<TraceSettings>;
@@ -392,7 +398,55 @@ export const led = {
             power: options.power,
         });
     },
+    /**
+     * A `count[0]` × `count[1]` grid of identical dies, `pitchMm` apart,
+     * centred on `center` in the plane facing `normal` (straight down by
+     * default: the grid then runs along x, then z). `power` is the whole
+     * grid's, shared equally between the dies.
+     */
+    grid(options: { center: Vec3; normal?: Vec3; count: [number, number]; pitchMm: number | [number, number]; diameterMm: number; cct: number; power: PowerInput }): EmitterSpec[] {
+        const [nu, nv] = options.count;
+        if (!Number.isInteger(nu) || !Number.isInteger(nv) || nu < 1 || nv < 1 || nu * nv > MAX_EMITTERS) {
+            throw new Error(`led.grid count must be two whole numbers, at least 1, with at most ${MAX_EMITTERS} dies in all.`);
+        }
+        const normal = normalize(options.normal ?? [0, -1, 0], 'grid normal');
+        const [pu, pv] = typeof options.pitchMm === 'number' ? [options.pitchMm, options.pitchMm] : options.pitchMm;
+        // In-plane axes: x first when the grid faces up or down.
+        const u: Vec3 = Math.abs(normal[1]) > 0.9 ? [1, 0, 0] : normalize(cross([0, 1, 0], normal), 'grid axis');
+        const v = cross(normal, u);
+        const power = splitPower(options.power, nu * nv);
+        const dies: EmitterSpec[] = [];
+        for (let j = 0; j < nv; j++) {
+            for (let i = 0; i < nu; i++) {
+                const du = (i - (nu - 1) / 2) * pu;
+                const dv = (j - (nv - 1) / 2) * pv;
+                dies.push(led.die({
+                    center: [0, 1, 2].map((axis) => options.center[axis] + u[axis] * du + v[axis] * dv) as Vec3,
+                    normal,
+                    diameterMm: options.diameterMm,
+                    cct: options.cct,
+                    power,
+                }));
+            }
+        }
+        return dies;
+    },
 };
+
+function splitPower(input: PowerInput, parts: number): PowerInput {
+    if (input && typeof input === 'object') {
+        if ('electricalW' in input) {
+            return { electricalW: input.electricalW / parts, radiatedFraction: input.radiatedFraction };
+        }
+        if ('luminousLm' in input) {
+            return { luminousLm: input.luminousLm / parts };
+        }
+        if ('radiantW' in input) {
+            return { radiantW: input.radiantW / parts };
+        }
+    }
+    return input;
+}
 
 /** A small Lambertian sphere: isotropic overall. */
 export function sphereSource(options: { center: Vec3; radiusMm: number; spectrum: SpectrumSpec; power: PowerInput }): EmitterSpec {
@@ -664,16 +718,16 @@ export const DEFAULT_TRACE: TraceSettings = {
 /** Checks a build() result and fills defaults; throws with a readable message. */
 export function normalizeStudyWorld(input: unknown): LightWorld {
     if (!input || typeof input !== 'object') {
-        throw new Error('build() must return { emitter, sensors, bodies?, trace? }.');
+        throw new Error('build() must return { emitters, sensors, bodies?, trace? }.');
     }
     const world = input as Partial<StudyWorldInput>;
-    const unknown = Object.keys(world).filter((key) => !['bodies', 'emitter', 'sensors', 'trace'].includes(key));
+    const unknown = Object.keys(world).filter((key) => !['bodies', 'emitters', 'sensors', 'trace'].includes(key));
     if (unknown.length > 0) {
-        throw new Error(`build() returned unknown keys: ${unknown.join(', ')} (expected bodies, emitter, sensors, trace).`);
+        throw new Error(`build() returned unknown keys: ${unknown.join(', ')} (expected bodies, emitters, sensors, trace).`);
     }
     return {
         bodies: normalizeBodies(world.bodies),
-        emitter: normalizeEmitter(world.emitter),
+        emitters: normalizeEmitters(world.emitters),
         sensors: normalizeSensors(world.sensors),
         trace: normalizeTrace(world.trace),
     };
@@ -788,9 +842,23 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
     });
 }
 
+function normalizeEmitters(emitters: EmitterSpec[] | undefined): EmitterSpec[] {
+    if (!Array.isArray(emitters) || emitters.length < 1 || emitters.length > MAX_EMITTERS) {
+        throw new Error(`build() must return emitters: one to ${MAX_EMITTERS} of filament.straight(), filament.helix(), led.die(), led.grid() (spread it), lambertDisc() or sphereSource().`);
+    }
+    return emitters.map((emitter, index) => {
+        try {
+            return normalizeEmitter(emitter);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            throw new Error(emitters.length > 1 ? `emitters[${index}]: ${message}` : message);
+        }
+    });
+}
+
 function normalizeEmitter(emitter: EmitterSpec | undefined): EmitterSpec {
     if (!emitter || typeof emitter !== 'object') {
-        throw new Error('build() must return an emitter (filament.straight(), filament.helix(), led.die(), lambertDisc() or sphereSource()).');
+        throw new Error('Each emitter must come from filament.straight(), filament.helix(), led.die(), lambertDisc() or sphereSource().');
     }
     const spectrum = normalizeSpectrum(emitter.spectrum);
     const power = normalizePower(emitter.power);

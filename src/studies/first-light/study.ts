@@ -93,7 +93,7 @@ export default defineStudy({
             bodies: params.bodyForm === 2
                 ? []
                 : [followedScene({ form: params.bodyForm === 1 ? 'solid' : 'printed', material, lipschitz: params.lipschitz })],
-            emitter,
+            emitters: [emitter],
             sensors: [
                 plane({
                     center,

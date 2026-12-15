@@ -4,7 +4,11 @@ import type { GeometryBounds, Vec3 } from '../geometry/contract';
 export interface LightWorld {
     /** Up to MAX_BODIES bodies, ids unique; at most one follows the scene. Empty for an empty world. */
     bodies: BodySpec[];
-    emitter: EmitterSpec;
+    /**
+     * Up to MAX_EMITTERS sources. Each photon leaves one of them, chosen with
+     * probability ∝ its in-band flux, so every photon carries equal weight.
+     */
+    emitters: EmitterSpec[];
     /** Up to MAX_PLANE_SENSORS planes and at most one far field, ids unique. */
     sensors: SensorSpec[];
     trace: TraceSettings;
@@ -12,6 +16,8 @@ export interface LightWorld {
 
 /** Bodies one world can hold; each adds its module to the trace shader. */
 export const MAX_BODIES = 8;
+/** Emitters one world can hold (OPT_MAX_EMITTERS in trace.frag.glsl). */
+export const MAX_EMITTERS = 16;
 /** Plane sensors the trace shader can hold (OPT_MAX_PLANES in trace.frag.glsl). */
 export const MAX_PLANE_SENSORS = 4;
 /** Bins per side of one sensor; keeps the stacked atlas inside any GPU's texture limit. */

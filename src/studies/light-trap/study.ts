@@ -74,7 +74,7 @@ export default defineStudy({
                     material: white ? lambert({ reflectance: params.wallReflectance }) : absorber(),
                 }),
             ],
-            emitter,
+            emitters: [emitter],
             sensors: [
                 plane({
                     center: [0, top + params.receiverDistanceMm, 0],

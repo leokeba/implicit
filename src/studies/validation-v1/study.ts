@@ -18,12 +18,12 @@ export default defineStudy({
 
     build({ params }) {
         return {
-            emitter: sphereSource({
+            emitters: [sphereSource({
                 center: [0, 0, 0],
                 radiusMm: 1,
                 spectrum: planck(params.temperatureK),
                 power: { electricalW: 25, radiatedFraction: 0.9 },
-            }),
+            })],
             sensors: [
                 plane({
                     center: [0, -params.distanceMm, 0],

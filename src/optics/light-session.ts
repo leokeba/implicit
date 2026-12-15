@@ -537,7 +537,7 @@ export class LightSession {
                 : ['# bodies = none']),
             `# photons = ${this.state.readout.photons}`,
             `# seed = ${world.trace.seed}`,
-            `# emitter = ${JSON.stringify(world.emitter)}`,
+            ...world.emitters.map((emitter) => `# emitter = ${JSON.stringify(emitter)}`),
             `# emitted_in_band_w = ${this.emission?.inBandW ?? 0}`,
             `# emitted_lm = ${this.emission?.luminousLm ?? 0}`,
             `# sensor = ${JSON.stringify(sensor)}`,
@@ -633,12 +633,12 @@ export class LightSession {
         this.world = world;
         this.updateWorldBounds(world, bodiesBounds(this.bodies));
 
-        const key = spectrumKey(world.emitter.spectrum);
+        const key = world.emitters.map((emitter) => spectrumKey(emitter.spectrum)).join('|');
         if (this.spectrumKey !== key) {
-            this.tracer.setSpectrum(emissionSpectrum(world.emitter.spectrum).cdf);
+            this.tracer.setSpectra(world.emitters.map((emitter) => emissionSpectrum(emitter.spectrum).cdf));
             this.spectrumKey = key;
         }
-        this.emission = emissionSummary(world.emitter);
+        this.emission = emissionSummary(world.emitters);
 
         const programs = this.bodies.map((body) => body.program);
         // A failed compile is retried with whatever source comes next.
@@ -700,20 +700,21 @@ export class LightSession {
         if (bodyBoundsMm) {
             points.push(bodyBoundsMm.min, bodyBoundsMm.max);
         }
-        const { emitter } = world;
-        if (emitter.kind === 'tube') {
-            points.push(emitter.a, emitter.b);
-        } else if (emitter.kind === 'helix') {
-            const r = emitter.coilRadiusMm + emitter.radiusMm;
-            for (const end of [emitter.a, emitter.b]) {
-                points.push([end[0] - r, end[1] - r, end[2] - r], [end[0] + r, end[1] + r, end[2] + r]);
+        for (const emitter of world.emitters) {
+            if (emitter.kind === 'tube') {
+                points.push(emitter.a, emitter.b);
+            } else if (emitter.kind === 'helix') {
+                const r = emitter.coilRadiusMm + emitter.radiusMm;
+                for (const end of [emitter.a, emitter.b]) {
+                    points.push([end[0] - r, end[1] - r, end[2] - r], [end[0] + r, end[1] + r, end[2] + r]);
+                }
+            } else {
+                const r = emitter.radiusMm;
+                points.push(
+                    [emitter.center[0] - r, emitter.center[1] - r, emitter.center[2] - r],
+                    [emitter.center[0] + r, emitter.center[1] + r, emitter.center[2] + r],
+                );
             }
-        } else {
-            const r = emitter.radiusMm;
-            points.push(
-                [emitter.center[0] - r, emitter.center[1] - r, emitter.center[2] - r],
-                [emitter.center[0] + r, emitter.center[1] + r, emitter.center[2] + r],
-            );
         }
         for (const sensor of world.sensors) {
             if (sensor.kind !== 'plane') {
@@ -855,7 +856,7 @@ export class LightSession {
                 const remaining = world.trace.photonBudget - this.accumulator.photons - this.photonsSinceFold;
                 const batches = Math.max(0, Math.min(this.batchesPerFrame, Math.ceil(remaining / PHOTONS_PER_BATCH)));
                 if (batches > 0) {
-                    tracer.trace({ world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius }, this.batchIndex, batches);
+                    tracer.trace({ world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius, emitterInBandW: this.emission?.emitterInBandW ?? [] }, this.batchIndex, batches);
                     this.batchIndex += batches;
                     this.photonsSinceFold += batches * PHOTONS_PER_BATCH;
                     tracer.markSubmitted();
