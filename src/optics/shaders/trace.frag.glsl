@@ -77,8 +77,9 @@ uniform vec3 uOptBodyWorldMax[OPT_BODY_COUNT];
 uniform int uOptBodyForm[OPT_BODY_COUNT];          // 0 solid, 1 printed wall, 2 sheet
 uniform float uOptShellHalfThickness[OPT_BODY_COUNT];
 uniform float uOptFloorThickness[OPT_BODY_COUNT];  // printed wall only, 0 = open bottom
-uniform int uOptMaterial[OPT_BODY_COUNT];          // 0 absorber, 1 lambert, 2 mirror
+uniform int uOptMaterial[OPT_BODY_COUNT];          // 0 absorber, 1 lambert, 2 mirror, 3 glossy
 uniform float uOptReflectance[OPT_BODY_COUNT];
+uniform float uOptGlossExponent[OPT_BODY_COUNT];   // glossy: e of the cos^e lobe
 uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
 // Per height band of the module's bounds (gl/step-bands.ts), module units:
 // (minY, band height), and per band (1 / L, cap below, cap above, 0).
@@ -131,6 +132,17 @@ void optBasis(vec3 n, out vec3 t, out vec3 b) {
     float c = n.x * n.y * a;
     t = vec3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
     b = vec3(c, s + n.y * n.y * a, -n.y);
+}
+
+// A direction about `axis` with density ∝ cos^e of the angle to it.
+vec3 optPhongDirection(vec3 axis, float e) {
+    float cosAlpha = pow(optRandom(), 1.0 / (e + 1.0));
+    float sinAlpha = sqrt(max(0.0, 1.0 - cosAlpha * cosAlpha));
+    float phi = 2.0 * OPT_PI * optRandom();
+    vec3 t;
+    vec3 b;
+    optBasis(axis, t, b);
+    return normalize(axis * cosAlpha + (t * cos(phi) + b * sin(phi)) * sinAlpha);
 }
 
 vec3 optCosineDirection(vec3 n) {
@@ -811,7 +823,16 @@ void main() {
             }
             vec3 n = optBodyNormal(body, p);
             n = dot(n, rd) > 0.0 ? -n : n;
-            rd = material == 2 ? reflect(rd, n) : optCosineDirection(n);
+            if (material == 3) {
+                rd = optPhongDirection(reflect(rd, n), uOptGlossExponent[body]);
+                if (dot(rd, n) <= 0.0) {
+                    // The lobe reached under the surface: absorbed there.
+                    optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_BODY, -1), lambda));
+                    return;
+                }
+            } else {
+                rd = material == 2 ? reflect(rd, n) : optCosineDirection(n);
+            }
             ro = p + n * (4.0 * OPT_HIT_EPS);
             continue;
         }

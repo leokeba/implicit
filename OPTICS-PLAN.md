@@ -496,6 +496,11 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - With the far field selected, **IES** and **LDT** download it as IES LM-63-2002 (absolute photometry: lumens per lamp −1, cd) and EULUMDAT (no symmetry, cd per 1000 lm of the sources), from `sensors/photometry-files.ts`. Both list intensities at angles: γ 0–180° and C 0–360° at the bin steps, each the mean of the four bins around the point, the poles the mean over C. Source lumens, input watts (electrical sources) and CCT fill the lamp fields; EULUMDAT's downward flux share and light output ratio come from the far field's rows, its direct ratios are left at 0. C0 is +X and C90 +Z (Y up), as the panel's polar plot.
 - Checked on V6 (Lambertian disc, 1000 lm, 200 M photons): the IES integrates back to 1000.4 lm, I(0) = 318.2 cd against 1000/π = 318.3, I(60°) / I(0) = 0.500.
 
+### Glossy material (done, 2026-12-15)
+
+- **`glossy({ reflectance, spreadDeg })`**: a Phong lobe cos^e α about the mirror direction, e = ln ½ / ln cos(spread), so the lobe's intensity halves `spreadDeg` from the mirror direction. Survival stays analog (probability ρ); a direction the lobe sends under the surface is absorbed, so grazing light reflects a little less than ρ (an energy-losing lobe, the usual price of sampling Phong about the mirror direction). Material code 3, `uOptGlossExponent` per body; first-light offers it with a spread param.
+- **V11** (section 6): a Lambertian disc 10 mm over a 1 m glossy floor, spread 20°, ρ 0.9: reflected flux +0.4σ at 100 M photons (σ ≈ 1e-4 of the flux, against a lobe loss of 3.4 % of it).
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -567,7 +572,7 @@ Each item is added when a study needs it:
 - **Portal importance sampling** (done, below): emission biased toward declared apertures, with weight correction. This brings back efficiency when most photons die inside the enclosure.
 - **IES LM-63 / EULUMDAT export** (done, below).
 - **Heat-load sensor:** extended-band absorbed power per body surface (W/m²). This answers "will this bulb soften this PETG shade?".
-- **Spectral tungsten emissivity, glossy material, measured LED SPDs** from the workspace.
+- **Spectral tungsten emissivity, glossy material** (done, below)**, measured LED SPDs** from the workspace.
 
 ### Phase 4: Seen views and richer optics
 
@@ -599,6 +604,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V8 | Grey-body sphere plus an upward LED grid far to its side, far field | lower hemisphere `Φ_sphere / 2`, upper `Φ_sphere / 2 + Φ_grid`: the flux-proportional emitter choice and per-emitter spectra |
 | V9 | Bent filament alone, a hairpin and a half ring | share of its light caught by the wire itself, against an independent CPU Monte Carlo (`scripts/arc-reference.mjs`) |
 | V10 | V3's screen with a small, far hole, half the photons aimed at it by a portal | the same closed forms for the hole flux and centre illuminance, and the weighted total equal to the emitted flux |
+| V11 | Lambertian disc facing down onto a wide glossy floor | reflected flux (far field's upper half plus light back on the disc) = ρ Φ ∫ (1 − loss(θ)) 2 sin θ cos θ dθ, with loss(θ) the share of the lobe under the surface, by quadrature |
 
 Beyond the suite:
 

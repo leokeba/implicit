@@ -21,6 +21,7 @@ import {
 import { lineProfile, type LineProfile, type PlanePointMm } from '../sensors/profile';
 import type { EmissionSummary } from '../world/emission';
 import {
+    glossExponent,
     MAX_BODIES,
     MAX_EMITTERS,
     MAX_PLANE_SENSORS,
@@ -43,6 +44,7 @@ import type { StudyParamSpec } from './params';
 export type { Vec3, GeometryBounds } from '../geometry/contract';
 export type { FarFieldBand, FarFieldReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
 export type { EmissionSummary } from '../world/emission';
+export { glossExponent };
 export type { LineProfile, LineProfileSample, PlanePointMm } from '../sensors/profile';
 export type {
     BodyMaterial,
@@ -319,6 +321,15 @@ export function lambert(options: { reflectance: number }): BodyMaterial {
 export function mirror(options: { reflectance: number }): BodyMaterial {
     return { kind: 'mirror', reflectance: options.reflectance };
 }
+
+/**
+ * Glossy reflection: a lobe about the mirror direction whose intensity
+ * halves `spreadDeg` away from it (a few degrees: polished; tens: satin).
+ */
+export function glossy(options: { reflectance: number; spreadDeg: number }): BodyMaterial {
+    return { kind: 'glossy', reflectance: options.reflectance, spreadDeg: options.spreadDeg };
+}
+
 
 /** A grey body's spectrum: Planck's shape at `temperatureK`. */
 export function planck(temperatureK: number): SpectrumSpec {
@@ -846,11 +857,14 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
         }
         ids.add(body.id);
         const material = body.material;
-        if (!material || !['absorber', 'lambert', 'mirror'].includes(material.kind)) {
-            throw new Error(`${label}: material must come from absorber(), lambert() or mirror().`);
+        if (!material || !['absorber', 'lambert', 'mirror', 'glossy'].includes(material.kind)) {
+            throw new Error(`${label}: material must come from absorber(), lambert(), mirror() or glossy().`);
         }
         if (material.kind !== 'absorber') {
             requireRange(material.reflectance, 0, 1, `${label}: material.reflectance`);
+        }
+        if (material.kind === 'glossy') {
+            requireRange(material.spreadDeg, 0.1, 80, `${label}: material.spreadDeg`);
         }
         requireVec(body.transform?.translateMm, `${label}: transform.translateMm`);
         requireVec(body.transform?.rotateDeg, `${label}: transform.rotateDeg`);

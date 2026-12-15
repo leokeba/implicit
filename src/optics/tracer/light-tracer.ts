@@ -25,7 +25,7 @@ import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName } from '../world/compose';
-import { arcPoints, MAX_EMITTERS, type EmitterSpec, type LightWorld, type PlaneSensorSpec } from '../world/types';
+import { arcPoints, glossExponent, MAX_EMITTERS, type BodyMaterial, type EmitterSpec, type LightWorld, type PlaneSensorSpec } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -390,8 +390,9 @@ export class LightTracer {
             uniforms.set1f(at('uOptShellHalfThickness'), body.halfThicknessMm);
             uniforms.set1f(at('uOptFloorThickness'), body.floorMm);
             const { material } = body;
-            uniforms.set1i(at('uOptMaterial'), material.kind === 'absorber' ? 0 : material.kind === 'lambert' ? 1 : 2);
+            uniforms.set1i(at('uOptMaterial'), MATERIAL_CODES[material.kind]);
             uniforms.set1f(at('uOptReflectance'), material.kind === 'absorber' ? 0 : material.reflectance);
+            uniforms.set1f(at('uOptGlossExponent'), material.kind === 'glossy' ? glossExponent(material.spreadDeg) : 0);
             uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
             const bandRange = stepBandRange(body.lipschitzBands);
             uniforms.set2f(at('uOptStepBandRange'), bandRange.minY, bandRange.height);
@@ -672,6 +673,9 @@ function requireObject<T>(value: T | null, what: string): T {
     }
     return value;
 }
+
+/** uOptMaterial in trace.frag.glsl. */
+const MATERIAL_CODES: Record<BodyMaterial['kind'], number> = { absorber: 0, lambert: 1, mirror: 2, glossy: 3 };
 
 /**
  * The emitters as the trace shader's four vec4 arrays (see trace.frag.glsl),

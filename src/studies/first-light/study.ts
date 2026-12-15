@@ -1,4 +1,4 @@
-import { absorber, defineStudy, farField, filament, followedScene, lambert, led, mirror, plane, planck, sphereSource, type EmitterSpec, type Vec3 } from 'implicit/study';
+import { absorber, defineStudy, farField, filament, followedScene, glossy, lambert, led, mirror, plane, planck, sphereSource, type EmitterSpec, type Vec3 } from 'implicit/study';
 
 // The brief's light-trap benchmark with the scene workbench supplying the
 // enclosure: one source inside (or near) the followed scene, one receiver
@@ -9,8 +9,9 @@ export default defineStudy({
 
     params: {
         bodyForm: { default: 0, options: ['Printed wall', 'Solid', 'Nothing'], label: 'Scene as', section: 'Body', description: 'Printed wall: the vase-mode bead around the surface, clipped to the print height, plus solid bottom layers if any.' },
-        material: { default: 0, options: ['Absorber', 'Diffuse (Lambert)', 'Mirror'], label: 'Material', section: 'Body' },
-        reflectance: { default: 0.8, min: 0, max: 1, step: 0.01, label: 'Reflectance', section: 'Body', description: 'Used by the diffuse and mirror materials.' },
+        material: { default: 0, options: ['Absorber', 'Diffuse (Lambert)', 'Mirror', 'Glossy'], label: 'Material', section: 'Body' },
+        reflectance: { default: 0.8, min: 0, max: 1, step: 0.01, label: 'Reflectance', section: 'Body', description: 'Used by the diffuse, mirror and glossy materials.' },
+        glossSpreadDeg: { default: 10, min: 0.5, max: 60, step: 0.5, unit: '°', label: 'Gloss spread', section: 'Body', description: 'Glossy: how far from the mirror direction the reflection falls to half.' },
 
         sourceKind: { default: 0, options: ['Straight filament', 'Small sphere', 'LED die', 'Coiled filament', 'Bent filament', 'LED grid'], label: 'Source', section: 'Source' },
         sourceX: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset X', section: 'Source', description: 'From the centre of the scene bounds.' },
@@ -88,7 +89,9 @@ export default defineStudy({
             ? lambert({ reflectance: params.reflectance })
             : params.material === 2
                 ? mirror({ reflectance: params.reflectance })
-                : absorber();
+                : params.material === 3
+                    ? glossy({ reflectance: params.reflectance, spreadDeg: params.glossSpreadDeg })
+                    : absorber();
 
         return {
             bodies: params.bodyForm === 2

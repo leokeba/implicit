@@ -28,7 +28,14 @@ export type BodyFormRequest = 'printed' | 'solid';
 export type BodyMaterial =
     | { kind: 'absorber' }
     | { kind: 'lambert'; reflectance: number }
-    | { kind: 'mirror'; reflectance: number };
+    | { kind: 'mirror'; reflectance: number }
+    /**
+     * A Phong lobe about the mirror direction whose intensity halves
+     * `spreadDeg` away from it (cos^e, e = ln ½ / ln cos spread). Directions
+     * the lobe sends under the surface are absorbed, so grazing light
+     * reflects a little less than `reflectance`.
+     */
+    | { kind: 'glossy'; reflectance: number; spreadDeg: number };
 
 /**
  * A body's placement: local coordinates (mm) are rotated by `rotateDeg`
@@ -124,6 +131,11 @@ export function arcPoints(arc: Extract<EmitterSpec, { kind: 'arc' }>, count: num
         const sin = Math.sin(theta) * arc.arcRadiusMm;
         return [0, 1, 2].map((axis) => arc.center[axis] + arc.uAxis[axis] * cos + arc.vAxis[axis] * sin) as Vec3;
     });
+}
+
+/** The Phong exponent e whose lobe cos^e α halves at `spreadDeg` (the glossy material). */
+export function glossExponent(spreadDeg: number): number {
+    return Math.log(0.5) / Math.log(Math.cos((spreadDeg * Math.PI) / 180));
 }
 
 export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec;
