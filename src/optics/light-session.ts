@@ -25,6 +25,7 @@ import { renderFalseColour, type MapScale } from './sensors/false-colour';
 import { readWorld, type PlaneReadout, type SensorReadout, type WorldReadout } from './sensors/readout';
 import type { StudyCatalog, StudyEntry } from './study/catalog';
 import { clampStudyParam, resolveStudyParams, type StudyParamSpec, type StudyParamValues } from './study/params';
+import { buildStudyRecord, compareWithRecord, formatStudyRecord, runFigures, STUDY_RECORD_FILE, type RecordComparison } from './study/record';
 import { normalizeStudyWorld, type StudySceneInfo, type StudyScenes } from './study/runtime';
 import { LightTracer, PHOTONS_PER_BATCH, type OverlayCamera } from './tracer/light-tracer';
 import { bodiesBounds, resolveBodies, scaleBounds, type TraceBody } from './world/bodies';
@@ -116,6 +117,10 @@ export interface LightSessionState {
     selectedSensorId: string | null;
     /** The validation suite's progress and results, once started. */
     suite: SuiteState | null;
+    /** The live run against the study's committed `result.json`, when it has one. */
+    record: RecordComparison | null;
+    /** Why the committed `result.json` could not be read. */
+    recordError: string | null;
     /** Increments whenever `mapPixels()` changes. */
     mapVersion: number;
 }
@@ -202,6 +207,8 @@ export class LightSession {
             sensors: [],
             selectedSensorId: null,
             suite: null,
+            record: null,
+            recordError: null,
             mapVersion: 0,
         };
     }
@@ -460,8 +467,66 @@ export class LightSession {
             studyId: entry?.id ?? null,
             studyTitle: entry?.title ?? 'No study',
             studyDescription: entry?.definition?.description ?? '',
+            recordError: entry?.recordError ?? null,
         });
         this.rebuild();
+    }
+
+    /** Sets the params to the committed record's, so the next run reproduces it. */
+    public useRecordParams(): void {
+        const record = this.study?.record;
+        if (!this.study || !record || this.suiteCurrent) {
+            return;
+        }
+        const overrides: StudyParamValues = {};
+        for (const spec of this.paramSpecs()) {
+            const value = record.params[spec.key];
+            if (typeof value === 'number' && value !== spec.defaultValue) {
+                overrides[spec.key] = clampStudyParam(spec, value);
+            }
+        }
+        this.overridesByStudy.set(this.study.id, overrides);
+        this.rebuild();
+    }
+
+    /**
+     * The run's figures as a result record (OPTICS-PLAN.md section 4.12);
+     * committed as `studies/<id>/result.json`, later runs compare against it.
+     */
+    public exportRecord(): { name: string; json: string } | null {
+        const readout = this.state.readout;
+        if (!this.study || !readout || !this.emission) {
+            return null;
+        }
+        return {
+            name: STUDY_RECORD_FILE,
+            json: formatStudyRecord(buildStudyRecord({
+                study: this.study.id,
+                files: this.study.files,
+                params: this.state.params,
+                photons: readout.photons,
+                figures: this.figures(readout),
+            })),
+        };
+    }
+
+    private figures(readout: WorldReadout): ReturnType<typeof runFigures> {
+        return this.emission
+            ? runFigures({ readout, emission: this.emission, results: this.state.results, checks: this.state.checks })
+            : [];
+    }
+
+    private compareRecord(readout: WorldReadout | null): RecordComparison | null {
+        const record = this.study?.record;
+        if (!this.study || !record) {
+            return null;
+        }
+        return compareWithRecord(record, {
+            files: this.study.files,
+            params: this.state.params,
+            photons: readout?.photons ?? 0,
+            figures: readout ? this.figures(readout) : [],
+        });
     }
 
     private overrides(): StudyParamValues | null {
@@ -756,7 +821,7 @@ export class LightSession {
         this.pixels = null;
         this.overlayKey = '';
         this.tracer?.clearMap();
-        this.publish({ readout: null, sensors: [], emission: null, photonsPerSecond: 0, checksError: null, results: [], resultsError: null, mapVersion: this.state.mapVersion + 1 });
+        this.publish({ readout: null, sensors: [], emission: null, photonsPerSecond: 0, checksError: null, results: [], resultsError: null, record: null, mapVersion: this.state.mapVersion + 1 });
     }
 
     private resetAccumulation(): void {
@@ -786,6 +851,7 @@ export class LightSession {
             message: this.statusMessage(),
             mapVersion: this.state.mapVersion + 1,
         });
+        this.publish({ record: this.compareRecord(null) });
     }
 
     private currentError(): string | null {
@@ -899,6 +965,8 @@ export class LightSession {
             status: this.currentStatus(),
             message: this.statusMessage(),
         });
+        // After the publish: the figures read this fold's results and checks.
+        this.publish({ record: this.compareRecord(readout) });
         this.refreshPixels();
     }
 

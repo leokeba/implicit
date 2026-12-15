@@ -59,7 +59,8 @@ export const POSTPROCESS_DIR_NAME = 'postprocess-scripts';
 export const PRINTERS_DIR_NAME = 'printers';
 export const FILAMENTS_DIR_NAME = 'filaments';
 export const STUDIES_DIR_NAME = 'studies';
-export const STUDY_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.(ts|js)$/i;
+/** Study sources, plus the committed reference run (`result.json`). */
+export const STUDY_FILE_PATTERN = /^(?:[a-z0-9][a-z0-9 _.()-]*\.(ts|js)|result\.json)$/i;
 
 export const bundledWorkspaceBackend: WorkspaceBackend = {
     kind: 'bundled',

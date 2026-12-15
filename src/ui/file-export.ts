@@ -38,7 +38,10 @@ export async function checkMoonrakerAvailability(baseUrl: string, apiKey?: strin
 }
 
 export function downloadTextFile(filename: string, text: string): void {
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    downloadBlob(filename, new Blob([text], { type: 'text/plain;charset=utf-8' }));
+}
+
+export function downloadBlob(filename: string, blob: Blob): void {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;

@@ -6,6 +6,7 @@
  */
 
 import type { StudyCatalog, StudyEntry } from '../optics/study/catalog';
+import { parseStudyRecord, STUDY_RECORD_FILE } from '../optics/study/record';
 import * as studyRuntime from '../optics/study/runtime';
 import { isStudyDefinition } from '../optics/study/runtime';
 import { evaluateFolderModule, hashString, isScriptFileName } from './script-host';
@@ -71,12 +72,19 @@ export class StudyLibrary implements StudyCatalog {
 }
 
 function evaluateStudyBundle(bundle: StudyBundle): StudyEntry {
+    // The record states the hashes of the sources, so it is not one of them.
     const files = Object.entries(bundle.files)
+        .filter(([name]) => isScriptFileName(name))
         .sort(([left], [right]) => left.localeCompare(right))
         .map(([name, source]) => ({ name, hash: hashString(source) }));
+    const recordSource = bundle.files[STUDY_RECORD_FILE];
+    const { record, error: recordError } = typeof recordSource === 'string'
+        ? parseStudyRecord(recordSource)
+        : { record: null, error: null };
+    const base = { id: bundle.id, files, record, recordError: recordError ? `studies/${bundle.id}/${recordError}` : null };
     const entryFile = STUDY_ENTRY_FILES.find((name) => typeof bundle.files[name] === 'string');
     if (!entryFile) {
-        return { id: bundle.id, title: bundle.id, definition: null, error: `'studies/${bundle.id}' has no study.ts.`, files };
+        return { ...base, title: bundle.id, definition: null, error: `'studies/${bundle.id}' has no study.ts.` };
     }
     try {
         const exports = evaluateFolderModule({
@@ -87,11 +95,11 @@ function evaluateStudyBundle(bundle: StudyBundle): StudyEntry {
         });
         const definition = exports.default;
         if (!isStudyDefinition(definition)) {
-            return { id: bundle.id, title: bundle.id, definition: null, error: `'studies/${bundle.id}/${entryFile}' must default-export defineStudy({...}).`, files };
+            return { ...base, title: bundle.id, definition: null, error: `'studies/${bundle.id}/${entryFile}' must default-export defineStudy({...}).` };
         }
-        return { id: bundle.id, title: definition.title, definition, error: null, files };
+        return { ...base, title: definition.title, definition, error: null };
     } catch (error) {
-        return { id: bundle.id, title: bundle.id, definition: null, error: error instanceof Error ? error.message : String(error), files };
+        return { ...base, title: bundle.id, definition: null, error: error instanceof Error ? error.message : String(error) };
     }
 }
 
@@ -101,7 +109,7 @@ function collectBundles(modules: Record<string, string>): StudyBundle[] {
         const segments = modulePath.split('/');
         const fileName = segments.pop() ?? '';
         const id = segments.pop() ?? '';
-        if (!id || !fileName || !isScriptFileName(fileName)) {
+        if (!id || !fileName || !(isScriptFileName(fileName) || fileName === STUDY_RECORD_FILE)) {
             continue;
         }
         const files = byId.get(id) ?? {};

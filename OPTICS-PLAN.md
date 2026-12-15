@@ -444,7 +444,7 @@ Still open from 1b/1c after L2: several bodies and emitters per world; pinned `g
 - **Coiled filament** (`filament.helix({ from, to, wireDiameterMm, coilDiameterMm, pitchMm, temperatureK, power })`): emission is area-uniform on the wire's tube, with the `(1 − κ r cos φ)` metric factor applied by rejection, and cosine-weighted about the wire's normal. The coil is intersected by marching the distance to its centreline (Newton from the three nearest turns, θ clamped so the ends are rounded) inside its bounding cylinder, from every photon's first segment on, so its turns shade each other. A hit counts within a tenth of the 1e-4 mm tolerance: the full tolerance inflated the wire enough to bias the caught share by +3σ. Light caught by the coil ends as "Back on the source" (absorbed; tungsten's reflectance comes with the spectral emissivity in Phase 3).
 - **Validation:** V3 (screen with a hole: flux through the aperture, centre illuminance), V4 (integrating sphere with a port, flux leaving through the port, f / (1 − ρ(1 − f))) and V7 (the share of a coil's light its own turns catch, for a tight and a loose coil, against an independent CPU Monte Carlo over a capsule chain, `scripts/coil-reference.mjs`). The suite passes V1–V7: V3 −1.4σ / +1.7σ, V4 −1.9σ (relative error 1.6e-4; +0.2σ with another seed, +1.0σ at ρ = 0.95), V7 −0.2σ (tight coil, 44.88 % caught) and −0.4σ (loose, 20.73 %), the others unchanged to the digit. The suite takes about 42 s. With the default scene as a printed body, first-light runs at about 46 M photons/s.
 
-Still open from 1b/1c: free-form curve filaments; study GLSL in sibling `.glsl` files; the Lipschitz audit; PNG/JSON export. In the viewport, a study without a scene body still shows the scene.
+Still open from 1b/1c: free-form curve filaments; study GLSL in sibling `.glsl` files; the Lipschitz audit. In the viewport, a study without a scene body still shows the scene.
 
 ### Milestone L4: The light-trap benchmark (done, 2026-12-14)
 
@@ -453,7 +453,7 @@ Still open from 1b/1c: free-form curve filaments; study GLSL in sibling `.glsl` 
 - **`results()`** in `defineStudy`: figures a study reports at every fold, with an optional σ, shown in the panel's Results table and written into the CSV header. **`measure.radialProfile(readout, sensor, ringMm)`** (ring means with errors) and **`measure.edgeWidth(profile, { high, low })`** (where the spot falls from 90 % to 10 % of its centre; the penumbra width).
 - **First numbers** (black trap, aperture 8 mm, source 40 mm above the floor, receiver 300 mm above the neck, 300 M photons): a vertical straight filament puts 0.0035 % ± 0.00007 % of its light on the receiver (a vertical Lambertian wire sends about 2α³/3π up a cone of half-angle α: 4e-5 here), the coil 0.0058 % while catching 40 % of its own light, an upward LED die 0.30 %; spot radius 20–21 mm (geometry: 21 mm), penumbra 7–11 mm.
 
-Still open from 1d: a committed `result.json` to re-run against, and the line-profile view in the panel.
+Still open from 1d: the line-profile view in the panel.
 
 ### Pinned scenes (done, 2026-12-14)
 
@@ -476,6 +476,13 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **`filament.arc({ from, through, to, wireDiameterMm, temperatureK, power })`**: a wire along the circular arc through three points (emitter kind `arc`: centre, start and sweep directions, centreline radius, sweep in degrees). The shader marches the exact distance to the arc (the circle's where the point's angle lies on the arc, else the nearer end) inside its bounding sphere, with the coil's tolerances, and emits area-uniformly over the torus segment by rejection on its area element `r (R + r cos φ)`. Like a coil, it can catch its own light, so its first segment is not exempt from the emitter hit.
 - **V9** (below): the share of a hairpin's (300°, 3.01 %) and a half ring's (180°, 1.02 %) light the wire itself catches, against `scripts/arc-reference.mjs` (a capsule chain, as V7's reference): +1.8σ and −2.0σ at 100 M photons. The suite passes V1–V9, V1–V7 unchanged to the digit.
 - **first-light** offers a bent filament (bowed by a `Bend` param) and an LED grid among its sources.
+
+### Result records (done, 2026-12-15)
+
+- **Download JSON** writes the run as a record (`optics/study/record.ts`): study id, each source file's fnv1a hash, the resolved params, the photon count, and every figure the run reports, each with its σ when it has one: `results()`, the measured side of `checks()`, the flux on each sensor, the share of each event kind (binomial σ) and the emitted lumens.
+- **`studies/<id>/result.json`**: committed next to `study.ts` (the study file patterns admit exactly that name; it is not hashed as a source), it is compared with the live run in the panel's *Committed result* section: each figure's deviation in combined σ (matches within 3σ), or its relative difference when it has no σ (within 1 %); the files changed since and the params that differ, with *Use its params*. The verdict waits for the record's photon count. `studies/light-trap/result.json` is the first: rerun on the same machine, every figure matches to the digit (the RNG is keyed on seed, batch and photon).
+- **Download PNG**: the receiver map as shown (scale, ramp), each bin scaled to whole pixels at least 1024 wide; the file name carries the scale and the peak lux.
+- Not in the record yet (section 4.12): the traced geometry modules in full, the git commit.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 

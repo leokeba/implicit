@@ -2,7 +2,7 @@
     import type { LightSession, LightSessionState } from '../../optics/light-session';
     import { LOG_DECADES, rampGradient } from '../../optics/sensors/false-colour';
     import type { StudyParamSpec } from '../../optics/study/params';
-    import { downloadTextFile } from '../../ui/file-export';
+    import { downloadBlob, downloadTextFile } from '../../ui/file-export';
     import FarFieldPolar from './FarFieldPolar.svelte';
 
     let { session }: { session: LightSession } = $props();
@@ -180,6 +180,41 @@
             downloadTextFile(result.name, result.csv);
         }
     }
+
+    function exportRecord(): void {
+        const result = session.exportRecord();
+        if (result) {
+            downloadTextFile(result.name, result.json);
+        }
+    }
+
+    /** The receiver map as drawn, each bin scaled up to whole pixels at least 1024 wide. */
+    function exportPng(): void {
+        const source = mapCanvas;
+        if (!source || !readout || !view) {
+            return;
+        }
+        const factor = Math.max(1, Math.ceil(1024 / Math.max(source.width, source.height)));
+        const canvas = document.createElement('canvas');
+        canvas.width = source.width * factor;
+        canvas.height = source.height * factor;
+        const context = canvas.getContext('2d');
+        if (!context) {
+            return;
+        }
+        context.imageSmoothingEnabled = false;
+        context.drawImage(source, 0, 0, canvas.width, canvas.height);
+        const name = `light-${view.studyId ?? 'study'}-${readout.id}-${view.scale}-max${readout.maxLux.toPrecision(3)}lx.png`;
+        canvas.toBlob((blob) => {
+            if (blob) {
+                downloadBlob(name, blob);
+            }
+        }, 'image/png');
+    }
+
+    function formatFigure(value: number, sigma: number | null, unit: string): string {
+        return `${value.toPrecision(4)}${sigma !== null ? ` ± ${sigma.toPrecision(2)}` : ''} ${unit}`.trimEnd();
+    }
 </script>
 
 <aside class="light-panel" aria-label="Light workbench">
@@ -211,6 +246,10 @@
             </button>
             <button class="action-button action-button-secondary" type="button" onclick={() => session.restart()}>Restart</button>
             <button class="action-button action-button-secondary" type="button" onclick={exportCsv} disabled={!selectedReadout}>Download CSV</button>
+        </div>
+        <div class="action-row">
+            <button class="action-button action-button-secondary" type="button" onclick={exportRecord} disabled={!worldReadout} title="The run's figures as result.json; commit it in the study folder to compare later runs against it.">Download JSON</button>
+            <button class="action-button action-button-secondary" type="button" onclick={exportPng} disabled={!readout} title="The receiver map, as shown">Download PNG</button>
         </div>
 
         <div class="action-row">
@@ -361,6 +400,57 @@
                         {/each}
                     </tbody>
                 </table>
+            </section>
+        {/if}
+
+        {#if view.record || view.recordError}
+            <section class="inspector-group">
+                <h3>Committed result</h3>
+                {#if view.recordError}
+                    <p class="light-error" role="alert">{view.recordError}</p>
+                {/if}
+                {#if view.record}
+                    {@const record = view.record}
+                    {@const mismatches = record.rows.filter((row) => !row.matches).length}
+                    <p class="group-caption">
+                        studies/{view.studyId}/result.json, {formatCount(record.recordPhotons)} photons.
+                        {#if record.filesChanged.length > 0}
+                            Changed since: {record.filesChanged.join(', ')}.
+                        {/if}
+                        {#if record.paramsDiffer.length > 0}
+                            Its params differ in {record.paramsDiffer.join(', ')}.
+                        {:else if !record.complete}
+                            Compared when the run reaches its photon count.
+                        {:else}
+                            {mismatches === 0 ? 'Every figure reproduces.' : `${mismatches} of ${record.rows.length} figures differ.`}
+                        {/if}
+                    </p>
+                    {#if record.paramsDiffer.length > 0}
+                        <div class="action-row">
+                            <button class="action-button action-button-secondary" type="button" onclick={() => session.useRecordParams()}>Use its params</button>
+                        </div>
+                    {/if}
+                    <table class="light-events">
+                        <tbody>
+                            {#each record.rows as row}
+                                <tr>
+                                    <th scope="row" title={`result.json: ${formatFigure(row.recorded.value, row.recorded.sigma, row.unit)}`}>{row.label}</th>
+                                    <td>{row.current ? formatFigure(row.current.value, row.current.sigma, row.unit) : 'not reported'}</td>
+                                    <td>
+                                        <strong class:light-check-pass={record.complete && row.matches} class:light-check-fail={record.complete && !row.matches}>
+                                            {row.deviationSigma !== null
+                                                ? `${row.deviationSigma >= 0 ? '+' : ''}${row.deviationSigma.toFixed(1)} σ`
+                                                : row.relativeDifference !== null
+                                                    ? `${row.relativeDifference >= 0 ? '+' : ''}${(row.relativeDifference * 100).toFixed(2)} %`
+                                                    : '–'}
+                                        </strong>
+                                    </td>
+                                </tr>
+                            {/each}
+                        </tbody>
+                    </table>
+                    <p class="group-caption">A figure with a standard error matches within 3 σ of the two runs combined; one without, within 1 %. Hover a label for the committed value.</p>
+                {/if}
             </section>
         {/if}
 

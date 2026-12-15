@@ -12,7 +12,7 @@ const SCENE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/i;
 const SCENE_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.(glsl|ts|js)$/i;
 const POSTPROCESS_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.(js|ts)$/i;
 const PRESET_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.json$/i;
-const STUDY_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.(ts|js)$/i;
+const STUDY_FILE_PATTERN = /^(?:[a-z0-9][a-z0-9 _.()-]*\.(ts|js)|result\.json)$/i;
 const codeMirrorPackages = [
   'svelte-codemirror-editor',
   'codemirror',

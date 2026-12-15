@@ -4,6 +4,7 @@
  * compiles user code itself.
  */
 
+import type { StudyRecord } from './record';
 import type { StudyDefinition } from './runtime';
 
 export interface StudyEntry {
@@ -15,6 +16,9 @@ export interface StudyEntry {
     error: string | null;
     /** Each source file with its content hash, for result records. */
     files: Array<{ name: string; hash: string }>;
+    /** The committed reference run (`result.json`), and why it could not be read. */
+    record: StudyRecord | null;
+    recordError: string | null;
 }
 
 export interface StudyCatalog {

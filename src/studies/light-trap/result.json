@@ -1,0 +1,119 @@
+{
+    "study": "light-trap",
+    "files": {
+        "study.ts": "fnv1a:04ea6452"
+    },
+    "params": {
+        "apertureMm": 8,
+        "bodyDiameterMm": 70,
+        "heightMm": 110,
+        "neckMm": 6,
+        "source": 1,
+        "sourceHeightMm": 40,
+        "filamentAxis": 0,
+        "filamentLengthMm": 12,
+        "temperatureK": 2700,
+        "electricalW": 25,
+        "ledLumens": 250,
+        "wall": 0,
+        "wallReflectance": 0.85,
+        "receiverDistanceMm": 300,
+        "receiverSizeMm": 400,
+        "receiverBins": 128,
+        "photonBudgetM": 300,
+        "seed": 1
+    },
+    "photons": 300007424,
+    "figures": [
+        {
+            "label": "Aperture efficiency (on the receiver)",
+            "value": 0.0058476730513177385,
+            "sigma": 9.049443527024531e-05,
+            "unit": "%"
+        },
+        {
+            "label": "Out of the trap (receiver + far field)",
+            "value": 0.0058476730513177385,
+            "sigma": 9.049443527024531e-05,
+            "unit": "%"
+        },
+        {
+            "label": "Caught by the source itself",
+            "value": 40.04763728780259,
+            "sigma": null,
+            "unit": "%"
+        },
+        {
+            "label": "Centre illuminance",
+            "value": 6.828172102267494,
+            "sigma": 0.8298842810559083,
+            "unit": "lx"
+        },
+        {
+            "label": "Spot radius (50 % of centre)",
+            "value": 20.914063100507363,
+            "sigma": null,
+            "unit": "mm"
+        },
+        {
+            "label": "Penumbra width (90 \u2192 10 %)",
+            "value": 7.7458018194111276,
+            "sigma": null,
+            "unit": "mm"
+        },
+        {
+            "label": "Flux on receiver",
+            "value": 0.016285882050656418,
+            "sigma": 0.0002520287447876158,
+            "unit": "lm"
+        },
+        {
+            "label": "Flux on far-field",
+            "value": 0,
+            "sigma": 0,
+            "unit": "lm"
+        },
+        {
+            "label": "Share: On a sensor plane",
+            "value": 0.005960852488770411,
+            "sigma": 4.4573346566305454e-05,
+            "unit": "%"
+        },
+        {
+            "label": "Share: Absorbed by the body",
+            "value": 59.946401859708644,
+            "sigma": 0.002829022017741079,
+            "unit": "%"
+        },
+        {
+            "label": "Share: Escaped",
+            "value": 0,
+            "sigma": 0,
+            "unit": "%"
+        },
+        {
+            "label": "Share: Back on the source",
+            "value": 40.04763728780259,
+            "sigma": 0.002828952139570433,
+            "unit": "%"
+        },
+        {
+            "label": "Share: Bounce limit",
+            "value": 0,
+            "sigma": 0,
+            "unit": "%"
+        },
+        {
+            "label": "Share: March step limit",
+            "value": 0,
+            "sigma": 0,
+            "unit": "%"
+        },
+        {
+            "label": "Emitted",
+            "value": 278.50192559904644,
+            "sigma": null,
+            "unit": "lm"
+        }
+    ]
+}
