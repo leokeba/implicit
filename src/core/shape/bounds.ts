@@ -54,12 +54,13 @@ export interface BoundDomain {
 }
 
 /**
- * Largest |∇| of `simplexNoise` (utils.glsl), measured on the GPU over a
- * 200³ grid at 0.015 noise units: the smooth part peaks just under 6. The
- * implementation's kernel radius (0.6, not 0.5) leaves rare small jumps
- * that no gradient bound covers.
+ * `simplexNoise` (psrdnoise, utils.glsl): its largest |∇| and |n|, found by
+ * hill-climbing a JS port of it from the best of 10⁶ random points (6.258 and
+ * 1.0407; the port's analytic gradient matches finite differences to 1e-8),
+ * rounded up. The noise is continuous, so these hold everywhere.
  */
-const NOISE_GRADIENT = 6.5;
+const NOISE_GRADIENT = 6.3;
+const NOISE_RANGE = 1.05;
 
 type Interval = [number, number];
 
@@ -482,7 +483,7 @@ class BoundPass {
                     }
                     stretch = Math.abs(component.lo);
                 }
-                return { lo: -1, hi: 1, gr: 0, gy: 0, ga: 0, gc: NOISE_GRADIENT * stretch };
+                return { lo: -NOISE_RANGE, hi: NOISE_RANGE, gr: 0, gy: 0, ga: 0, gc: NOISE_GRADIENT * stretch };
             }
             case 'thread': {
                 // pow(1 − |fract(φ) − ½|·2, crest), φ = y/pitch ∓ θ/2π: slope 2·crest per unit of φ.

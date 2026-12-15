@@ -443,7 +443,7 @@ Exit, as measured: a GPU parity check of `smoothUnion(rotate(box), repeatPolar(t
   - fields in `rotate` angles, `scale` factors or `repeatPolar` counts that vary.
 - **Constants:**
   - Smooth booleans add a quarter of the blend's gradient, which is 0 for a constant blend.
-  - `noise.simplex` counts 6.5 per unit of frequency. Its smooth gradient peaks just under 6, but the Ashima kernel (radius² 0.6) has rare jumps of up to 80 that no bound covers. A kernel of 0.5 would remove them but change every noise design.
+  - `noise.simplex` counts 6.3 per unit of frequency, over a range of ±1.05. `simplexNoise` was the Ashima simplex noise, whose kernels (radius² 0.6) reach past their simplex and leave rare jumps (a measured gradient of 80). It is now psrdnoise (Gustavson and McEwan, 2022), which is continuous: a JS port of it, hill-climbed from the best of 10⁶ random points, peaks at |∇| 6.258 and |n| 1.041. Its pattern differs, so the noise designs were looked over again.
   - `curve.y` slopes are sampled at 1024 points, plus 5%.
 - **Wiring:**
   - The renderer's step scale is `0.9 / L`, clamped to [0.01, 1], replacing the Raymarch tab's step scale for shape programs.

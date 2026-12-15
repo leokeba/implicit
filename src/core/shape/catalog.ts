@@ -298,7 +298,7 @@ export const BUILDERS: BuilderSpec[] = [
         name: 'noise.simplex',
         importName: 'noise',
         kind: 'field',
-        description: 'Simplex noise, -1 to 1.',
+        description: 'Simplex noise (psrdnoise), about -1 to 1.',
         params: [options([
             { name: 'scale', type: 'num', template: '1', optional: true },
             { name: 'offset', type: 'vec3', template: '[0, 0, 0]', optional: true },

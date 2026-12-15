@@ -247,7 +247,7 @@ export function remap(value: Num, inLow: Num, inHigh: Num, outLow: Num, outHigh:
 // Pattern and mask fields.
 
 export const noise = {
-    /** Simplex noise in [-1, 1] at point * scale + offset. */
+    /** Simplex noise (psrdnoise: continuous, |n| ≤ 1.041, |∇| ≤ 6.26) at point * scale + offset. */
     simplex(options: { scale?: Num | Vec3; offset?: Vec3 } = {}): Field {
         const object = checkObject(options, 'noise.simplex(...)');
         if (Array.isArray(object.scale)) {
