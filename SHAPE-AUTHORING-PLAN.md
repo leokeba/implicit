@@ -439,11 +439,11 @@ Exit, as measured: a GPU parity check of `smoothUnion(rotate(box), repeatPolar(t
   - `glsl.field`;
   - `div` by a range containing 0;
   - `pow` with an exponent below 1 over a range reaching 0;
-  - `sweep`'s polar harmonics;
+  - `polar` harmonics whose amplitude or phase varies in space, or deep enough to reach the section's centre;
   - fields in `rotate` angles, `scale` factors or `repeatPolar` counts that vary.
 - **Constants:**
   - Smooth booleans add a quarter of the blend's gradient, which is 0 for a constant blend.
-  - `noise.simplex` counts 6.3 per unit of frequency, over a range of ±1.05. `simplexNoise` was the Ashima simplex noise, whose kernels (radius² 0.6) reach past their simplex and leave rare jumps (a measured gradient of 80). It is now psrdnoise (Gustavson and McEwan, 2022), which is continuous: a JS port of it, hill-climbed from the best of 10⁶ random points, peaks at |∇| 6.258 and |n| 1.041. Its pattern differs, so the noise designs were looked over again.
+  - `noise.simplex` counts 6.3 per unit of frequency, over a range of ±1.05. `simplexNoise` was the Ashima simplex noise, whose kernels (radius² 0.6) reach past their simplex and leave rare jumps (a measured gradient of 80). It is now psrdnoise (Gustavson and McEwan, 2022), which is continuous: a JS port of it, hill-climbed from the best of 10⁶ random points, peaks at |∇| 6.258 and |n| 1.041. Its pattern differs, so the noise designs were looked over again. With the rotation option (below) the peaks over every angle are |∇| 6.268, |n| 1.043 and |∂n/∂α| 1.040 per radian.
   - `curve.y` slopes are sampled at 1024 points, plus 5%.
 - **Wiring:**
   - The renderer's step scale is `0.9 / L`, clamped to [0.01, 1], replacing the Raymarch tab's step scale for shape programs.
@@ -469,6 +469,28 @@ Every analytic bound sits above its check. Getting there found two field discont
 
 The lamp marches at a step scale of 0.19 instead of the 0.013 its raw maximum would give, and renders cleanly.
 
+### After S6: noise options, polar sections, examples (2026-12-15)
+
+- **Noise options.** `noise.simplex` takes three more options; `simplexNoise(x, period, alpha)` is the GLSL behind them:
+  - **`period`:** tiles it per axis, in noise units. Whole numbers only: psrdnoise's lattice is body-centred cubic with a unit cube, so only integer shifts map it onto itself.
+  - **`rotation`:** in degrees, turns every gradient towards a fixed pseudo-random perpendicular, so the pattern flows continuously.
+  - **`around`:** samples it at (N·θ/2π, s·y, s·ρ) with an x period of N, so it closes around the axis without a seam.
+
+  Bounds: around gives the parts (gr, gy, ga) = 6.3·(s, s, N/2π), which only `radial` can use, since it knows a minimum radius. A rotation that varies in space adds 1.05·|∇α| (α in radians). Periods and `around` must be whole and constant, or there is no bound. The JS port's period checks: tiling exact to 1e-14, no jumps.
+- **`polar` sections with harmonics** ease off inside their smallest radius R_min = r_lo·(1 − Σ|A|), a derived slot as for `radial`. That gives them a bound: √(1 + (R′/R_min)²) with R′ = max|r|·Σ|A|·k.
+- **`sweep`'s twist term** is now |∂d/∂a|·|spin·φ′|. It was |q|·|spin·φ′| out to the slicing box's corner. Turning the section moves q along its own angle, so only the section's angular slope converts it into distance: 0 for a circle, R′ for a polar section. On `swept_star` this takes L from 6.37 to 2.63 (measured 2.05). Stress copies measured 9.72 and 10.85 against bounds of 12 and 13.5: one at the sliders' extremes; one with three deep lobes, a radius varying with height and two turns of orbit.
+- **Examples** (`src/scenes/`), each sliced or rendered in the browser. With the three before them they use every shape, operator and pattern field, though not `world()` or all of the plain field maths:
+
+  | Scene | Shows | L (analytic / measured max) |
+  | --- | --- | --- |
+  | `flow_vase` | `around` noise with a height-driven `rotation`; a curve profile; `endFade`; a `fields` entry read by the `oscillating-normal` postprocess | 2.57 / 1.47 |
+  | `knurled_tumbler` | ridged noise (`1 − |n|`) tiled around and twice up (`period`), reshaped by a `rotation` uniform | 1.94 / 1.40 |
+  | `swept_star` | `sweep` of a `polar` section (5 and 10 harmonics) with a curve radius, orbit, spin; `clipY` caps | 2.63 / 2.02 |
+  | `threaded_jar` | `height01`, `smoothstep`, `mix` shoulder, a masked `thread`; millimetre `params` turned into model scale and the pitch uniform by `preprocess` | 3.92 / 1.51 |
+  | `cell_vase` | a seam-safe Voronoi in `scene.glsl` called by `glsl.field(…, { space: 'surface' })`; the measured fallback | measured 4.82 (max 2.98) |
+
+  `threaded_jar` (451 layers at 90 mm) and `flow_vase` (401 layers, with its postprocess step) slice without errors.
+
 ### Later
 
 - **Node canvas view.**
@@ -476,7 +498,7 @@ The lamp marches at a step scale of 0.19 instead of the 0.013 its raw maximum wo
   - `implicit/shape` is standalone, so a `study.ts` can import it once `study-library.ts` adds it to the study runtimes.
   - The compile happens on the core side, so optics still sees only GLSL and the import rule holds.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
-- **Tighter bounds where they cost speed:** L is one number for the whole scene, so one steep region (a thread at its smallest radius, a deep twist) slows every ray. A bound per region (by height, say) would let most of a part march faster.
+- **Tighter bounds where they cost speed:** L is one number for the whole scene, so one steep region slows every ray. `threaded_jar` shows it: its shoulder and its thread band never overlap, but interval arithmetic adds their slopes (3.92 against a measured 1.51). A bound per height band would let most of a part march faster.
 - **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `twist`, `bend`, `repeatLinear`, `elongate` and `offset`.
 
 ## Risks

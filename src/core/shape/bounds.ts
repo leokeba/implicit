@@ -28,9 +28,10 @@
  * near 0, a division by a range that holds 0, …) makes L unknown, with a
  * reason; the scene then falls back to its measured bound.
  *
- * The pass also computes the program's derived slots: each angle-dependent
- * `radial`'s smallest radius, inside which its distance eases off the axis
- * (see compile.ts), so that the 1/ρ term stays finite.
+ * The pass also computes the program's derived slots: the smallest radius of
+ * each angle-dependent `radial` and each `polar` section with harmonics,
+ * inside which the distance eases off the axis or the section's centre (see
+ * compile.ts), so that the 1/ρ term stays finite.
  */
 
 import { evaluateCurve, type CurveInterpolation, type CurvePoint } from '../curves';
@@ -54,13 +55,16 @@ export interface BoundDomain {
 }
 
 /**
- * `simplexNoise` (psrdnoise, utils.glsl): its largest |∇| and |n|, found by
- * hill-climbing a JS port of it from the best of 10⁶ random points (6.258 and
- * 1.0407; the port's analytic gradient matches finite differences to 1e-8),
- * rounded up. The noise is continuous, so these hold everywhere.
+ * `simplexNoise` (psrdnoise, utils.glsl): its largest |∇|, |n| and
+ * |∂n/∂alpha| (per radian of rotation), over every rotation, found by
+ * hill-climbing a JS port of it from the best of 6·10⁵ random points and
+ * angles (6.268, 1.043 and 1.040; the port's derivatives match finite
+ * differences to 1e-8, and tiling changes neither), rounded up. The noise is
+ * continuous, so these hold everywhere.
  */
 const NOISE_GRADIENT = 6.3;
 const NOISE_RANGE = 1.05;
+const NOISE_ROTATION_GRADIENT = 1.05;
 
 type Interval = [number, number];
 
@@ -105,7 +109,7 @@ export function evaluateShapeBound(
         }
     }
 
-    // Pass one: each radial's smallest radius over every frame it is read in.
+    // Pass one: each eased radial's and polar section's smallest radius, over every frame it is read in.
     const collector = new BoundPass(program, names, values, world, null);
     collector.collectMinRadii(input.shape);
     const minRadii = collector.minRadii;
@@ -115,7 +119,7 @@ export function evaluateShapeBound(
         derived[shapeSlotKey(slot.index)] = radius !== undefined && radius > 0 ? radius : 0;
     }
 
-    // Pass two: L, with the eased radials as the derived slots set them.
+    // Pass two: L, with the easing radii as the derived slots set them.
     const pass = new BoundPass(program, names, values, world, minRadii);
     try {
         return { lipschitz: pass.shape(input.shape, world), unknown: null, derived };
@@ -338,8 +342,11 @@ class BoundPass {
 
     /**
      * A section carried up y: q = rot(spin·φ) · (xz − c(y)). The xz columns of
-     * ∂q/∂p are a rotation, the y column is at most |q|·|spin·φ'| + |c'|, so
-     * |∇| ≤ Ls·√(1 + yTerm²) plus the section's own parameter gradient.
+     * ∂q/∂p are a rotation, so they give |∇_q d| ≤ Ls. Along y, q turns by
+     * spin·φ' (a motion along the section's angle, so it changes d by
+     * ∂d/∂a·spin·φ') and moves by −c'(y) (at most Ls·|c'|):
+     * |∇| ≤ √(Ls² + (Ls·|c'| + |∂d/∂a|·|spin·φ'|)²) plus the section's own
+     * parameter gradient.
      */
     private sweep(node: ShapeNode, context: Context): number {
         const section = node.args[0] as ShapeNode;
@@ -360,26 +367,57 @@ class BoundPass {
         }
         const phaseRate = (Math.PI * Math.abs(turns.lo)) / halfHeight.lo;
         const orbitReach = Math.max(Math.abs(orbitRadius.lo), Math.abs(orbitRadius.hi));
-        const reach = maxRho(context.box) + orbitReach;
-        const yTerm = reach * Math.abs(spin.lo) * phaseRate + orbitRadius.gy + orbitReach * phaseRate;
-        const { lipschitz, parameters } = this.section(section, context);
-        return lipschitz * Math.hypot(1, yTerm) + parameters;
+        const { lipschitz, turning, parameters } = this.section(section, context);
+        const yTerm = lipschitz * (orbitRadius.gy + orbitReach * phaseRate) + turning * Math.abs(spin.lo) * phaseRate;
+        return Math.hypot(lipschitz, yTerm) + parameters;
     }
 
-    /** A 2D section's L in its plane, and the gradient its parameters add. */
-    private section(node: ShapeNode, context: Context): { lipschitz: number; parameters: number } {
+    /**
+     * A 2D section's L in its plane, its largest |∂d/∂a| along its own angle
+     * (`turning`), and the gradient its parameters add.
+     *
+     * `polar`: |q| − R with R = r·(1 + Σ A·cos(k·a + φ)), eased to R_min inside
+     * R_min with harmonics (compile.ts). With R′ = max|r|·Σ|A|·k the largest
+     * angular slope: outside, |∇| ≤ √(1 + (R′/R_min)²); inside, the |q| part
+     * grows by (R − R_min)/R_min as for radial. |∂d/∂a| ≤ R′ on both sides
+     * (inside, R′·|q|/R_min). The radius field adds (1 + Σ|A|)·|∇r|.
+     */
+    private section(node: ShapeNode, context: Context): { lipschitz: number; turning: number; parameters: number } {
         if (node.op !== 'polar') {
             throw this.noBound(node, `no bound for the section '${node.op}'`);
         }
         const options = node.args[0] as Record<string, unknown>;
+        const radius = this.field(options.radius, node, '0.radius', context);
         const harmonics = (options.harmonics ?? []) as unknown[][];
+        let amplitudes = 0;
+        let slope = 0;
         harmonics.forEach((harmonic, index) => {
             const amplitude = this.field(harmonic[1], node, `0.harmonics.${index}.1`, context);
-            if (amplitude.lo !== 0 || amplitude.hi !== 0) {
-                throw this.noBound(node, 'polar harmonics (their angular slope has no bound at the section\'s centre)');
+            const phase = this.field(harmonic[2], node, `0.harmonics.${index}.2`, context);
+            const k = this.field(harmonic[0], node, `0.harmonics.${index}.0`, context);
+            if (!isConstant(amplitude) || !isConstant(phase) || !isConstant(k)) {
+                throw this.noBound(node, 'polar harmonics whose amplitude, phase or order varies in space');
             }
+            amplitudes += Math.abs(amplitude.lo);
+            slope += Math.abs(amplitude.lo * k.lo);
         });
-        return { lipschitz: 1, parameters: this.magnitude(this.field(options.radius, node, '0.radius', context), null, node) };
+        const parameters = (1 + amplitudes) * this.magnitude(radius, null, node);
+        if (!this.derivedNodes.has(node)) {
+            return { lipschitz: 1, turning: 0, parameters };
+        }
+        const smallest = radius.lo * (1 - amplitudes);
+        const seen = this.minRadii.get(node);
+        this.minRadii.set(node, seen === undefined ? smallest : Math.min(seen, smallest));
+        const rMin = this.fixedMinRadii?.get(node) ?? smallest;
+        if (!(rMin > 0)) {
+            throw this.noBound(node, 'polar harmonics deep enough to reach the section\'s centre');
+        }
+        const reach = Math.max(Math.abs(radius.lo), Math.abs(radius.hi));
+        const angular = (reach * slope) / rMin;
+        const largest = reach * (1 + amplitudes);
+        const outside = Math.hypot(1, angular);
+        const inside = Math.hypot(Math.max(1, (largest - rMin) / rMin - 1), angular);
+        return { lipschitz: Math.max(outside, inside), turning: reach * slope, parameters };
     }
 
     // -----------------------------------------------------------------------
@@ -468,22 +506,52 @@ class BoundPass {
             }
 
             case 'noise.simplex': {
-                const scale = options(0).scale;
-                let stretch = 1;
-                if (Array.isArray(scale)) {
-                    const components = scale.map((_, index) => this.field(scale[index], node, `0.scale.${index}`, context));
-                    if (!components.every(isConstant)) {
-                        throw this.noBound(node, 'a noise scale that varies in space');
+                const noise = options(0);
+                const constantOption = (name: string, path: string, value: unknown): FieldBound => {
+                    const bound = this.field(value, node, path, context);
+                    if (!isConstant(bound)) {
+                        throw this.noBound(node, `a noise ${name} that varies in space`);
                     }
-                    stretch = Math.max(...components.map((component) => Math.abs(component.lo)));
-                } else if (scale !== undefined) {
-                    const component = option('scale');
-                    if (!isConstant(component)) {
-                        throw this.noBound(node, 'a noise scale that varies in space');
+                    return bound;
+                };
+                const whole = (name: string, path: string, value: unknown): void => {
+                    const bound = constantOption(name, path, value);
+                    if (!Number.isInteger(bound.lo) || bound.lo < 0) {
+                        throw this.noBound(node, `a noise ${name} of ${bound.lo}, not a whole number (the noise seams there)`);
                     }
-                    stretch = Math.abs(component.lo);
+                };
+                if (Array.isArray(noise.period)) {
+                    noise.period.forEach((value, index) => whole('period', `0.period.${index}`, value));
                 }
-                return { lo: -NOISE_RANGE, hi: NOISE_RANGE, gr: 0, gy: 0, ga: 0, gc: NOISE_GRADIENT * stretch };
+                let result: FieldBound;
+                if (noise.around !== undefined) {
+                    // Sampled at (N·θ/2π, s·y, s·ρ): each partial is the noise's gradient times its factor.
+                    whole('around', '0.around', noise.around);
+                    const cells = constantOption('around', '0.around', noise.around).lo;
+                    const factor = noise.scale === undefined ? 1 : Math.abs(constantOption('scale', '0.scale', noise.scale).lo);
+                    result = {
+                        lo: -NOISE_RANGE,
+                        hi: NOISE_RANGE,
+                        gr: NOISE_GRADIENT * factor,
+                        gy: NOISE_GRADIENT * factor,
+                        ga: NOISE_GRADIENT * cells / (2 * Math.PI),
+                        gc: 0,
+                    };
+                } else {
+                    let stretch = 1;
+                    if (Array.isArray(noise.scale)) {
+                        stretch = Math.max(...noise.scale.map((value, index) => Math.abs(constantOption('scale', `0.scale.${index}`, value).lo)));
+                    } else if (noise.scale !== undefined) {
+                        stretch = Math.abs(constantOption('scale', '0.scale', noise.scale).lo);
+                    }
+                    result = { lo: -NOISE_RANGE, hi: NOISE_RANGE, gr: 0, gy: 0, ga: 0, gc: NOISE_GRADIENT * stretch };
+                }
+                if (noise.rotation !== undefined) {
+                    // A rotation that varies in space adds |∂n/∂α|·|∇α| (α in degrees here).
+                    const rotation = this.field(noise.rotation, node, '0.rotation', context);
+                    result = chain([result.lo, result.hi], [[result, 1], [rotation, NOISE_ROTATION_GRADIENT * Math.PI / 180]]);
+                }
+                return result;
             }
             case 'thread': {
                 // pow(1 − |fract(φ) − ½|·2, crest), φ = y/pitch ∓ θ/2π: slope 2·crest per unit of φ.

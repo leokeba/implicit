@@ -42,17 +42,25 @@ float spiralPosition(vec3 p) {
 
 // psrdnoise, 3D (Stefan Gustavson and Ian McEwan, "Tiling simplex flow noise
 // in two and three dimensions", JCGT 11(1), 2022). Copyright (c) 2021-2022
-// Stefan Gustavson and Ian McEwan, published under the MIT license. Without
-// the period and rotation options. Unlike the older Ashima simplex noise its
-// corner kernels end inside their simplex (radius² 0.5), so the noise is
-// continuous with a continuous gradient: |∇| ≤ 6.26 and |n| ≤ 1.041, as
-// measured by the shape compiler's bound (src/core/shape/bounds.ts).
+// Stefan Gustavson and Ian McEwan, published under the MIT license.
+//
+// - Continuous with a continuous gradient: its corner kernels end inside
+//   their simplex (radius² 0.5).
+// - `period`: tiles along each axis with a period > 0. Periods must be whole
+//   numbers (the lattice is body-centred cubic with a cube of side 1), else
+//   the tiling leaves seams.
+// - `alpha`: turns every corner's gradient by alpha radians towards a fixed
+//   pseudo-random perpendicular, so the pattern flows continuously as alpha
+//   changes (0 is the plain noise). The perpendicular is chosen here, in a
+//   different form from the paper's.
+// - Bounds, over all alpha (src/core/shape/bounds.ts): |n| ≤ 1.043,
+//   |∇n| ≤ 6.27, |∂n/∂alpha| ≤ 1.04.
 vec4 psrdPermute(vec4 i) {
     vec4 im = mod(i, 289.0);
     return mod(((im * 34.0) + 10.0) * im, 289.0);
 }
 
-float simplexNoise(vec3 x, out vec3 gradient) {
+float simplexNoise(vec3 x, vec3 period, float alpha, out vec3 gradient) {
     const mat3 M = mat3(0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0);
     const mat3 Mi = mat3(-0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, -0.5);
 
@@ -73,10 +81,28 @@ float simplexNoise(vec3 x, out vec3 gradient) {
     vec3 i2 = i0 + o2;
     vec3 i3 = i0 + vec3(1.0);
 
-    vec3 x0 = x - Mi * i0;
-    vec3 x1 = x - Mi * i1;
-    vec3 x2 = x - Mi * i2;
-    vec3 x3 = x - Mi * i3;
+    vec3 v0 = Mi * i0;
+    vec3 v1 = Mi * i1;
+    vec3 v2 = Mi * i2;
+    vec3 v3 = Mi * i3;
+    vec3 x0 = x - v0;
+    vec3 x1 = x - v1;
+    vec3 x2 = x - v2;
+    vec3 x3 = x - v3;
+
+    if (any(greaterThan(period, vec3(0.0)))) {
+        // Wrap the corners in texture space, so tiled corners hash alike.
+        vec4 vx = vec4(v0.x, v1.x, v2.x, v3.x);
+        vec4 vy = vec4(v0.y, v1.y, v2.y, v3.y);
+        vec4 vz = vec4(v0.z, v1.z, v2.z, v3.z);
+        if (period.x > 0.0) vx = mod(vx, period.x);
+        if (period.y > 0.0) vy = mod(vy, period.y);
+        if (period.z > 0.0) vz = mod(vz, period.z);
+        i0 = floor(M * vec3(vx.x, vy.x, vz.x) + 0.5);
+        i1 = floor(M * vec3(vx.y, vy.y, vz.y) + 0.5);
+        i2 = floor(M * vec3(vx.z, vy.z, vz.z) + 0.5);
+        i3 = floor(M * vec3(vx.w, vy.w, vz.w) + 0.5);
+    }
 
     vec4 hash = psrdPermute(psrdPermute(psrdPermute(
         vec4(i0.z, i1.z, i2.z, i3.z))
@@ -87,9 +113,26 @@ float simplexNoise(vec3 x, out vec3 gradient) {
     vec4 theta = hash * 3.883222077;
     vec4 sz = hash * -0.006920415 + 0.996539792;
     vec4 szPrime = sqrt(1.0 - sz * sz);
-    vec4 gx = cos(theta) * szPrime;
-    vec4 gy = sin(theta) * szPrime;
+    vec4 Ct = cos(theta);
+    vec4 St = sin(theta);
+    vec4 gx = Ct * szPrime;
+    vec4 gy = St * szPrime;
     vec4 gz = sz;
+    if (alpha != 0.0) {
+        // q is unit and perpendicular to the gradient: turned by psi from
+        // (St, -Ct, 0) towards gradient × (St, -Ct, 0).
+        vec4 psi = hash * 0.108705628;
+        vec4 Cp = cos(psi);
+        vec4 Sp = sin(psi);
+        vec4 qx = Cp * St + Sp * sz * Ct;
+        vec4 qy = -Cp * Ct + Sp * sz * St;
+        vec4 qz = -Sp * szPrime;
+        float Ca = cos(alpha);
+        float Sa = sin(alpha);
+        gx = Ca * gx + Sa * qx;
+        gy = Ca * gy + Sa * qy;
+        gz = Ca * gz + Sa * qz;
+    }
 
     vec3 g0 = vec3(gx.x, gy.x, gz.x);
     vec3 g1 = vec3(gx.y, gy.y, gz.y);
@@ -106,9 +149,14 @@ float simplexNoise(vec3 x, out vec3 gradient) {
     return 39.5 * dot(w3, gdotx);
 }
 
+float simplexNoise(vec3 x, vec3 period, float alpha) {
+    vec3 gradient;
+    return simplexNoise(x, period, alpha, gradient);
+}
+
 float simplexNoise(vec3 x) {
     vec3 gradient;
-    return simplexNoise(x, gradient);
+    return simplexNoise(x, vec3(0.0), 0.0, gradient);
 }
 
 float simplexNoise(vec2 v) {

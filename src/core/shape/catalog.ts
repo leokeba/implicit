@@ -302,6 +302,9 @@ export const BUILDERS: BuilderSpec[] = [
         params: [options([
             { name: 'scale', type: 'num', template: '1', optional: true },
             { name: 'offset', type: 'vec3', template: '[0, 0, 0]', optional: true },
+            { name: 'period', type: 'vec3', template: '[4, 0, 0]', optional: true },
+            { name: 'rotation', type: 'num', template: '0', optional: true },
+            { name: 'around', type: 'num', template: '8', optional: true },
         ])],
     },
     {

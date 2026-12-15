@@ -247,16 +247,43 @@ export function remap(value: Num, inLow: Num, inHigh: Num, outLow: Num, outHigh:
 // Pattern and mask fields.
 
 export const noise = {
-    /** Simplex noise (psrdnoise: continuous, |n| ≤ 1.041, |∇| ≤ 6.26) at point * scale + offset. */
-    simplex(options: { scale?: Num | Vec3; offset?: Vec3 } = {}): Field {
+    /**
+     * Simplex noise (psrdnoise: continuous, |n| ≤ 1.043, |∇| ≤ 6.27), at
+     * point * scale + offset.
+     *
+     * - `period`: tiles the noise along x, y, z (in noise units, after
+     *   `scale`); 0 leaves an axis untiled. Whole numbers only, or it seams.
+     * - `rotation`: turns every gradient of the noise by this many degrees,
+     *   so the pattern flows continuously as it changes (a uniform animates
+     *   it, a field such as `height` makes it evolve along the part).
+     * - `around`: wraps the noise around the y axis, seamlessly, with this
+     *   many cells per turn (a whole number): it is sampled at
+     *   (around · θ / 2π, y · scale, ρ · scale) + offset with an x period of
+     *   `around`, and `scale` must then be a single number. Inside a
+     *   `radial` radius this is the way to texture a vase.
+     */
+    simplex(options: { scale?: Num | Vec3; offset?: Vec3; period?: Vec3; rotation?: Num; around?: Num } = {}): Field {
         const object = checkObject(options, 'noise.simplex(...)');
         if (Array.isArray(object.scale)) {
+            if (object.around !== undefined) {
+                throw new Error('noise.simplex: with `around`, scale must be one number (it scales height and radius).');
+            }
             checkVec3(object.scale, 'noise.simplex: scale');
         } else {
             checkOptionalNum(object.scale, 'noise.simplex: scale');
         }
         if (object.offset !== undefined) {
             checkVec3(object.offset, 'noise.simplex: offset');
+        }
+        if (object.period !== undefined) {
+            checkVec3(object.period, 'noise.simplex: period');
+        }
+        checkOptionalNum(object.rotation, 'noise.simplex: rotation');
+        checkOptionalNum(object.around, 'noise.simplex: around');
+        for (const [name, value] of [['around', object.around], ...(Array.isArray(object.period) ? object.period.map((entry, index) => [`period[${index}]`, entry]) : [])] as Array<[string, unknown]>) {
+            if (typeof value === 'number' && (!Number.isInteger(value) || value < 0)) {
+                throw new Error(`noise.simplex: ${name} must be a whole number (the noise would seam), not ${value}.`);
+            }
         }
         return fieldNode('noise.simplex', [options]);
     },

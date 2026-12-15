@@ -63,12 +63,14 @@ export interface CompiledShapePickProgram {
 
 /**
  * A slot whose value the program computes from the others (`bounds.ts`)
- * rather than reads from scene.ts: a radial's smallest radius, below which
- * its distance eases off the axis (see "Distance bounds").
+ * rather than reads from scene.ts: the smallest radius of an angle-dependent
+ * radial or of a polar section with harmonics, below which its distance eases
+ * off the axis or the section's centre (see "Distance bounds").
  */
 export interface DerivedShapeSlot {
     index: number;
-    kind: 'radialMinRadius';
+    /** The smallest radius of an angle-dependent `radial` or a `polar` section with harmonics. */
+    kind: 'minRadius';
     node: ShapeNode;
 }
 
@@ -505,17 +507,31 @@ class ShapeCompiler {
                 return `(${outLow} + (${value} - ${inLow}) / (${inHigh} - ${inLow}) * (${outHigh} - ${outLow}))`;
             }
             case 'noise.simplex': {
-                const { scale, offset } = options(0);
-                let point = p;
-                if (Array.isArray(scale)) {
-                    point = `${point} * ${this.vec3(scale, frame, body, site, '0.scale')}`;
-                } else if (scale !== undefined) {
-                    point = `${point} * ${n(scale, '0.scale')}`;
+                const { scale, offset, period, rotation, around } = options(0);
+                let point: string;
+                let periodVector = period === undefined ? null : this.vec3(period, frame, body, site, '0.period');
+                if (around !== undefined) {
+                    // Around the y axis: θ runs over `around` noise units, tiled to close the seam.
+                    const cells = body.once(n(around, '0.around'));
+                    const factor = scale === undefined ? '1.0' : body.once(n(scale, '0.scale'));
+                    point = `vec3(${cells} * atan(${p}.z, ${p}.x) / ${TAU}, ${p}.y * ${factor}, length(${p}.xz) * ${factor})`;
+                    periodVector = periodVector === null ? `vec3(${cells}, 0.0, 0.0)` : `vec3(${cells}, (${periodVector}).yz)`;
+                } else {
+                    point = p;
+                    if (Array.isArray(scale)) {
+                        point = `${point} * ${this.vec3(scale, frame, body, site, '0.scale')}`;
+                    } else if (scale !== undefined) {
+                        point = `${point} * ${n(scale, '0.scale')}`;
+                    }
                 }
                 if (offset !== undefined) {
                     point = `${point} + ${this.vec3(offset, frame, body, site, '0.offset')}`;
                 }
-                return `simplexNoise(${point})`;
+                if (periodVector === null && rotation === undefined) {
+                    return `simplexNoise(${point})`;
+                }
+                const alpha = rotation === undefined ? '0.0' : `radians(${n(rotation, '0.rotation')})`;
+                return `simplexNoise(${point}, ${periodVector ?? 'vec3(0.0)'}, ${alpha})`;
             }
             case 'thread': {
                 const { pitch, crest, handedness } = options(0);
@@ -589,7 +605,7 @@ class ShapeCompiler {
                 // axis, so the distance keeps a bound; the surface, at ρ ≥ rMin, is unchanged.
                 const index = this.slots.length;
                 this.slots.push({ index, value: 0, step: site.owner, path: joinPath(site.path, '~minRadius'), source: null });
-                this.derivedSlots.push({ index, kind: 'radialMinRadius', node });
+                this.derivedSlots.push({ index, kind: 'minRadius', node });
                 const rho = body.local('float', `length(${p}.xz)`);
                 const r = body.local('float', radius);
                 const rMin = shapeSlotExpression(index);
@@ -731,7 +747,16 @@ class ShapeCompiler {
                     const at = `0.harmonics.${index}`;
                     return `${n(harmonic[1], `${at}.1`)} * cos(${n(harmonic[0], `${at}.0`)} * ${sectionAngle} + ${n(harmonic[2], `${at}.2`)})`;
                 });
-                return `(length(${q}) - ${radius} * (1.0 + ${terms.join(' + ')}))`;
+                // As in radial: inside the section's smallest radius (a derived slot) the
+                // harmonics ease off towards the centre, so the angular slope stays bounded
+                // there; the outline, at |q| ≥ that radius, is unchanged.
+                const index = this.slots.length;
+                this.slots.push({ index, value: 0, step: site.owner, path: joinPath(site.path, '~minRadius'), source: null });
+                this.derivedSlots.push({ index, kind: 'minRadius', node });
+                const length = body.local('float', `length(${q})`);
+                const r = body.local('float', `${radius} * (1.0 + ${terms.join(' + ')})`);
+                const rMin = shapeSlotExpression(index);
+                return `(${length} - (${length} < ${rMin} ? ${rMin} + (${r} - ${rMin}) * ${length} / ${rMin} : ${r}))`;
             }
             default:
                 throw new Error(`The shape compiler does not know '${node.op}'.`);
@@ -766,6 +791,8 @@ function dependsOnAngle(value: unknown): boolean {
         case 'angle':
         case 'thread':
             return true;
+        case 'noise.simplex':
+            return (value.args[0] as Record<string, unknown> | undefined)?.around !== undefined || value.args.some(dependsOnAngle);
         case 'glsl.field':
             return (value.args[1] as Record<string, unknown> | undefined)?.space === 'surface';
         case 'world':
