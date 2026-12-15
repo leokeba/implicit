@@ -3,7 +3,7 @@
  * readout scales tallies by (OPTICS-PLAN.md section 4.6, "Power").
  */
 
-import { greyBodySpectrum, whiteLedSpectrum, type EmissionSpectrum } from '../spectra/spectra';
+import { greyBodySpectrum, tungstenSpectrum, whiteLedSpectrum, type EmissionSpectrum } from '../spectra/spectra';
 import type { EmitterSpec, SpectrumSpec } from './types';
 
 export interface EmissionSummary {
@@ -22,7 +22,7 @@ export interface EmissionSummary {
 }
 
 export function spectrumKey(spectrum: SpectrumSpec): string {
-    return spectrum.kind === 'planck' ? `planck:${spectrum.temperatureK}` : `whiteLed:${spectrum.cct}`;
+    return spectrum.kind === 'whiteLed' ? `whiteLed:${spectrum.cct}` : `${spectrum.kind}:${spectrum.temperatureK}`;
 }
 
 const spectrumCache = new Map<string, EmissionSpectrum>();
@@ -31,7 +31,9 @@ export function emissionSpectrum(spectrum: SpectrumSpec): EmissionSpectrum {
     const key = spectrumKey(spectrum);
     let table = spectrumCache.get(key);
     if (!table) {
-        table = spectrum.kind === 'planck' ? greyBodySpectrum(spectrum.temperatureK) : whiteLedSpectrum(spectrum.cct);
+        table = spectrum.kind === 'planck'
+            ? greyBodySpectrum(spectrum.temperatureK)
+            : spectrum.kind === 'tungsten' ? tungstenSpectrum(spectrum.temperatureK) : whiteLedSpectrum(spectrum.cct);
         spectrumCache.set(key, table);
     }
     return table;

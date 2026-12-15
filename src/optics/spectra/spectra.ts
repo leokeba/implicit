@@ -95,13 +95,71 @@ function tabulate(density: (nm: number) => number, inBandFraction: number): Emis
  * the emissivity, so the sampling table and efficacy follow from T alone.
  */
 export function greyBodySpectrum(temperatureK: number): EmissionSpectrum {
+    return thermalSpectrum(temperatureK, () => 1, 1);
+}
+
+/**
+ * Hot tungsten at `temperatureK`: Planck's radiance times tungsten's spectral
+ * emissivity, which falls with wavelength, so the light is a little bluer
+ * than a grey body's at the same temperature and more of the radiated power
+ * lands in the band. The in-band share is taken against the total emissivity,
+ * since the electrical power model's radiated fraction counts every
+ * wavelength.
+ */
+export function tungstenSpectrum(temperatureK: number): EmissionSpectrum {
+    return thermalSpectrum(
+        temperatureK,
+        (nm) => tungstenEmissivity(nm, temperatureK),
+        tungstenTotalEmissivity(temperatureK),
+    );
+}
+
+/**
+ * Tungsten's spectral emissivity: Larrabee's (1959) fit to his normal
+ * emittance measurements, 0.4–0.926 µm and 1600–2800 K; the band's ends and
+ * the temperatures around that range are mild extrapolations.
+ */
+export function tungstenEmissivity(nm: number, temperatureK: number): number {
+    const um = nm * 1e-3;
+    return 0.4655 + 0.01558 * um + 0.2675e-4 * temperatureK - 0.7305e-4 * um * temperatureK;
+}
+
+/** Tungsten's total emissivity against temperature (Forsythe & Worthing 1925), K → ε. */
+const TUNGSTEN_TOTAL_EMISSIVITY: ReadonlyArray<readonly [number, number]> = [
+    [1000, 0.114], [1200, 0.143], [1400, 0.175], [1600, 0.207], [1800, 0.236],
+    [2000, 0.260], [2200, 0.281], [2400, 0.297], [2600, 0.312], [2800, 0.322],
+    [3000, 0.331], [3200, 0.337], [3400, 0.341], [3600, 0.344],
+];
+
+/** Tungsten's total emissivity at `temperatureK`, interpolated linearly (clamped to 1000–3600 K). */
+export function tungstenTotalEmissivity(temperatureK: number): number {
+    const table = TUNGSTEN_TOTAL_EMISSIVITY;
+    if (temperatureK <= table[0][0]) {
+        return table[0][1];
+    }
+    for (let index = 1; index < table.length; index++) {
+        const [t1, e1] = table[index];
+        if (temperatureK <= t1) {
+            const [t0, e0] = table[index - 1];
+            return e0 + ((e1 - e0) * (temperatureK - t0)) / (t1 - t0);
+        }
+    }
+    return table[table.length - 1][1];
+}
+
+/**
+ * A thermal emitter: `emissivity(λ)` times Planck's radiance. The in-band
+ * share is ∫band ε B dλ against the total radiance ε_total σT⁴/π.
+ */
+function thermalSpectrum(temperatureK: number, emissivity: (nm: number) => number, totalEmissivity: number): EmissionSpectrum {
+    const density = (nm: number): number => emissivity(nm) * planckRadiance(nm, temperatureK);
     let inBand = 0;
     for (let bin = 0; bin < BAND_BINS; bin++) {
-        inBand += planckRadiance(BAND_MIN_NM + bin + 0.5, temperatureK);
+        inBand += density(BAND_MIN_NM + bin + 0.5);
     }
-    // ∫B dλ over the band (1 nm bins) against σT⁴/π over all wavelengths.
-    const totalRadiance = (STEFAN_BOLTZMANN * temperatureK ** 4) / Math.PI;
-    return tabulate((nm) => planckRadiance(nm, temperatureK), (inBand * 1e-9) / totalRadiance);
+    // ∫ε B dλ over the band (1 nm bins) against ε_total σT⁴/π over all wavelengths.
+    const totalRadiance = (totalEmissivity * STEFAN_BOLTZMANN * temperatureK ** 4) / Math.PI;
+    return tabulate(density, (inBand * 1e-9) / totalRadiance);
 }
 
 /** Pump and phosphor bands of the parametric white LED. */

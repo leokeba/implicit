@@ -224,7 +224,7 @@ All emitters are geometric objects with a spectrum and an angular emission law:
 
 | Emitter | Geometry | Emission | Spectrum |
 | --- | --- | --- | --- |
-| `filament.straight` | tube along a segment | Lambertian from the tube surface | grey-body Planck |
+| `filament.straight` | tube along a segment | Lambertian from the tube surface | tungsten: Planck × spectral emissivity |
 | `filament.arc` | tube along an arc | " | " |
 | `filament.helix` | coil: wire Ø, coil Ø, pitch, length (later: coiled-coil) | " | " |
 | `filament.curve` | tube along a user polyline or Catmull-Rom curve | " | " |
@@ -241,10 +241,10 @@ All emitters are geometric objects with a spectrum and an angular emission law:
 **Power:**
 
 - `power: { radiantW }` or `{ luminousLm }` set in-band flux directly.
-- `power: { electricalW, radiatedFraction }` gives total radiant flux. The in-band share follows from the Planck integral at the filament temperature.
+- `power: { electricalW, radiatedFraction }` gives total radiant flux. The in-band share follows from the spectrum: ∫band ε(λ) B(λ, T) dλ against ε_total σT⁴/π (ε = 1 for a grey body).
 - `power: { emissivity }` (Planck mode) derives flux from temperature, surface area and emissivity alone. With this, the coil's geometry determines its output.
 
-Tungsten starts as a grey body (ε ≈ 0.35). A spectral emissivity table comes in Phase 3. Real tungsten is slightly bluer than a blackbody at the same temperature.
+Filaments are tungsten (`tungsten(T)`, see *Spectral tungsten* in section 5): slightly bluer than a blackbody at the same temperature, and with more of the radiated power in the band.
 
 ### 4.7 Materials
 
@@ -441,7 +441,7 @@ Still open from 1b/1c after L2: several bodies and emitters per world; pinned `g
 - **Study GLSL** is inline in `study.ts` for now (study folders bundle `.ts`/`.js` only): global functions and consts defining `float field(vec3 p)` in mm, reading float uniforms by name, so changing a value never recompiles. A body is solid (d < 0) or, with `shellMm`, a sheet around d = 0; it is kept inside `boundsMm`.
 - **Composition** (`world/compose.ts`, `world/glsl-rename.ts`): each body's module gets its top-level functions, consts, structs, macros and uniforms prefixed `ob<i>_`, so the scene library can appear twice and two studies can both call their entry `field`. The trace shader sphere-traces the minimum over bodies, skipping a body whose world box is farther than the best distance so far; placement, form, material and Lipschitz bound are per-body uniform arrays, and the program key is the bodies' GLSL and uniform names only.
 - **Overlay:** study bodies are drawn as the outline of their placed box (the raymarched viewport shows only the scene).
-- **Coiled filament** (`filament.helix({ from, to, wireDiameterMm, coilDiameterMm, pitchMm, temperatureK, power })`): emission is area-uniform on the wire's tube, with the `(1 − κ r cos φ)` metric factor applied by rejection, and cosine-weighted about the wire's normal. The coil is intersected by marching the distance to its centreline (Newton from the three nearest turns, θ clamped so the ends are rounded) inside its bounding cylinder, from every photon's first segment on, so its turns shade each other. A hit counts within a tenth of the 1e-4 mm tolerance: the full tolerance inflated the wire enough to bias the caught share by +3σ. Light caught by the coil ends as "Back on the source" (absorbed; tungsten's reflectance comes with the spectral emissivity in Phase 3).
+- **Coiled filament** (`filament.helix({ from, to, wireDiameterMm, coilDiameterMm, pitchMm, temperatureK, power })`): emission is area-uniform on the wire's tube, with the `(1 − κ r cos φ)` metric factor applied by rejection, and cosine-weighted about the wire's normal. The coil is intersected by marching the distance to its centreline (Newton from the three nearest turns, θ clamped so the ends are rounded) inside its bounding cylinder, from every photon's first segment on, so its turns shade each other. A hit counts within a tenth of the 1e-4 mm tolerance: the full tolerance inflated the wire enough to bias the caught share by +3σ. Light caught by the coil ends as "Back on the source" (absorbed; tungsten's reflectance, about 0.5 in the visible, is not modelled yet).
 - **Validation:** V3 (screen with a hole: flux through the aperture, centre illuminance), V4 (integrating sphere with a port, flux leaving through the port, f / (1 − ρ(1 − f))) and V7 (the share of a coil's light its own turns catch, for a tight and a loose coil, against an independent CPU Monte Carlo over a capsule chain, `scripts/coil-reference.mjs`). The suite passes V1–V7: V3 −1.4σ / +1.7σ, V4 −1.9σ (relative error 1.6e-4; +0.2σ with another seed, +1.0σ at ρ = 0.95), V7 −0.2σ (tight coil, 44.88 % caught) and −0.4σ (loose, 20.73 %), the others unchanged to the digit. The suite takes about 42 s. With the default scene as a printed body, first-light runs at about 46 M photons/s.
 
 Still open from 1b/1c: free-form curve filaments; study GLSL in sibling `.glsl` files; the Lipschitz audit. In the viewport, a study without a scene body still shows the scene.
@@ -500,6 +500,12 @@ Still open: in the viewport, a study without a followed scene still shades the o
 
 - **`glossy({ reflectance, spreadDeg })`**: a Phong lobe cos^e α about the mirror direction, e = ln ½ / ln cos(spread), so the lobe's intensity halves `spreadDeg` from the mirror direction. Survival stays analog (probability ρ); a direction the lobe sends under the surface is absorbed, so grazing light reflects a little less than ρ (an energy-losing lobe, the usual price of sampling Phong about the mirror direction). Material code 3, `uOptGlossExponent` per body; first-light offers it with a spread param.
 - **V11** (section 6): a Lambertian disc 10 mm over a 1 m glossy floor, spread 20°, ρ 0.9: reflected flux +0.4σ at 100 M photons (σ ≈ 1e-4 of the flux, against a lobe loss of 3.4 % of it).
+
+### Spectral tungsten (done, 2026-12-15)
+
+- **`tungsten(temperatureK)`** (1000–3600 K), the spectrum every `filament.*` builder now uses: Planck's radiance times tungsten's spectral emissivity, Larrabee's (1959) fit ε(λ, T) = 0.4655 + 0.01558 λ + 2.675e-5 T − 7.305e-5 λT (λ in µm; fitted over 0.4–0.926 µm and 1600–2800 K, extrapolated mildly to the band's ends). The in-band share of the radiated power is taken against the total emissivity (Forsythe & Worthing's table, 0.114 at 1000 K to 0.344 at 3600 K, interpolated), since the electrical power model's radiated fraction counts every wavelength. The fit is a normal emissivity and the table's a total one; the mismatch is a few percent at most.
+- What it changes, against a grey body at the same temperature: 2800 K tungsten has a colour temperature of 2911 K (the literature gives about 2900 K) and gives 20.1 lm per radiated W against 14.9; at 2700 K, 16.9 against 12.4. A 25 W filament at 2700 K (90 % radiated) now emits 381 lm instead of 278, and the light-trap `result.json` was regenerated for it. Tungsten's reflectance (caught light still ends as "Back on the source") is left for when a study needs it.
+- V5 gains a Tungsten option: −1.2σ / −0.9σ at 200 M photons.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
@@ -598,7 +604,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V2 | Lambertian disc source radius `a`, coaxial plane at `h` | on-axis `E = M a² / (a² + h²)`, `M = Φ / (π a²)` |
 | V3 | Spherical source above an absorbing screen with a circular hole, receiver below | flux through the hole `Φ (1 − d / √(d² + a²)) / 2` (exact for a sphere source); centre illuminance as if unobstructed |
 | V4 | Isotropic source at the centre of a Lambertian sphere, reflectance `ρ`, with a port that is a share `f` of its area | flux through the port `Φ f / (1 − ρ (1 − f))` (the sphere spreads reflected light evenly; equivalent to the uniform wall irradiance `E = Φ / (4πR² (1 − ρ))` of the closed sphere) |
-| V5 | Blackbody at T, no geometry | emitted lumens = `683 ∫ V B_T / ∫ B_T` × in-band flux, computed in TS |
+| V5 | Blackbody, tungsten or white LED at T, no geometry | emitted lumens = `683 ∫ V S / ∫ S` × in-band flux (S the spectrum), computed in TS |
 | V6 | Lambertian disc, far field | `I(γ) = I₀ cos γ`, checked as band averages over γ |
 | V7 | Coiled filament alone, a tight and a loose coil | share of its light caught by its own turns, against an independent CPU Monte Carlo (`scripts/coil-reference.mjs`); a straight wire catches none, so the coil always gives out less |
 | V8 | Grey-body sphere plus an upward LED grid far to its side, far field | lower hemisphere `Φ_sphere / 2`, upper `Φ_sphere / 2 + Φ_grid`: the flux-proportional emitter choice and per-emitter spectra |

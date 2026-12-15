@@ -336,6 +336,14 @@ export function planck(temperatureK: number): SpectrumSpec {
     return { kind: 'planck', temperatureK };
 }
 
+/**
+ * Hot tungsten's spectrum at `temperatureK` (1000–3600 K): Planck's shape
+ * times tungsten's spectral emissivity, which the filament builders use.
+ */
+export function tungsten(temperatureK: number): SpectrumSpec {
+    return { kind: 'tungsten', temperatureK };
+}
+
 /** A phosphor-converted white LED's spectrum (parametric), on the Planckian locus at `cct`. */
 export function whiteLed(cct: number): SpectrumSpec {
     return { kind: 'whiteLed', cct };
@@ -374,7 +382,7 @@ export const filament = {
             a: [...options.from],
             b: [...options.to],
             radiusMm: options.wireDiameterMm / 2,
-            spectrum: planck(options.temperatureK),
+            spectrum: tungsten(options.temperatureK),
             power: toPower(options.power),
         };
     },
@@ -393,7 +401,7 @@ export const filament = {
             radiusMm: options.wireDiameterMm / 2,
             coilRadiusMm: options.coilDiameterMm / 2,
             pitchMm: options.pitchMm,
-            spectrum: planck(options.temperatureK),
+            spectrum: tungsten(options.temperatureK),
             power: toPower(options.power),
         };
     },
@@ -436,7 +444,7 @@ export const filament = {
             arcRadiusMm,
             sweepDeg: (sweep * 180) / Math.PI,
             radiusMm: options.wireDiameterMm / 2,
-            spectrum: planck(options.temperatureK),
+            spectrum: tungsten(options.temperatureK),
             power: toPower(options.power),
         };
     },
@@ -1000,11 +1008,15 @@ function normalizeSpectrum(spectrum: SpectrumSpec | undefined): SpectrumSpec {
         requireRange(spectrum.temperatureK, 500, 10000, 'spectrum temperature (K)');
         return { kind: 'planck', temperatureK: spectrum.temperatureK };
     }
+    if (spectrum?.kind === 'tungsten') {
+        requireRange(spectrum.temperatureK, 1000, 3600, 'tungsten temperature (K)');
+        return { kind: 'tungsten', temperatureK: spectrum.temperatureK };
+    }
     if (spectrum?.kind === 'whiteLed') {
         requireRange(spectrum.cct, 2200, 8000, 'white LED CCT (K)');
         return { kind: 'whiteLed', cct: spectrum.cct };
     }
-    throw new Error('The emitter needs a spectrum: planck(temperatureK) or whiteLed(cct).');
+    throw new Error('The emitter needs a spectrum: planck(temperatureK), tungsten(temperatureK) or whiteLed(cct).');
 }
 
 function normalizePower(power: PowerSpec | undefined): PowerSpec {

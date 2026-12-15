@@ -83,6 +83,8 @@ export interface BodySpec {
 export type SpectrumSpec =
     /** A grey body: Planck's shape at the given temperature. */
     | { kind: 'planck'; temperatureK: number }
+    /** Hot tungsten: Planck's shape times tungsten's spectral emissivity at the given temperature. */
+    | { kind: 'tungsten'; temperatureK: number }
     /** A phosphor-converted white LED, parametric: a blue pump plus a broad phosphor band tuned to the CCT. */
     | { kind: 'whiteLed'; cct: number };
 

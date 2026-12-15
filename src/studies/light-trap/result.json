@@ -28,14 +28,14 @@
     "figures": [
         {
             "label": "Aperture efficiency (on the receiver)",
-            "value": 0.005847673048563219,
-            "sigma": 9.049443527905692e-05,
+            "value": 0.005861942855591559,
+            "sigma": 8.852854309375834e-05,
             "unit": "%"
         },
         {
             "label": "Out of the trap (receiver + far field)",
-            "value": 0.005847673048563219,
-            "sigma": 9.049443527905692e-05,
+            "value": 0.005861942855591559,
+            "sigma": 8.852854309375834e-05,
             "unit": "%"
         },
         {
@@ -46,26 +46,26 @@
         },
         {
             "label": "Centre illuminance",
-            "value": 6.8281721123887165,
-            "sigma": 0.8298842809119061,
+            "value": 9.367784079574463,
+            "sigma": 1.1128790191636868,
             "unit": "lx"
         },
         {
             "label": "Spot radius (50 % of centre)",
-            "value": 20.914063098361005,
+            "value": 20.904137797552124,
             "sigma": null,
             "unit": "mm"
         },
         {
-            "label": "Penumbra width (90 \u2192 10 %)",
-            "value": 7.745801818597634,
+            "label": "Penumbra width (90 → 10 %)",
+            "value": 7.761169441946102,
             "sigma": null,
             "unit": "mm"
         },
         {
             "label": "Flux on receiver",
-            "value": 0.016285882042985027,
-            "sigma": 0.00025202874481215635,
+            "value": 0.02232432334649842,
+            "sigma": 0.00033714757548929374,
             "unit": "lm"
         },
         {
@@ -112,7 +112,7 @@
         },
         {
             "label": "Emitted",
-            "value": 278.50192559904644,
+            "value": 380.8348852326975,
             "sigma": null,
             "unit": "lm"
         }
