@@ -128,6 +128,12 @@ The slicer should become an explicit pipeline:
 
 ## Phase 1: Shrink App Shell Ownership
 
+**Status (2026-12-15): done.** App.svelte went from 2,237 lines to about 720: layout, the runtime snapshot, inspector wiring, lifecycle and markup. The rest moved to rune modules (`.svelte.ts` factories that close over `$state` and return getters and actions):
+- `src/app/editor-session.svelte.ts`: scene and postprocess documents, save, revert and create, manifest edits from the UI, the workspace backend with its polling and overrides, and the editor panel's props;
+- `src/app/print-session.svelte.ts`: the G-code artifact and its signatures, generate, download, send and benchmark, the printer connection and the Bambu handoff folder, postprocess auto-update, the toolpath preview;
+- `src/app/shape-session.svelte.ts`: Shape-tab selection, pick, handles and menu actions, the silhouette and measured-bound effects;
+- `src/app/name-dialog.svelte.ts`: the name prompt.
+
 ### Goal
 
 Move workflow state and imperative actions out of `src/App.svelte` without changing the visible UI.
