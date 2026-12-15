@@ -475,6 +475,8 @@ class ShapeCompiler {
                 return `${p}.y`;
             case 'angle':
                 return `atan(${p}.z, ${p}.x)`;
+            case 'axisDistance':
+                return `length(${p}.xz)`;
             case 'height01':
                 return height01(p, body.once(n(options(0).halfHeight, '0.halfHeight')));
             case 'world':

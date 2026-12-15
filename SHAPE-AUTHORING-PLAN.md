@@ -49,7 +49,7 @@ Those observations lead to the two central ideas:
 | --- | --- | --- |
 | `Shape` | 3D signed distance function | `sphere`, `cylinder`, `radial`, `union`, `twist` |
 | `Shape2D` | 2D signed distance function, for sections and extrusions | `circle`, `rect`, `polygon`, `superellipse`, `polar` |
-| `Field` | scalar function of position | `height`, `angle`, `height01`, `curve.y(...)`, `noise.simplex`, `thread`, `mix(a, b, t)` |
+| `Field` | scalar function of position | `height`, `angle`, `axisDistance`, `height01`, `curve.y(...)`, `noise.simplex`, `thread`, `mix(a, b, t)` |
 | `number` | constant, editable in the UI | `0.39`, or a value step `const halfHeight = 1.55` |
 | `Uniform` | a named scene uniform with a UI control; also a `Field` | `uniform({ default: 1.7, min: 0.8, max: 3.2 })` |
 

@@ -367,6 +367,7 @@ export const BUILDERS: BuilderSpec[] = [
 export const BUILTIN_FIELDS: Array<{ name: string; description: string }> = [
     { name: 'height', description: 'The point\'s y.' },
     { name: 'angle', description: 'The point\'s angle around the y axis, -π to π.' },
+    { name: 'axisDistance', description: 'The point\'s distance from the y axis.' },
 ];
 
 const byName = new Map(BUILDERS.map((builder) => [builder.name, builder]));

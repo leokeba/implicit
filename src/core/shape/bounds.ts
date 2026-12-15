@@ -479,6 +479,8 @@ class BoundPass {
                 return { lo: context.box.y[0], hi: context.box.y[1], gr: 0, gy: 1, ga: 0, gc: 0 };
             case 'angle':
                 return { lo: -Math.PI, hi: Math.PI, gr: 0, gy: 0, ga: 1, gc: 0 };
+            case 'axisDistance':
+                return { lo: Math.hypot(absInterval(context.box.x)[0], absInterval(context.box.z)[0]), hi: maxRho(context.box), gr: 1, gy: 0, ga: 0, gc: 0 };
             case 'height01':
                 return height01(this.fieldOf(HEIGHT, context), option('halfHeight'));
             case 'world': {

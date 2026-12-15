@@ -148,6 +148,9 @@ export const height: Field = fieldNode('height', []);
 /** Angle around the y axis, atan(z, x), in radians. */
 export const angle: Field = fieldNode('angle', []);
 
+/** Distance from the y axis, length(xz). */
+export const axisDistance: Field = fieldNode('axisDistance', []);
+
 /** 0 at y = -halfHeight, 1 at y = +halfHeight, clamped. */
 export function height01(options: { halfHeight: Num }): Field {
     const object = checkObject(options, 'height01(...)');
