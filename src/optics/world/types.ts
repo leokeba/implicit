@@ -102,10 +102,29 @@ export type EmitterSpec =
      * (and absorbs) its own light between turns.
      */
     | (EmitterBase & { kind: 'helix'; a: Vec3; b: Vec3; radiusMm: number; coilRadiusMm: number; pitchMm: number })
+    /**
+     * A bent filament: a wire of radius `radiusMm` along a circular arc of
+     * centreline radius `arcRadiusMm` around `center`, starting in the
+     * direction `uAxis` and turning towards `vAxis` (orthonormal) by
+     * `sweepDeg`. Lambertian from the wire's surface; the bend catches a
+     * little of its own light.
+     */
+    | (EmitterBase & { kind: 'arc'; center: Vec3; uAxis: Vec3; vAxis: Vec3; arcRadiusMm: number; sweepDeg: number; radiusMm: number })
     /** A small Lambertian sphere: isotropic overall (validation V1). */
     | (EmitterBase & { kind: 'sphere'; center: Vec3; radiusMm: number })
     /** A flat Lambertian disc emitting from its front face (LED die, validation V2 and V6). */
     | (EmitterBase & { kind: 'disc'; center: Vec3; normal: Vec3; radiusMm: number });
+
+/** `count` points (at least 2) along an arc emitter's centreline, from its start to its end. */
+export function arcPoints(arc: Extract<EmitterSpec, { kind: 'arc' }>, count: number): Vec3[] {
+    const sweep = (arc.sweepDeg * Math.PI) / 180;
+    return Array.from({ length: Math.max(2, count) }, (_, index) => {
+        const theta = (sweep * index) / (Math.max(2, count) - 1);
+        const cos = Math.cos(theta) * arc.arcRadiusMm;
+        const sin = Math.sin(theta) * arc.arcRadiusMm;
+        return [0, 1, 2].map((axis) => arc.center[axis] + arc.uAxis[axis] * cos + arc.vAxis[axis] * sin) as Vec3;
+    });
+}
 
 export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec;
 

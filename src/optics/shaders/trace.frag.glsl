@@ -49,10 +49,10 @@ uniform int uOptBandBins;
 
 // Per emitter, packed four vec4s each.
 uniform int uOptEmitterCount;
-uniform vec4 uOptEmitterA[OPT_MAX_EMITTERS];     // xyz: tube or coil axis start, or sphere / disc centre; w: wire, sphere or disc radius
-uniform vec4 uOptEmitterB[OPT_MAX_EMITTERS];     // xyz: tube or coil axis end; w: coil, radius of the wire's centreline
-uniform vec4 uOptEmitterN[OPT_MAX_EMITTERS];     // xyz: disc front; w: coil, axial advance per turn
-uniform vec4 uOptEmitterInfo[OPT_MAX_EMITTERS];  // x: kind (0 tube, 1 sphere, 2 disc, 3 coil); y: cumulative share of the flux
+uniform vec4 uOptEmitterA[OPT_MAX_EMITTERS];     // xyz: tube or coil axis start, sphere / disc / arc centre; w: wire, sphere or disc radius
+uniform vec4 uOptEmitterB[OPT_MAX_EMITTERS];     // xyz: tube or coil axis end, arc start direction; w: coil or arc, radius of the wire's centreline
+uniform vec4 uOptEmitterN[OPT_MAX_EMITTERS];     // xyz: disc front, arc sweep direction; w: coil, axial advance per turn; arc, sweep (rad)
+uniform vec4 uOptEmitterInfo[OPT_MAX_EMITTERS];  // x: kind (0 tube, 1 sphere, 2 disc, 3 coil, 4 arc); y: cumulative share of the flux
 
 uniform int uOptPlaneCount;
 uniform int uOptPlaneSensor[OPT_MAX_PLANES];  // index in the world's sensors
@@ -318,12 +318,96 @@ void optEmitCoil(int e, out vec3 origin, out vec3 direction) {
     direction = optCosineDirection(n);
 }
 
+// --- The arc -----------------------------------------------------------------
+// A wire bent along a circle: centreline c + R (u cos θ + v sin θ) for θ from
+// 0 to the sweep Θ, rounded at its ends.
+
+// Exact distance from p to the centreline: the circle's where p's angle lies
+// on the arc, else the nearer end (distance grows with the angle between).
+float optArcDistance(int e, vec3 p) {
+    vec3 q = p - uOptEmitterA[e].xyz;
+    vec3 u = uOptEmitterB[e].xyz;
+    vec3 v = uOptEmitterN[e].xyz;
+    float R = uOptEmitterB[e].w;
+    float sweep = uOptEmitterN[e].w;
+    vec3 local = vec3(dot(q, u), dot(q, v), dot(q, cross(u, v)));
+    float theta = atan(local.y, local.x);
+    if (theta < 0.0) {
+        theta += 2.0 * OPT_PI;
+    }
+    if (theta <= sweep) {
+        return length(vec2(length(local.xy) - R, local.z));
+    }
+    vec3 start = vec3(R, 0.0, 0.0);
+    vec3 end = vec3(R * cos(sweep), R * sin(sweep), 0.0);
+    return min(length(local - start), length(local - end));
+}
+
+// Marches the wire inside the arc's bounding sphere, as the coil does.
+float optArcHit(int e, vec3 ro, vec3 rd) {
+    float r = uOptEmitterA[e].w;
+    float bound = uOptEmitterB[e].w + r + 2.0 * OPT_COIL_EPS;
+    vec3 oc = ro - uOptEmitterA[e].xyz;
+    float b = dot(oc, rd);
+    float h = b * b - (dot(oc, oc) - bound * bound);
+    if (h < 0.0) {
+        return OPT_INF;
+    }
+    h = sqrt(h);
+    float t1 = -b + h;
+    float t = max(-b - h, 0.0);
+    if (t > t1) {
+        return OPT_INF;
+    }
+    for (int i = 0; i < OPT_COIL_STEPS; i++) {
+        float dist = optArcDistance(e, ro + rd * t) - r;
+        if (dist < 0.1 * OPT_COIL_EPS) {
+            return max(t, OPT_RAY_EPS);
+        }
+        t += 0.9 * max(dist, OPT_COIL_EPS);
+        if (t > t1) {
+            return OPT_INF;
+        }
+    }
+    return OPT_INF;
+}
+
+void optEmitArc(int e, out vec3 origin, out vec3 direction) {
+    vec3 u = uOptEmitterB[e].xyz;
+    vec3 v = uOptEmitterN[e].xyz;
+    vec3 w = cross(u, v);
+    float r = uOptEmitterA[e].w;
+    float R = uOptEmitterB[e].w;
+    // Area-uniform on the torus segment: its area element is r (R + r cos φ)
+    // dφ dθ, φ measured from the outward radial direction. Rejection keeps
+    // the inside of the bend from being over-sampled.
+    float k = r / R;
+    float theta = 0.0;
+    float phi = 0.0;
+    for (int i = 0; i < 16; i++) {
+        theta = uOptEmitterN[e].w * optRandom();
+        phi = 2.0 * OPT_PI * optRandom();
+        if (optRandom() * (1.0 + k) <= 1.0 + k * cos(phi)) {
+            break;
+        }
+    }
+    vec3 radial = u * cos(theta) + v * sin(theta);
+    vec3 n = radial * cos(phi) + w * sin(phi);
+    // Start just off the wire, so the arc's own march sees the photon leave.
+    origin = uOptEmitterA[e].xyz + radial * R + n * (r + 4.0 * OPT_COIL_EPS);
+    direction = optCosineDirection(n);
+}
+
 void optEmit(int e, out vec3 origin, out vec3 direction) {
     int kind = optEmitterKind(e);
     vec3 a = uOptEmitterA[e].xyz;
     float radius = uOptEmitterA[e].w;
     if (kind == 3) {
         optEmitCoil(e, origin, direction);
+        return;
+    }
+    if (kind == 4) {
+        optEmitArc(e, origin, direction);
         return;
     }
     if (kind == 1) {
@@ -407,6 +491,9 @@ float optEmitterHit(int e, vec3 ro, vec3 rd) {
     if (kind == 3) {
         return optCoilHit(e, ro, rd);
     }
+    if (kind == 4) {
+        return optArcHit(e, ro, rd);
+    }
     if (kind == 2) {
         // The disc is opaque from both sides.
         vec3 normal = uOptEmitterN[e].xyz;
@@ -463,7 +550,7 @@ float optEmitterHit(int e, vec3 ro, vec3 rd) {
 
 // The nearest emitter hit. `convexSource` is the emitter the photon just left
 // when that one is convex (a tube, sphere or disc cannot be re-hit straight
-// away); -1 otherwise, since a coil's other turns can.
+// away); -1 otherwise, since a coil's other turns and a bent wire's other end can.
 float optEmittersHit(vec3 ro, vec3 rd, int convexSource) {
     float best = OPT_INF;
     for (int e = 0; e < OPT_MAX_EMITTERS; e++) {
@@ -641,14 +728,14 @@ void main() {
     vec3 ro;
     vec3 rd;
     optEmit(source, ro, rd);
-    int convexSource = optEmitterKind(source) == 3 ? -1 : source;
+    int convexSource = optEmitterKind(source) >= 3 ? -1 : source;
 
     for (int bounce = 0; bounce <= uOptMaxBounces; bounce++) {
         vec2 uv;
         int sensor;
         float tSensor = optSensorHit(ro, rd, uv, sensor);
         // A photon leaving a tube, sphere or disc cannot re-hit it straight
-        // away (they are convex); one leaving a coil can hit another turn.
+        // away (they are convex); one leaving a coil or an arc can hit the wire again.
         // Later segments can hit any emitter.
         float tEmitter = optEmittersHit(ro, rd, bounce == 0 ? convexSource : -1);
         float tWorld = optWorldExit(ro, rd);

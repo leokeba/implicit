@@ -382,7 +382,58 @@ export const filament = {
             power: toPower(options.power),
         };
     },
+    /**
+     * A wire bent along the circular arc that starts at `from`, passes
+     * `through` and ends at `to` (three points not on one line). Lambertian
+     * from the wire's surface; the bend catches a little of its own light.
+     */
+    arc(options: { from: Vec3; through: Vec3; to: Vec3; wireDiameterMm: number; temperatureK: number; power: PowerInput }): EmitterSpec {
+        const { from, through, to } = options;
+        requireVec(from, 'arc from');
+        requireVec(through, 'arc through');
+        requireVec(to, 'arc to');
+        // Circumcentre: from + (|ac|² (ab × ac) × ab + |ab|² ac × (ab × ac)) / (2 |ab × ac|²).
+        const ab = sub3(through, from);
+        const ac = sub3(to, from);
+        const n = cross(ab, ac);
+        const nn = dot3(n, n);
+        if (nn <= 1e-12 * dot3(ab, ab) * dot3(ac, ac)) {
+            throw new Error('filament.arc needs three points that are not on one line.');
+        }
+        const left = cross(n, ab);
+        const right = cross(ac, n);
+        const center = [0, 1, 2].map((axis) => from[axis] + (dot3(ac, ac) * left[axis] + dot3(ab, ab) * right[axis]) / (2 * nn)) as Vec3;
+        const toFrom = sub3(from, center);
+        const arcRadiusMm = Math.hypot(...toFrom);
+        // from → through → to runs counter-clockwise about ab × ac.
+        const uAxis = toFrom.map((value) => value / arcRadiusMm) as Vec3;
+        const vAxis = normalize(cross(n, uAxis), 'arc plane');
+        const end = sub3(to, center);
+        let sweep = Math.atan2(dot3(end, vAxis), dot3(end, uAxis));
+        if (sweep <= 0) {
+            sweep += 2 * Math.PI;
+        }
+        return {
+            kind: 'arc',
+            center,
+            uAxis,
+            vAxis,
+            arcRadiusMm,
+            sweepDeg: (sweep * 180) / Math.PI,
+            radiusMm: options.wireDiameterMm / 2,
+            spectrum: planck(options.temperatureK),
+            power: toPower(options.power),
+        };
+    },
 };
+
+function sub3(a: Vec3, b: Vec3): Vec3 {
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function dot3(a: Vec3, b: Vec3): number {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
 
 export const led = {
     /**
@@ -884,6 +935,17 @@ function normalizeEmitter(emitter: EmitterSpec | undefined): EmitterSpec {
             throw new Error(`A coil of ${Math.round(length / emitter.pitchMm)} turns is more than the 2000 the tracer handles.`);
         }
         return { ...emitter, spectrum, power, a: [...emitter.a], b: [...emitter.b] };
+    }
+    if (emitter.kind === 'arc') {
+        requireVec(emitter.center, 'arc centre');
+        const uAxis = normalize(emitter.uAxis, 'arc start direction');
+        const v = normalize(emitter.vAxis, 'arc sweep direction');
+        // Re-orthogonalize, so the shader's frame is orthonormal.
+        const along = uAxis[0] * v[0] + uAxis[1] * v[1] + uAxis[2] * v[2];
+        const vAxis = normalize([v[0] - along * uAxis[0], v[1] - along * uAxis[1], v[2] - along * uAxis[2]], 'arc sweep direction (parallel to the start direction)');
+        requireRange(emitter.arcRadiusMm, emitter.radiusMm * 1.5, 1e4, 'arc radius (at least 1.5 wire radii)');
+        requireRange(emitter.sweepDeg, 1e-3, 359.9, 'arc sweep (degrees)');
+        return { ...emitter, spectrum, power, center: [...emitter.center], uAxis, vAxis };
     }
     if (emitter.kind === 'sphere') {
         requireVec(emitter.center, 'sphere centre');

@@ -25,7 +25,7 @@ import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName } from '../world/compose';
-import { MAX_EMITTERS, type EmitterSpec, type LightWorld, type PlaneSensorSpec } from '../world/types';
+import { arcPoints, MAX_EMITTERS, type EmitterSpec, type LightWorld, type PlaneSensorSpec } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -513,14 +513,19 @@ export class LightTracer {
             }
         }
         const outlineCount = values.length / OVERLAY_FLOATS_PER_VERTEX - outlineStart;
-        // Each emitter: a line (its axis), then all the glows (points).
-        const emitterLines = world.emitters.map((emitter) => emitterSegment(emitter).map(s));
+        // Each emitter: its polyline (as line pairs), then all the glows (points).
+        const emitterLines = world.emitters.map((emitter) => emitterPolyline(emitter).map(s));
         const lineStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
-        for (const [a, b] of emitterLines) {
-            values.push(...a, 0, 0, ...b, 0, 0);
+        for (const line of emitterLines) {
+            for (let index = 1; index < line.length; index++) {
+                values.push(...line[index - 1], 0, 0, ...line[index], 0, 0);
+            }
         }
+        const lineCount = values.length / OVERLAY_FLOATS_PER_VERTEX - lineStart;
         const glowStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
-        for (const [a, b] of emitterLines) {
+        for (const line of emitterLines) {
+            // The middle of the line: the midpoint of two points, else the middle sample.
+            const [a, b] = line.length === 2 ? line : [line[line.length >> 1], line[line.length >> 1]];
             values.push((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, 0, 0);
         }
         const vertices = new Float32Array(values);
@@ -562,7 +567,7 @@ export class LightTracer {
             gl.drawArrays(gl.LINES, outlineStart, outlineCount);
         }
         u.set4f('uColor', 1, 0.85, 0.45, 1);
-        gl.drawArrays(gl.LINES, lineStart, 2 * emitterLines.length);
+        gl.drawArrays(gl.LINES, lineStart, lineCount);
         u.set1i('uMode', 2);
         // Many sources share the glow; the size shrinks so a grid stays readable.
         const glow = emitterLines.length > 1 ? 14 : 28;
@@ -676,6 +681,10 @@ function packEmitters(emitters: EmitterSpec[], inBandW: number[]): { a: Float32A
         if (emitter.kind === 'tube' || emitter.kind === 'helix') {
             a.set(emitter.a, o);
             b.set(emitter.b, o);
+        } else if (emitter.kind === 'arc') {
+            a.set(emitter.center, o);
+            b.set(emitter.uAxis, o);
+            n.set(emitter.vAxis, o);
         } else {
             a.set(emitter.center, o);
             b.set(emitter.center, o);
@@ -688,19 +697,26 @@ function packEmitters(emitters: EmitterSpec[], inBandW: number[]): { a: Float32A
         } else if (emitter.kind === 'disc') {
             info[o] = 2;
             n.set(emitter.normal, o);
-        } else {
+        } else if (emitter.kind === 'helix') {
             info[o] = 3;
             b[o + 3] = emitter.coilRadiusMm;
             n[o + 3] = emitter.pitchMm;
+        } else {
+            info[o] = 4;
+            b[o + 3] = emitter.arcRadiusMm;
+            n[o + 3] = (emitter.sweepDeg * Math.PI) / 180;
         }
     });
     return { a, b, n, info };
 }
 
-/** The overlay's line for one emitter: its axis, a disc's facing direction, or a point. */
-function emitterSegment(emitter: EmitterSpec): [Vec3, Vec3] {
+/** The overlay's line for one emitter: its axis, an arc's centreline, a disc's facing direction, or a point. */
+function emitterPolyline(emitter: EmitterSpec): Vec3[] {
     if (emitter.kind === 'tube' || emitter.kind === 'helix') {
         return [emitter.a, emitter.b];
+    }
+    if (emitter.kind === 'arc') {
+        return arcPoints(emitter, 25);
     }
     if (emitter.kind === 'disc') {
         // The disc's axis, a few radii long, shows which way it faces.

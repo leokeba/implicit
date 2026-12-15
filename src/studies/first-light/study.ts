@@ -1,18 +1,18 @@
-import { absorber, defineStudy, farField, filament, followedScene, lambert, led, mirror, plane, planck, sphereSource, type Vec3 } from 'implicit/study';
+import { absorber, defineStudy, farField, filament, followedScene, lambert, led, mirror, plane, planck, sphereSource, type EmitterSpec, type Vec3 } from 'implicit/study';
 
 // The brief's light-trap benchmark with the scene workbench supplying the
 // enclosure: one source inside (or near) the followed scene, one receiver
 // plane at a distance from the source, and the far field around it all.
 export default defineStudy({
     title: 'First light',
-    description: 'A straight or coiled filament, small sphere or LED die placed relative to the open scene, one receiver plane, and the far-field intensity distribution.',
+    description: 'A straight, coiled or bent filament, small sphere, LED die or LED grid placed relative to the open scene, one receiver plane, and the far-field intensity distribution.',
 
     params: {
         bodyForm: { default: 0, options: ['Printed wall', 'Solid', 'Nothing'], label: 'Scene as', section: 'Body', description: 'Printed wall: the vase-mode bead around the surface, clipped to the print height, plus solid bottom layers if any.' },
         material: { default: 0, options: ['Absorber', 'Diffuse (Lambert)', 'Mirror'], label: 'Material', section: 'Body' },
         reflectance: { default: 0.8, min: 0, max: 1, step: 0.01, label: 'Reflectance', section: 'Body', description: 'Used by the diffuse and mirror materials.' },
 
-        sourceKind: { default: 0, options: ['Straight filament', 'Small sphere', 'LED die', 'Coiled filament'], label: 'Source', section: 'Source' },
+        sourceKind: { default: 0, options: ['Straight filament', 'Small sphere', 'LED die', 'Coiled filament', 'Bent filament', 'LED grid'], label: 'Source', section: 'Source' },
         sourceX: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset X', section: 'Source', description: 'From the centre of the scene bounds.' },
         sourceY: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset Y', section: 'Source' },
         sourceZ: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset Z', section: 'Source' },
@@ -20,6 +20,7 @@ export default defineStudy({
         filamentLengthMm: { default: 12, min: 0.5, max: 100, step: 0.5, unit: 'mm', label: 'Filament length', section: 'Source' },
         wireDiameterMm: { default: 0.08, min: 0.01, max: 3, step: 0.01, unit: 'mm', label: 'Wire Ø', section: 'Source' },
         coilDiameterMm: { default: 0.3, min: 0.02, max: 10, step: 0.01, unit: 'mm', label: 'Coil Ø', section: 'Source', description: 'Coiled filament: diameter of the wire\'s centreline.' },
+        filamentBendMm: { default: 3, min: 0.1, max: 50, step: 0.1, unit: 'mm', label: 'Bend', section: 'Source', description: 'Bent filament: how far its middle sits off the straight line between its ends (towards +X for a vertical filament, down for a horizontal one).' },
         coilPitchMm: { default: 0.12, min: 0.01, max: 10, step: 0.005, unit: 'mm', label: 'Coil pitch', section: 'Source', description: 'Coiled filament: advance per turn; more than the wire Ø.' },
         sphereRadiusMm: { default: 1, min: 0.05, max: 50, step: 0.05, unit: 'mm', label: 'Sphere radius', section: 'Source' },
         temperatureK: { default: 2700, min: 1500, max: 3600, step: 50, unit: 'K', label: 'Temperature', section: 'Source' },
@@ -28,7 +29,9 @@ export default defineStudy({
         ledFacing: { default: 0, options: ['Down', 'Up', 'Sideways (+X)'], label: 'LED faces', section: 'LED' },
         ledDiameterMm: { default: 2, min: 0.2, max: 30, step: 0.1, unit: 'mm', label: 'Die Ø', section: 'LED' },
         ledCct: { default: 2700, min: 2200, max: 6500, step: 100, unit: 'K', label: 'CCT', section: 'LED' },
-        ledLumens: { default: 800, min: 1, max: 20000, step: 10, unit: 'lm', label: 'Luminous flux', section: 'LED' },
+        ledLumens: { default: 800, min: 1, max: 20000, step: 10, unit: 'lm', label: 'Luminous flux', section: 'LED', description: 'For a grid, the whole grid\'s.' },
+        ledGridCount: { default: 3, min: 1, max: 4, step: 1, label: 'Grid dies per side', section: 'LED' },
+        ledPitchMm: { default: 6, min: 0.5, max: 100, step: 0.5, unit: 'mm', label: 'Grid pitch', section: 'LED' },
 
         receiverSide: { default: 0, options: ['Below', 'Above', 'Beside (+X)'], label: 'Receiver', section: 'Receiver' },
         receiverDistanceMm: { default: 150, min: 5, max: 3000, step: 1, unit: 'mm', label: 'Distance', section: 'Receiver', description: 'From the source to the receiver plane.' },
@@ -54,27 +57,25 @@ export default defineStudy({
         const facing: Vec3 = params.ledFacing === 1 ? [0, 1, 0] : params.ledFacing === 2 ? [1, 0, 0] : [0, -1, 0];
         const from: Vec3 = [source[0] - axis[0] * half, source[1] - axis[1] * half, source[2] - axis[2] * half];
         const to: Vec3 = [source[0] + axis[0] * half, source[1] + axis[1] * half, source[2] + axis[2] * half];
-        const emitter = params.sourceKind === 3
-            ? filament.helix({
-                from,
-                to,
-                wireDiameterMm: params.wireDiameterMm,
-                coilDiameterMm: params.coilDiameterMm,
-                pitchMm: params.coilPitchMm,
-                temperatureK: params.temperatureK,
-                power,
-            })
-            : params.sourceKind === 2
-            ? led.die({ center: source, normal: facing, diameterMm: params.ledDiameterMm, cct: params.ledCct, power: { luminousLm: params.ledLumens } })
-            : params.sourceKind === 1
-                ? sphereSource({ center: source, radiusMm: params.sphereRadiusMm, spectrum: planck(params.temperatureK), power })
-                : filament.straight({
-                    from,
-                    to,
-                    wireDiameterMm: params.wireDiameterMm,
-                    temperatureK: params.temperatureK,
-                    power,
-                });
+        const bend: Vec3 = params.filamentAxis === 1 ? [0, -params.filamentBendMm, 0] : [params.filamentBendMm, 0, 0];
+        const ledPower = { luminousLm: params.ledLumens };
+        const wire = { wireDiameterMm: params.wireDiameterMm, temperatureK: params.temperatureK, power };
+        const sourceEmitters = (): EmitterSpec[] => {
+            switch (params.sourceKind) {
+                case 1:
+                    return [sphereSource({ center: source, radiusMm: params.sphereRadiusMm, spectrum: planck(params.temperatureK), power })];
+                case 2:
+                    return [led.die({ center: source, normal: facing, diameterMm: params.ledDiameterMm, cct: params.ledCct, power: ledPower })];
+                case 3:
+                    return [filament.helix({ from, to, coilDiameterMm: params.coilDiameterMm, pitchMm: params.coilPitchMm, ...wire })];
+                case 4:
+                    return [filament.arc({ from, through: [source[0] + bend[0], source[1] + bend[1], source[2] + bend[2]], to, ...wire })];
+                case 5:
+                    return led.grid({ center: source, normal: facing, count: [params.ledGridCount, params.ledGridCount], pitchMm: params.ledPitchMm, diameterMm: params.ledDiameterMm, cct: params.ledCct, power: ledPower });
+                default:
+                    return [filament.straight({ from, to, ...wire })];
+            }
+        };
 
         const d = params.receiverDistanceMm;
         const [center, normal]: [Vec3, Vec3] = params.receiverSide === 1
@@ -93,7 +94,7 @@ export default defineStudy({
             bodies: params.bodyForm === 2
                 ? []
                 : [followedScene({ form: params.bodyForm === 1 ? 'solid' : 'printed', material, lipschitz: params.lipschitz })],
-            emitters: [emitter],
+            emitters: sourceEmitters(),
             sensors: [
                 plane({
                     center,

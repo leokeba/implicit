@@ -444,7 +444,7 @@ Still open from 1b/1c after L2: several bodies and emitters per world; pinned `g
 - **Coiled filament** (`filament.helix({ from, to, wireDiameterMm, coilDiameterMm, pitchMm, temperatureK, power })`): emission is area-uniform on the wire's tube, with the `(1 − κ r cos φ)` metric factor applied by rejection, and cosine-weighted about the wire's normal. The coil is intersected by marching the distance to its centreline (Newton from the three nearest turns, θ clamped so the ends are rounded) inside its bounding cylinder, from every photon's first segment on, so its turns shade each other. A hit counts within a tenth of the 1e-4 mm tolerance: the full tolerance inflated the wire enough to bias the caught share by +3σ. Light caught by the coil ends as "Back on the source" (absorbed; tungsten's reflectance comes with the spectral emissivity in Phase 3).
 - **Validation:** V3 (screen with a hole: flux through the aperture, centre illuminance), V4 (integrating sphere with a port, flux leaving through the port, f / (1 − ρ(1 − f))) and V7 (the share of a coil's light its own turns catch, for a tight and a loose coil, against an independent CPU Monte Carlo over a capsule chain, `scripts/coil-reference.mjs`). The suite passes V1–V7: V3 −1.4σ / +1.7σ, V4 −1.9σ (relative error 1.6e-4; +0.2σ with another seed, +1.0σ at ρ = 0.95), V7 −0.2σ (tight coil, 44.88 % caught) and −0.4σ (loose, 20.73 %), the others unchanged to the digit. The suite takes about 42 s. With the default scene as a printed body, first-light runs at about 46 M photons/s.
 
-Still open from 1b/1c: arc and curve filaments; study GLSL in sibling `.glsl` files; the Lipschitz audit; PNG/JSON export. In the viewport, a study without a scene body still shows the scene.
+Still open from 1b/1c: free-form curve filaments; study GLSL in sibling `.glsl` files; the Lipschitz audit; PNG/JSON export. In the viewport, a study without a scene body still shows the scene.
 
 ### Milestone L4: The light-trap benchmark (done, 2026-12-14)
 
@@ -470,6 +470,12 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Occlusion:** a photon can hit any emitter (the nearest analytic hit over all of them); on its first segment it skips only the emitter it left, and only when that one is convex (a coil can still catch its own light).
 - **`led.grid({ center, normal, count: [nu, nv], pitchMm, diameterMm, cct, power })`** returns the dies of a grid, spread into `emitters`; `power` is the grid's, shared equally. `EmissionSummary` adds per-emitter in-band watts and lumens (`emitterInBandW`, `emitterLm`) and mixes the chromaticity through XYZ weighted by lumens. The CSV header writes one `# emitter =` line per source, and the overlay draws every source's axis and glow.
 - **V8** (below): a grey-body sphere and an upward 2 × 2 LED grid; each far-field hemisphere against the lumens of the sources that light it. Suite: V8 +1.6σ / −0.8σ, V1–V7 unchanged.
+
+### Bent filaments (done, 2026-12-15)
+
+- **`filament.arc({ from, through, to, wireDiameterMm, temperatureK, power })`**: a wire along the circular arc through three points (emitter kind `arc`: centre, start and sweep directions, centreline radius, sweep in degrees). The shader marches the exact distance to the arc (the circle's where the point's angle lies on the arc, else the nearer end) inside its bounding sphere, with the coil's tolerances, and emits area-uniformly over the torus segment by rejection on its area element `r (R + r cos φ)`. Like a coil, it can catch its own light, so its first segment is not exempt from the emitter hit.
+- **V9** (below): the share of a hairpin's (300°, 3.01 %) and a half ring's (180°, 1.02 %) light the wire itself catches, against `scripts/arc-reference.mjs` (a capsule chain, as V7's reference): +1.8σ and −2.0σ at 100 M photons. The suite passes V1–V9, V1–V7 unchanged to the digit.
+- **first-light** offers a bent filament (bowed by a `Bend` param) and an LED grid among its sources.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
@@ -572,6 +578,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V6 | Lambertian disc, far field | `I(γ) = I₀ cos γ`, checked as band averages over γ |
 | V7 | Coiled filament alone, a tight and a loose coil | share of its light caught by its own turns, against an independent CPU Monte Carlo (`scripts/coil-reference.mjs`); a straight wire catches none, so the coil always gives out less |
 | V8 | Grey-body sphere plus an upward LED grid far to its side, far field | lower hemisphere `Φ_sphere / 2`, upper `Φ_sphere / 2 + Φ_grid`: the flux-proportional emitter choice and per-emitter spectra |
+| V9 | Bent filament alone, a hairpin and a half ring | share of its light caught by the wire itself, against an independent CPU Monte Carlo (`scripts/arc-reference.mjs`) |
 
 Beyond the suite:
 
