@@ -20,6 +20,11 @@
  * - The bound holds inside the slicing box (x, z within ±maxRadius, y from
  *   minY to maxY), the box `height` ranges over. The viewport also marches
  *   outside it, where its sign-change test catches an overshoot.
+ * - The same pass over each horizontal band of the box gives L per band
+ *   (gl/step-bands.ts), so a loose feature only shrinks the steps near its
+ *   own height. Interval ops that saturate (smoothstep, clamp, min, max)
+ *   return constants where a band lies beyond their edges, which is what
+ *   makes the bands differ.
  * - `angle` is taken as smooth: a field that uses it non-periodically
  *   (anything but whole multiples inside sin and cos) jumps at θ = ±π, and
  *   the measured bound, which checks this one, shows it.
@@ -36,6 +41,7 @@
 
 import { evaluateCurve, type CurveInterpolation, type CurvePoint } from '../curves';
 import { shapeSlotKey } from '../gl/shape-slots';
+import { STEP_BAND_COUNT, type StepBands } from '../gl/step-bands';
 import { isShapeNode, type ShapeNode } from '../../shape-runtime';
 import type { CompiledShapeProgram, ShapeProgramInput } from './compile';
 
@@ -44,6 +50,8 @@ export interface ShapeBound {
     lipschitz: number | null;
     /** Why `lipschitz` is null: the first step found without a bound. */
     unknown: string | null;
+    /** L per height band of the slicing box, each at most `lipschitz`; null with it. */
+    bands: StepBands | null;
     /** Values of the program's derived slots, by slot key. */
     derived: Record<string, number>;
 }
@@ -120,15 +128,32 @@ export function evaluateShapeBound(
     }
 
     // Pass two: L, with the easing radii as the derived slots set them.
-    const pass = new BoundPass(program, names, values, world, minRadii);
+    let lipschitz: number;
     try {
-        return { lipschitz: pass.shape(input.shape, world), unknown: null, derived };
+        lipschitz = new BoundPass(program, names, values, world, minRadii).shape(input.shape, world);
     } catch (error) {
         if (error instanceof NoBound) {
-            return { lipschitz: null, unknown: error.message, derived };
+            return { lipschitz: null, unknown: error.message, bands: null, derived };
         }
         throw error;
     }
+
+    // Pass three: the same over each height band.
+    const height = (domain.maxY - domain.minY) / STEP_BAND_COUNT;
+    const bands: number[] = [];
+    for (let index = 0; index < STEP_BAND_COUNT; index++) {
+        const band: Context = { ...world, box: { ...world.box, y: [domain.minY + index * height, domain.minY + (index + 1) * height] } };
+        try {
+            bands.push(Math.min(lipschitz, new BoundPass(program, names, values, band, minRadii).shape(input.shape, band)));
+        } catch (error) {
+            if (!(error instanceof NoBound)) {
+                throw error;
+            }
+            bands.push(lipschitz);
+        }
+    }
+    // Each band's bound holds over its band, so the largest holds over the box (and is often tighter).
+    return { lipschitz: Math.max(...bands), unknown: null, bands: { minY: domain.minY, maxY: domain.maxY, lipschitz: bands }, derived };
 }
 
 class BoundPass {
@@ -598,6 +623,19 @@ class BoundPass {
         if (width.lo <= 0 && width.hi >= 0) {
             throw this.noBound(node, 'a smoothstep whose edges can meet');
         }
+        if (isConstant(edge0) && isConstant(edge1)) {
+            // t = clamp((v − e0) / w, 0, 1) over v's range; the cubic's slope 6t(1 − t) over t's.
+            const w = edge1.lo - edge0.lo;
+            const ends = [(value.lo - edge0.lo) / w, (value.hi - edge0.lo) / w].map((t) => Math.min(1, Math.max(0, t)));
+            const t0 = Math.min(...ends);
+            const t1 = Math.max(...ends);
+            const cubic = (t: number): number => t * t * (3 - 2 * t);
+            if (t0 === t1) {
+                return constant(cubic(t0));
+            }
+            const peak = t0 <= 0.5 && t1 >= 0.5 ? 1.5 : Math.max(6 * t0 * (1 - t0), 6 * t1 * (1 - t1));
+            return chain([cubic(t0), cubic(t1)], [[value, peak / Math.abs(w)]]);
+        }
         // The cubic's slope peaks at 1.5 over the width; each of the three moves it at most that much.
         const slope = 1.5 / Math.min(Math.abs(width.lo), Math.abs(width.hi));
         return chain([0, 1], [[value, slope], [edge0, slope], [edge1, slope]]);
@@ -634,7 +672,7 @@ class BoundPass {
         const points: CurvePoint[] = raw.map(([t, value], index) => [read(t, `0.points.${index}.0`), read(value, `0.points.${index}.1`)]);
         const interpolation = (options.interpolation ?? 'smooth') as CurveInterpolation;
         const t = height01(this.fieldOf(HEIGHT, context), this.field(options.halfHeight, node, '0.halfHeight', context));
-        // Sampled densely: the curve's range over t's range and its steepest slope, with a margin.
+        // Sampled densely: the curve's range and steepest slope over t's range, with a margin.
         const samples = 1024;
         let lo = Infinity;
         let hi = -Infinity;
@@ -647,7 +685,7 @@ class BoundPass {
                 lo = Math.min(lo, value);
                 hi = Math.max(hi, value);
             }
-            if (index > 0) {
+            if (index > 0 && at >= t.lo - 1 / samples && at - 1 / samples <= t.hi + 1 / samples) {
                 slope = Math.max(slope, Math.abs(value - previous) * samples);
             }
             previous = value;
@@ -725,8 +763,15 @@ function mul(a: FieldBound, b: FieldBound): FieldBound {
     return chain(multiplyIntervals([a.lo, a.hi], [b.lo, b.hi]), [[a, maxAbs(b)], [b, maxAbs(a)]]);
 }
 
-/** min or max: the result is one of its inputs at every point, so each part is the larger of theirs. */
+/**
+ * min or max: the result is one of its inputs at every point, so each part is
+ * the larger of theirs, unless the ranges do not overlap and one always wins.
+ */
 function pick(a: FieldBound, b: FieldBound, choose: (x: number, y: number) => number): FieldBound {
+    if (a.lo >= b.hi || b.lo >= a.hi) {
+        const aAbove = a.lo >= b.hi;
+        return choose(1, 0) === 1 ? (aAbove ? a : b) : (aAbove ? b : a);
+    }
     return {
         lo: choose(a.lo, b.lo),
         hi: choose(a.hi, b.hi),

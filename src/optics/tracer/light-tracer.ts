@@ -17,6 +17,7 @@ import {
     startProgram,
     type PendingProgram,
 } from '../../core/gl/program';
+import { packStepBands, STEP_BAND_COUNT, stepBandRange } from '../../core/gl/step-bands';
 import { UniformBinder } from '../../core/gl/uniforms';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import type { TallyAccumulator } from '../sensors/accumulator';
@@ -392,6 +393,9 @@ export class LightTracer {
             uniforms.set1i(at('uOptMaterial'), material.kind === 'absorber' ? 0 : material.kind === 'lambert' ? 1 : 2);
             uniforms.set1f(at('uOptReflectance'), material.kind === 'absorber' ? 0 : material.reflectance);
             uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
+            const bandRange = stepBandRange(body.lipschitzBands);
+            uniforms.set2f(at('uOptStepBandRange'), bandRange.minY, bandRange.height);
+            uniforms.set4fv(`uOptStepBands[${index * STEP_BAND_COUNT}]`, packStepBands(body.lipschitzBands, body.lipschitz, (lipschitz) => 1 / Math.max(1, lipschitz)));
         });
         if (frame.bodiesBounds) {
             uniforms.set3f('uOptBodiesMin', ...frame.bodiesBounds.min);

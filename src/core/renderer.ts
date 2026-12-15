@@ -9,6 +9,7 @@ import {
 } from './shader-pipeline';
 import { bindSceneControls, buildSceneControlValueMap } from './control-options';
 import { abandonProgram, createProgram, finishProgram, isProgramReady, startProgram } from './gl/program';
+import { packStepBands, stepBandRange, type StepBands } from './gl/step-bands';
 import { UniformBinder } from './gl/uniforms';
 import { CameraController } from './renderer/camera-controller';
 import { ThemeClearColorSync } from './renderer/theme-clear-color';
@@ -74,6 +75,9 @@ class Renderer {
     private raymarchParams: RaymarchParams;
     /** A shape program's distance bound, which sets the step scale when known. */
     private sceneLipschitz: number | null = null;
+    /** The bound per height band, packed for `uStepBands` (gl/step-bands.ts). */
+    private stepBands: StepBands | null = null;
+    private stepBandData = packStepBands(null, 1, viewportStepScale);
     private viewportParams: ViewportParams;
     private animationParams: AnimationParams;
     private sceneControlDefinitions: SceneControlDefinition[];
@@ -408,6 +412,9 @@ class Renderer {
         uniforms.set1f('uMaxDistance', this.raymarchParams.maxDistance);
         uniforms.set1f('uFocalLength', this.raymarchParams.focalLength);
         uniforms.set1f('uStepScale', this.getStepScale());
+        const bandRange = stepBandRange(this.stepBands);
+        uniforms.set2f('uStepBandRange', bandRange.minY, bandRange.height);
+        uniforms.set4fv('uStepBands', this.stepBandData);
         uniforms.set1f('uMinStep', this.raymarchParams.minStep);
         uniforms.set1f('uNormalEpsilon', this.raymarchParams.normalEpsilon);
         uniforms.set1i('uRefineSteps', this.raymarchParams.refineSteps);
@@ -476,20 +483,22 @@ class Renderer {
 
     /**
      * A shape program's distance bound L sets the step scale (0.9 / L) in
-     * place of the View tab's; null hands it back to the setting.
+     * place of the View tab's; null hands it back to the setting. With
+     * `bands`, steps inside the slicing box use their height band's bound.
      */
-    public setSceneLipschitz(lipschitz: number | null): void {
+    public setSceneLipschitz(lipschitz: number | null, bands: StepBands | null): void {
         const next = lipschitz !== null && Number.isFinite(lipschitz) && lipschitz > 0 ? lipschitz : null;
-        if (next !== this.sceneLipschitz) {
+        const nextBands = next === null ? null : bands;
+        if (next !== this.sceneLipschitz || JSON.stringify(nextBands) !== JSON.stringify(this.stepBands)) {
             this.sceneLipschitz = next;
+            this.stepBands = nextBands;
+            this.stepBandData = packStepBands(nextBands, next ?? 1, viewportStepScale);
             this.needsRender = true;
         }
     }
 
     public getStepScale(): number {
-        return this.sceneLipschitz === null
-            ? this.raymarchParams.stepScale
-            : Math.min(1, Math.max(0.01, 0.9 / this.sceneLipschitz));
+        return this.sceneLipschitz === null ? this.raymarchParams.stepScale : viewportStepScale(this.sceneLipschitz);
     }
 
     public getRaymarchParams(): RaymarchParams {
@@ -714,3 +723,8 @@ class Renderer {
 }
 
 export default Renderer;
+
+/** The viewport's step factor for a bound L: 0.9 / L, within 0.01 to 1. */
+function viewportStepScale(lipschitz: number): number {
+    return Math.min(1, Math.max(0.01, 0.9 / lipschitz));
+}

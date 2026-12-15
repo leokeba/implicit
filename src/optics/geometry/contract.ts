@@ -6,6 +6,8 @@
  * GeometryModules and pushes updates through a GeometryListener.
  */
 
+import type { StepBands } from '../../core/gl/step-bands';
+
 export type Vec3 = [number, number, number];
 
 export interface GeometryBounds {
@@ -51,12 +53,14 @@ export interface GeometryModule {
     form: GeometryForm;
     /** Lipschitz bound of `entry` (1 = exact distance); a value, so it can follow a slider. */
     lipschitz: number;
+    /** The bound per height band of `bounds` (module units), each at most `lipschitz`, when known. */
+    lipschitzBands: StepBands | null;
     /** Content hash of everything above, recorded with results. */
     hash: string;
 }
 
 /** What a value-only update carries: no recompile needed. */
-export type GeometryValues = Pick<GeometryModule, 'uniforms' | 'uniformArrays' | 'unitsToMm' | 'bounds' | 'form' | 'lipschitz' | 'hash'>;
+export type GeometryValues = Pick<GeometryModule, 'uniforms' | 'uniformArrays' | 'unitsToMm' | 'bounds' | 'form' | 'lipschitz' | 'lipschitzBands' | 'hash'>;
 
 export interface GeometryListener {
     /** Structure changed (source, entry, uniform set): the world shader recompiles. */

@@ -9,7 +9,7 @@ import Renderer from './core/renderer';
 import type { AnimationParams, RaymarchParams, ViewportParams } from './core/renderer';
 import { hashString } from './core/script-host';
 import { SHAPE_SLOT_ARRAY } from './core/gl/shape-slots';
-import { measureDistanceBound, measureSceneBound, measureSceneParity, type MeasuredBound, type ParityOptions, type ParityReport } from './core/shape/parity';
+import { measureDistanceBound, measureSceneBound, measureSceneParity, type MeasuredBound, type ParityOptions, type ParityReport, type SceneBoundCheck } from './core/shape/parity';
 import type { ShapeBound } from './core/shape/bounds';
 import { buildShapeFeatureList, type ShapeFeatureList } from './core/shape/features';
 import { buildShapeHandles, describeCurveStep, type ShapeCurveStep, type ShapeHandle } from './core/shape/handles';
@@ -651,6 +651,7 @@ export class StudioController {
             unknown: this.resolvedShapeBound.unknown,
             measured,
             used,
+            bands: analytic !== null ? this.resolvedShapeBound.bands : null,
             source: analytic !== null ? 'analytic' : measured ? 'measured' : null,
             stepScale: used === null ? this.renderer.getRaymarchParams().stepScale : Math.min(1, Math.max(0.01, 0.9 / used)),
         };
@@ -947,12 +948,13 @@ export class StudioController {
     private pushSceneStateToEngines(): void {
         this.refreshSceneLibrary();
         const bound = this.getDistanceBound();
-        this.renderer.setSceneLipschitz(bound?.used ?? null);
+        this.renderer.setSceneLipschitz(bound?.used ?? null, bound?.bands ?? null);
         this.sceneGeometry.publish({
             settings: this.resolvedSettings,
             uniformValues: this.resolvedUniformValues,
             manifestError: getActiveSceneManifestError(),
             lipschitz: bound?.used ?? 1,
+            lipschitzBands: bound?.bands ?? null,
         });
         const controlDefinitions = getSceneControlDefinitions();
         this.renderer.setSceneControlState(controlDefinitions, this.resolvedUniformValues);
@@ -1004,7 +1006,7 @@ export class StudioController {
     }
 
     /** Dev tool: a scene's measured distance bound on its slicing bounds. */
-    public measureSceneBound(sceneId: string, options?: ParityOptions): Promise<MeasuredBound> {
+    public measureSceneBound(sceneId: string, options?: ParityOptions): Promise<SceneBoundCheck> {
         return measureSceneBound(sceneId, { printerModels: this.printerModels, filamentProfiles: this.filamentProfiles }, options);
     }
 

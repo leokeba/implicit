@@ -9,6 +9,23 @@ float mapRenderDistance(vec3 p) {
     return max(sceneD, ySlabD);
 }
 
+// The step from p along rd, d away from the surface: inside the slicing box by
+// the height band's bound, capped so it ends before any band whose bound is
+// larger (gl/step-bands.ts); elsewhere by the scene's bound.
+float marchStep(vec3 p, vec3 rd, float d) {
+    float band = floor((p.y - uStepBandRange.x) / uStepBandRange.y);
+    if (band < 0.0 || band >= float(STEP_BAND_COUNT) || max(abs(p.x), abs(p.z)) > uMaxRadius) {
+        return max(abs(d) * uStepScale, uMinStep);
+    }
+    vec4 bounds = uStepBands[int(band)];
+    float stepLen = abs(d) * bounds.x;
+    if (abs(rd.y) > 1e-6) {
+        float room = rd.y > 0.0 ? bounds.z - p.y : p.y - bounds.y;
+        stepLen = min(stepLen, room / abs(rd.y));
+    }
+    return max(stepLen, uMinStep);
+}
+
 vec3 estimateNormal(vec3 p) {
     float e = max(uNormalEpsilon, uHitEpsilon * 1.5);
     vec2 h = vec2(e, 0.0);
@@ -65,7 +82,7 @@ float raymarch(vec3 ro, vec3 rd, out vec3 p) {
             return t;
         }
 
-        float stepLen = max(abs(d) * uStepScale, uMinStep);
+        float stepLen = marchStep(p, rd, d);
         prevT = t;
         prevD = d;
         t += stepLen;
@@ -94,7 +111,7 @@ float marchInsideToExit(vec3 roInside, vec3 rdInside, out vec3 pExit) {
             return refineSurface(roInside, rdInside, prevT, t);
         }
 
-        float stepLen = max(abs(d) * uStepScale, uMinStep);
+        float stepLen = marchStep(pExit, rdInside, d);
         prevT = t;
         prevD = d;
         t += stepLen;

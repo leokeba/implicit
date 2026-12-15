@@ -79,6 +79,10 @@ uniform float uOptFloorThickness[OPT_BODY_COUNT];  // printed wall only, 0 = ope
 uniform int uOptMaterial[OPT_BODY_COUNT];          // 0 absorber, 1 lambert, 2 mirror
 uniform float uOptReflectance[OPT_BODY_COUNT];
 uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
+// Per height band of the module's bounds (gl/step-bands.ts), module units:
+// (minY, band height), and per band (1 / L, cap below, cap above, 0).
+uniform vec2 uOptStepBandRange[OPT_BODY_COUNT];
+uniform vec4 uOptStepBands[OPT_BODY_COUNT * STEP_BAND_COUNT];
 uniform vec3 uOptBodiesMin;                        // world mm, all bodies
 uniform vec3 uOptBodiesMax;
 #endif
@@ -453,10 +457,13 @@ float optBoxBound(vec3 p, vec3 lo, vec3 hi) {
 }
 
 #if OPT_BODY_COUNT > 0
-// One body's distance, already divided by its Lipschitz bound.
-float optBodyField(int i, vec3 p) {
+vec3 optBodyLocal(int i, vec3 p) {
     vec3 x = p - uOptBodyTranslate[i];
-    vec3 q = vec3(dot(uOptBodyRow0[i], x), dot(uOptBodyRow1[i], x), dot(uOptBodyRow2[i], x));
+    return vec3(dot(uOptBodyRow0[i], x), dot(uOptBodyRow1[i], x), dot(uOptBodyRow2[i], x));
+}
+
+// One body's field at local point q (mm), as a distance bound times its Lipschitz bound.
+float optBodyLocalField(int i, vec3 q) {
     float scale = uOptBodyScale[i];
     float d = optModuleField(i, q / scale) * scale;
     vec3 lo = uOptBodyMin[i];
@@ -481,19 +488,49 @@ float optBodyField(int i, vec3 p) {
             field = min(field, max(d, optBoxBound(q, lo, floorMax)));
         }
     }
-    return field * uOptStepScale[i];
+    return field;
 }
 
-// The nearest body: a body whose world box is farther than the best so far
-// cannot be nearer, so its (possibly costly) field is skipped.
-float optWorldField(vec3 p, out int body) {
+float optBodyField(int i, vec3 p) {
+    return optBodyLocalField(i, optBodyLocal(i, p));
+}
+
+// How far the march may go from p along rd for body i: the field over the
+// height band's bound inside the body's box, capped before any band whose
+// bound is larger (gl/step-bands.ts); elsewhere over the body's bound.
+float optBodyStep(int i, vec3 p, vec3 rd) {
+    vec3 q = optBodyLocal(i, p);
+    float field = optBodyLocalField(i, q);
+    float scale = uOptBodyScale[i];
+    vec2 range = uOptStepBandRange[i];
+    float y = q.y / scale;
+    float band = floor((y - range.x) / range.y);
+    bool inside = all(greaterThanEqual(q, uOptBodyMin[i])) && all(lessThanEqual(q, uOptBodyMax[i]));
+    if (!inside || band < 0.0 || band >= float(STEP_BAND_COUNT)) {
+        return field * uOptStepScale[i];
+    }
+    vec4 bounds = uOptStepBands[i * STEP_BAND_COUNT + int(band)];
+    float stepLen = field * bounds.x;
+    // The local y of rd: the rows are a rotation, so q moves as fast as p.
+    float ry = dot(uOptBodyRow1[i], rd);
+    if (stepLen > 0.0 && abs(ry) > 1e-6) {
+        float room = (ry > 0.0 ? bounds.z - y : y - bounds.y) * scale;
+        stepLen = min(stepLen, room / abs(ry));
+    }
+    return stepLen;
+}
+
+// The shortest safe step over the bodies, and the body it belongs to: a body
+// whose world box is farther than the best so far cannot be nearer, so its
+// (possibly costly) field is skipped.
+float optWorldStep(vec3 p, vec3 rd, out int body) {
     float best = OPT_INF;
     body = -1;
     for (int i = 0; i < OPT_BODY_COUNT; i++) {
         if (optBoxBound(p, uOptBodyWorldMin[i], uOptBodyWorldMax[i]) >= best) {
             continue;
         }
-        float d = optBodyField(i, p);
+        float d = optBodyStep(i, p, rd);
         if (d < best) {
             best = d;
             body = i;
@@ -526,7 +563,7 @@ float optTraceBodies(vec3 ro, vec3 rd, float tLimit, out int body) {
         return OPT_INF;
     }
     for (int i = 0; i < OPT_MAX_STEPS; i++) {
-        float d = optWorldField(ro + rd * t, body);
+        float d = optWorldStep(ro + rd * t, rd, body);
         if (d < OPT_HIT_EPS) {
             return t;
         }

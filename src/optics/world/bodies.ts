@@ -4,6 +4,7 @@
  * material and bounds (values, so uniforms). Pure: no GL.
  */
 
+import type { StepBands } from '../../core/gl/step-bands';
 import type { GeometryBounds, GeometryModule, Vec3 } from '../geometry/contract';
 import type { BodyMaterial, BodySource, BodySpec } from './types';
 
@@ -49,6 +50,8 @@ export interface TraceBody {
     rows: [Vec3, Vec3, Vec3];
     material: BodyMaterial;
     lipschitz: number;
+    /** The bound per height band in module units (gl/step-bands.ts), or null to use `lipschitz` throughout. */
+    lipschitzBands: StepBands | null;
     /** Where the body came from, for result headers: module id and hash. */
     provenance: string;
 }
@@ -117,6 +120,10 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
             material: body.material,
             // The study's bound and the scene's own, whichever is larger.
             lipschitz: Math.max(body.lipschitz, scene.lipschitz),
+            lipschitzBands: scene.lipschitzBands && {
+                ...scene.lipschitzBands,
+                lipschitz: scene.lipschitzBands.lipschitz.map((value) => Math.min(64, Math.max(body.lipschitz, value))),
+            },
             provenance: `${scene.id} ${scene.hash} (${body.source.form}${followsScene ? ', followed' : ''}) uniforms ${JSON.stringify(scene.uniforms)}`,
         };
     }
@@ -139,6 +146,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
         rows,
         material: body.material,
         lipschitz: body.lipschitz,
+        lipschitzBands: null,
         provenance: `glsl ${hashText(source.glsl)} ${JSON.stringify(source.uniforms)}`,
     };
 }

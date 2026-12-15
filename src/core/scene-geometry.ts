@@ -18,6 +18,7 @@ import type {
 import { geometryStructureKey } from '../optics/geometry/contract';
 import type { FilamentProfile } from './filament-profiles';
 import { packShapeSlots, SHAPE_SLOT_ARRAY } from './gl/shape-slots';
+import type { StepBands } from './gl/step-bands';
 import type { PrinterModel } from './printer-models';
 import { NO_SCENE_OVERRIDES, resolveSceneConfiguration } from './scene-configuration';
 import { hashString } from './script-host';
@@ -38,6 +39,8 @@ interface SceneGeometryInputs {
     manifestError: string | null;
     /** The scene's distance bound (a shape program's), else 1. */
     lipschitz: number;
+    /** A shape program's analytic bound per height band, when it has one. */
+    lipschitzBands: StepBands | null;
 }
 
 interface Subscriber {
@@ -112,6 +115,7 @@ export class SceneGeometryFeed {
             bounds: module.bounds,
             form: module.form,
             lipschitz: module.lipschitz,
+            lipschitzBands: module.lipschitzBands,
             hash: module.hash,
         });
     }
@@ -159,6 +163,7 @@ export class SceneGeometryLibrary implements GeometryLibrary {
             manifestError: null,
             // A pinned scene is not measured: its analytic bound, or 1 as for any GLSL scene.
             lipschitz: configuration.shapeBound?.lipschitz ?? 1,
+            lipschitzBands: configuration.shapeBound?.bands ?? null,
         });
     }
 
@@ -229,6 +234,7 @@ function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometry
         form: geometryForm,
         // The tracer's range is 1 to 64 (study/runtime.ts).
         lipschitz: Math.min(64, Math.max(1, inputs.lipschitz)),
+        lipschitzBands: inputs.lipschitzBands,
     };
     return { ...module, hash: hashString(JSON.stringify(module)) };
 }

@@ -6,15 +6,19 @@
  * `__ENGINE_UNIFORMS_GLSL__` placeholder that the shader pipeline fills in.
  */
 
-export type EngineUniformType = 'float' | 'int' | 'vec2' | 'vec3';
+import { STEP_BAND_COUNT } from '../gl/step-bands';
+
+export type EngineUniformType = 'float' | 'int' | 'vec2' | 'vec3' | 'vec4';
 
 export interface EngineUniform {
     name: string;
     type: EngineUniformType;
+    /** An array's length; absent for a single value. */
+    length?: number;
 }
 
-function u(type: EngineUniformType, name: string): EngineUniform {
-    return { name, type };
+function u(type: EngineUniformType, name: string, length?: number): EngineUniform {
+    return length === undefined ? { name, type } : { name, type, length };
 }
 
 /** Print-domain state shared by every program that evaluates the scene SDF. */
@@ -44,6 +48,9 @@ export const RENDERER_ENGINE_UNIFORMS: EngineUniform[] = [
     u('float', 'uMaxDistance'),
     u('float', 'uFocalLength'),
     u('float', 'uStepScale'),
+    // Per height band of the slicing box: gl/step-bands.ts.
+    u('vec2', 'uStepBandRange'),
+    u('vec4', 'uStepBands', STEP_BAND_COUNT),
     u('float', 'uMinStep'),
     u('float', 'uNormalEpsilon'),
     u('int', 'uRefineSteps'),
@@ -66,5 +73,6 @@ export const SCENE_POINT_SAMPLER_ENGINE_UNIFORMS: EngineUniform[] = [
 ];
 
 export function buildEngineUniformBlock(uniforms: EngineUniform[]): string {
-    return uniforms.map(({ type, name }) => `uniform ${type} ${name};`).join('\n');
+    const block = uniforms.map(({ type, name, length }) => `uniform ${type} ${name}${length === undefined ? '' : `[${length}]`};`);
+    return [`#define STEP_BAND_COUNT ${STEP_BAND_COUNT}`, ...block].join('\n');
 }

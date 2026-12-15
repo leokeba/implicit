@@ -489,7 +489,48 @@ The lamp marches at a step scale of 0.19 instead of the 0.013 its raw maximum wo
   | `threaded_jar` | `height01`, `smoothstep`, `mix` shoulder, a masked `thread`; millimetre `params` turned into model scale and the pitch uniform by `preprocess` | 3.92 / 1.51 |
   | `cell_vase` | a seam-safe Voronoi in `scene.glsl` called by `glsl.field(…, { space: 'surface' })`; the measured fallback | measured 4.82 (max 2.98) |
 
-  `threaded_jar` (451 layers at 90 mm) and `flow_vase` (401 layers, with its postprocess step) slice without errors.
+  `threaded_jar` (451 layers at 90 mm) and `flow_vase` (401 layers, with its postprocess step) slice without errors. The L column is as first computed; the height bands below lowered several of them.
+
+### Height bands (2026-12-15)
+
+One L for the whole scene let one steep region slow every ray. `threaded_jar` showed it: its shoulder and its thread band never overlap, but interval arithmetic added their slopes (3.92 against a measured 1.51).
+
+- **Bounds per band.** `bounds.ts` runs the bound pass again over each of 32 horizontal bands of the slicing box. Each band's L holds over its band, so the largest of them is also the scene's L, often below the whole-box pass.
+- **Saturating ops.** For the bands to differ, interval ops must notice a band lying beyond their edges:
+  - `smoothstep` with constant edges evaluates its cubic over the band's t range, constant outside the edges;
+  - `min`, `max` and `clamp` return the winning input when the ranges do not overlap;
+  - `curve.y` takes its slope over the t range it is read at.
+- **Stepping** (`gl/step-bands.ts`, shared by the viewport's `marchStep` and the tracer's `optBodyStep`):
+  - inside the slicing box, a step is d times 1/max(L of the band and its two neighbours);
+  - the step is capped to end before the nearest band whose L is larger than that. The cap is at least one band high, so a march never stalls at a band edge;
+  - outside the box, the scene's L applies, as before.
+- **Check.** The measured bound records its largest difference quotient per band (`bandMax`). The Shape panel warns when one exceeds the bound the march uses there; `implicitDev.bound(id)` lists any such bands as `overruns`. None of the shape-program scenes, bundled or private, has any.
+
+| Scene | L before | L now | Bands |
+| --- | --- | --- | --- |
+| `threaded_jar` | 3.92 | 2.24 | 1–2.24 |
+| `threaded_coupler` | 2.26 | 2.26 | 1.62–2.26 |
+| `flow_vase` | 2.57 | 2.50 | 1.44–2.50 |
+| `swept_star` | 2.63 | 2.40 | 2.26–2.40 |
+| `twisted_vase` | 1.81 | 1.75 | 1.27–1.75 |
+| `knurled_tumbler` | 1.94 | 1.93 | 1.53–1.93 |
+
+March steps per viewport pixel that hits the model (full-window default view, counted with a temporary shader hack):
+
+| Scene | Before | Now |
+| --- | --- | --- |
+| `threaded_jar` | 38.8 | 13.1 |
+| `threaded_coupler` | 23.8 | 19.2 |
+| `flow_vase` | 25.3 | 22.0 |
+| `twisted_vase` | 18.0 | 14.8 |
+| `swept_star` | 25.2 | 22.6 |
+| `knurled_tumbler` | 19.8 | 18.3 |
+
+On `threaded_jar`, rays that ran out of steps fell from 25,185 to 740. The light tracer, on First light following `threaded_jar`:
+- **Diffuse wall:** 7.6 M photons/s without bands against 11.9 M/s with them. The photons lost to the step limit fell from 0.010% to 0.0010%, and the receiver centre agreed within its error.
+- **Absorbing wall:** about 47 M/s either way, with identical readings: there, photons end on their first hit.
+
+The validation suite passes.
 
 ### Later
 
@@ -498,7 +539,6 @@ The lamp marches at a step scale of 0.19 instead of the 0.013 its raw maximum wo
   - `implicit/shape` is standalone, so a `study.ts` can import it once `study-library.ts` adds it to the study runtimes.
   - The compile happens on the core side, so optics still sees only GLSL and the import rule holds.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
-- **Tighter bounds where they cost speed:** L is one number for the whole scene, so one steep region slows every ray. `threaded_jar` shows it: its shoulder and its thread band never overlap, but interval arithmetic adds their slopes (3.92 against a measured 1.51). A bound per height band would let most of a part march faster.
 - **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `twist`, `bend`, `repeatLinear`, `elongate` and `offset`.
 
 ## Risks

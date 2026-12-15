@@ -173,6 +173,35 @@
         return String(Number(value.toPrecision(3)));
     }
 
+    /**
+     * The first band whose measured gradient exceeds the bound the march uses
+     * there: the largest of the band's and its neighbours' (gl/step-bands.ts).
+     */
+    function bandOverrun(bound: SceneDistanceBound): { measured: number; bound: number; from: number; to: number } | null {
+        const bands = bound.bands;
+        const measured = bound.measured?.bandMax;
+        if (!bands || !measured || measured.length !== bands.lipschitz.length) {
+            return null;
+        }
+        const values = bands.lipschitz;
+        const height = (bands.maxY - bands.minY) / values.length;
+        for (let index = 0; index < values.length; index++) {
+            const widened = Math.max(values[Math.max(0, index - 1)], values[index], values[Math.min(values.length - 1, index + 1)]);
+            if (measured[index] > widened * 1.02) {
+                return { measured: measured[index], bound: widened, from: bands.minY + index * height, to: bands.minY + (index + 1) * height };
+            }
+        }
+        return null;
+    }
+
+    function bandSpan(bound: SceneDistanceBound): string | null {
+        if (!bound.bands) {
+            return null;
+        }
+        const lowest = Math.min(...bound.bands.lipschitz);
+        return lowest < (bound.analytic ?? Infinity) * 0.98 ? `${significant(lowest)}–${significant(bound.analytic ?? lowest)} by height` : null;
+    }
+
     function boundWarning(bound: SceneDistanceBound): string | null {
         if (bound.analytic === null) {
             return `No analytic bound: ${bound.unknown ?? 'unknown'}. ${bound.measured ? 'The viewport marches by the measured one: per layer the largest gradient, the 90th percentile over height, plus 25%.' : 'Measuring…'}`;
@@ -180,6 +209,10 @@
         if (bound.measured?.current && bound.measured.max > bound.analytic * 1.02) {
             const at = bound.measured.maxAt.map((value) => significant(value)).join(', ');
             return `The measured gradient ${significant(bound.measured.max)} at (${at}) exceeds the analytic bound: a step's bound is wrong there, or the field jumps.`;
+        }
+        const band = bound.measured?.current ? bandOverrun(bound) : null;
+        if (band) {
+            return `The measured gradient ${significant(band.measured)} between heights ${significant(band.from)} and ${significant(band.to)} exceeds that band's bound ${significant(band.bound)}: a step's band bound is wrong there.`;
         }
         if (bound.analytic > 8) {
             return `A large bound: the viewport steps ${significant(bound.stepScale)} of the distance at a time.`;
@@ -276,6 +309,9 @@
                 Distance bound <strong>L {bound.used === null ? '—' : significant(bound.used)}</strong>
                 {bound.source === 'analytic' ? 'analytic' : bound.source === 'measured' ? 'measured' : ''}
             </span>
+            {#if bandSpan(bound)}
+                <span title="The bound per height band (32 bands of the slicing box): the viewport and the light tracer step by the band's, so a loose feature only slows the march near its own height.">{bandSpan(bound)}</span>
+            {/if}
             <span title="Largest difference quotient on a 128² × 96 grid of the slicing box{bound.measured && !bound.measured.current ? ' (at earlier values)' : ''}">
                 max {bound.measured ? significant(bound.measured.max) : '…'}{bound.measured && !bound.measured.current ? '*' : ''}
             </span>

@@ -130,6 +130,8 @@ interface GeometryModule {
     form: { kind: 'solid' } | { kind: 'shell'; thicknessMm: number; floorMm: number };
     /** Declared Lipschitz bound of `entry` (1 = exact distance). */
     lipschitz: number;
+    /** A shape program's bound per height band (src/core/gl/step-bands.ts), else null. */
+    lipschitzBands: StepBands | null;
     /** Content hash of everything above, recorded in results. */
     hash: string;
 }

@@ -6,6 +6,7 @@
  * uniform, so editing a value never recompiles.
  */
 
+import { STEP_BAND_COUNT } from '../../core/gl/step-bands';
 import type { BodyProgram } from './bodies';
 import { prefixGlslSymbols, prefixedName } from './glsl-rename';
 import traceFragmentTemplate from '../shaders/trace.frag.glsl?raw';
@@ -41,7 +42,7 @@ export function traceProgramKey(bodies: BodyProgram[]): string {
 }
 
 function composeGeometryBlock(bodies: BodyProgram[]): string {
-    const lines = [`#define OPT_BODY_COUNT ${bodies.length}`];
+    const lines = [`#define OPT_BODY_COUNT ${bodies.length}`, `#define STEP_BAND_COUNT ${STEP_BAND_COUNT}`];
     if (bodies.length === 0) {
         return lines.join('\n');
     }

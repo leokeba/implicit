@@ -1,4 +1,5 @@
 import type { MeasuredBound } from '../core/shape/parity';
+import type { StepBands } from '../core/gl/step-bands';
 import type { ShapeFeatureList } from '../core/shape/features';
 import type { CurveInterpolation, CurvePoint } from '../core/curves';
 import type { FilamentProfile } from '../core/filament-profiles';
@@ -89,6 +90,8 @@ export interface SceneDistanceBound {
     measured: (MeasuredBound & { current: boolean }) | null;
     /** The bound in use: the analytic one, else the measured robust value, else none. */
     used: number | null;
+    /** The analytic bound per height band, which the viewport and the light tracer step by. */
+    bands: StepBands | null;
     source: 'analytic' | 'measured' | null;
     /** The viewport's step scale: 0.9 / used, or the View tab's setting without a bound. */
     stepScale: number;

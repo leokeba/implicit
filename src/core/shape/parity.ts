@@ -14,6 +14,7 @@
  */
 
 import type { FilamentProfile } from '../filament-profiles';
+import { STEP_BAND_COUNT } from '../gl/step-bands';
 import type { PrinterModel } from '../printer-models';
 import { NO_SCENE_OVERRIDES, resolveSceneConfiguration } from '../scene-configuration';
 import {
@@ -46,6 +47,11 @@ export interface MeasuredBound {
      * gradient, the 90th percentile of those over height, and a 25% margin.
      */
     robust: number;
+    /**
+     * `max` per height band (gl/step-bands.ts), each cell counted in every band
+     * its height span touches: the check of the analytic bound per band.
+     */
+    bandMax: number[];
 }
 
 export interface SceneGridSample {
@@ -125,8 +131,35 @@ export async function measureSceneParity(sceneA: string, sceneB: string, presets
 }
 
 /** One scene's measured distance bound on its own slicing bounds, at its default values. */
-export async function measureSceneBound(sceneId: string, presets: Presets, options: ParityOptions = {}): Promise<MeasuredBound> {
-    return (await sampleSceneGrid(sceneId, planGrid(sceneId, presets, options), presets)).bound;
+/** A scene's measured bound at its defaults, beside its analytic one and the bands where the measurement exceeds it. */
+export interface SceneBoundCheck {
+    measured: MeasuredBound;
+    analytic: number | null;
+    unknown: string | null;
+    /** The analytic bound per height band (null without one). */
+    bands: number[] | null;
+    /** Bands whose measured gradient exceeds the bound the march uses there (the band's and its neighbours'). */
+    overruns: Array<{ band: number; measured: number; bound: number }>;
+}
+
+export async function measureSceneBound(sceneId: string, presets: Presets, options: ParityOptions = {}): Promise<SceneBoundCheck> {
+    const configuration = resolveScene(sceneId, presets);
+    const measured = (await sampleSceneGrid(sceneId, planGrid(sceneId, presets, options), presets)).bound;
+    const bands = configuration.shapeBound?.bands?.lipschitz ?? null;
+    const overruns: SceneBoundCheck['overruns'] = [];
+    bands?.forEach((_, index) => {
+        const bound = Math.max(bands[Math.max(0, index - 1)], bands[index], bands[Math.min(bands.length - 1, index + 1)]);
+        if (measured.bandMax[index] > bound * 1.02) {
+            overruns.push({ band: index, measured: measured.bandMax[index], bound });
+        }
+    });
+    return {
+        measured,
+        analytic: configuration.shapeBound?.lipschitz ?? null,
+        unknown: configuration.shapeBound?.unknown ?? null,
+        bands,
+        overruns,
+    };
 }
 
 /** A scene's measured distance bound at the given values (the studio's, drafts included). */
@@ -229,10 +262,15 @@ export function gradientStatistics(values: Float32Array, grid: Grid): MeasuredBo
     const layerSize = gridSize * gridSize;
     const diagonal = Math.hypot(spacing.xz, spacing.y, spacing.xz);
     const layerMaxima: number[] = [];
+    const bandMax = new Array<number>(STEP_BAND_COUNT).fill(0);
+    const bandHeight = (settings.maxY - settings.minY) / STEP_BAND_COUNT;
+    const bandOf = (y: number): number => Math.min(STEP_BAND_COUNT - 1, Math.max(0, Math.floor((y - settings.minY) / bandHeight)));
     let max = 0;
     let maxAt: [number, number, number] = [0, 0, 0];
     for (let layer = 0; layer < layers - 1; layer++) {
         let layerMax = 0;
+        const firstBand = bandOf(settings.minY + layer * spacing.y);
+        const lastBand = bandOf(settings.minY + (layer + 1) * spacing.y);
         for (let row = 0; row < gridSize - 1; row++) {
             for (let column = 0; column < gridSize - 1; column++) {
                 const index = layer * layerSize + row * gridSize + column;
@@ -253,6 +291,9 @@ export function gradientStatistics(values: Float32Array, grid: Grid): MeasuredBo
                     Math.abs(c[5] - c[2]) / diagonal,
                     Math.abs(c[3] - c[4]) / diagonal,
                 );
+                for (let band = firstBand; band <= lastBand; band++) {
+                    bandMax[band] = Math.max(bandMax[band], along);
+                }
                 if (along > max) {
                     max = along;
                     maxAt = [
@@ -271,5 +312,5 @@ export function gradientStatistics(values: Float32Array, grid: Grid): MeasuredBo
     // few singular layers (a profile with an infinite slope at its tip) do not set the pace.
     layerMaxima.sort((a, b) => a - b);
     const percentile = layerMaxima.length > 0 ? layerMaxima[Math.min(layerMaxima.length - 1, Math.floor(layerMaxima.length * 0.9))] : 1;
-    return { max, maxAt, robust: Math.max(1, percentile * 1.25) };
+    return { max, maxAt, robust: Math.max(1, percentile * 1.25), bandMax };
 }
