@@ -453,7 +453,6 @@ Still open from 1b/1c: free-form curve filaments; study GLSL in sibling `.glsl` 
 - **`results()`** in `defineStudy`: figures a study reports at every fold, with an optional σ, shown in the panel's Results table and written into the CSV header. **`measure.radialProfile(readout, sensor, ringMm)`** (ring means with errors) and **`measure.edgeWidth(profile, { high, low })`** (where the spot falls from 90 % to 10 % of its centre; the penumbra width).
 - **First numbers** (black trap, aperture 8 mm, source 40 mm above the floor, receiver 300 mm above the neck, 300 M photons): a vertical straight filament puts 0.0035 % ± 0.00007 % of its light on the receiver (a vertical Lambertian wire sends about 2α³/3π up a cone of half-angle α: 4e-5 here), the coil 0.0058 % while catching 40 % of its own light, an upward LED die 0.30 %; spot radius 20–21 mm (geometry: 21 mm), penumbra 7–11 mm.
 
-Still open from 1d: the line-profile view in the panel.
 
 ### Pinned scenes (done, 2026-12-14)
 
@@ -483,6 +482,7 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **`studies/<id>/result.json`**: committed next to `study.ts` (the study file patterns admit exactly that name; it is not hashed as a source), it is compared with the live run in the panel's *Committed result* section: each figure's deviation in combined σ (matches within 3σ), or its relative difference when it has no σ (within 1 %); the files changed since and the params that differ, with *Use its params*. The verdict waits for the record's photon count. `studies/light-trap/result.json` is the first: rerun on the same machine, every figure matches to the digit (the RNG is keyed on seed, batch and photon).
 - **Download PNG**: the receiver map as shown (scale, ramp), each bin scaled to whole pixels at least 1024 wide; the file name carries the scale and the peak lux.
 - Not in the record yet (section 4.12): the traced geometry modules in full, the git commit.
+- **Line profile:** drag across the receiver map for the illuminance along that line, two samples per bin crossed, with a ±σ band and a readout under the pointer (`sensors/profile.ts`, `LineProfilePlot.svelte`); a click clears it. Studies get the same function as `measure.lineProfile(readout, sensor, fromMm, toMm)`. Phase 1 has nothing left open beyond the items listed under L2/L3.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 

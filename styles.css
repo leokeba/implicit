@@ -1631,6 +1631,64 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   cursor: crosshair;
 }
 
+.light-profile-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.light-profile-overlay line {
+  stroke: #fff;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.9));
+}
+
+.light-profile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.light-profile {
+  margin: 4px 0 0;
+}
+
+.light-profile svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  cursor: crosshair;
+}
+
+.light-profile text {
+  fill: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.light-profile-axis,
+.light-profile-cursor {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.light-profile-band {
+  fill: var(--accent);
+  opacity: 0.22;
+}
+
+.light-profile-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
 .light-axis {
   position: absolute;
   color: rgba(255, 255, 255, 0.75);

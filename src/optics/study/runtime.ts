@@ -18,6 +18,7 @@ import {
     type PlaneReadout,
     type WorldReadout,
 } from '../sensors/readout';
+import { lineProfile, type LineProfile, type PlanePointMm } from '../sensors/profile';
 import type { EmissionSummary } from '../world/emission';
 import {
     MAX_BODIES,
@@ -41,6 +42,7 @@ import type { StudyParamSpec } from './params';
 export type { Vec3, GeometryBounds } from '../geometry/contract';
 export type { FarFieldBand, FarFieldReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
 export type { EmissionSummary } from '../world/emission';
+export type { LineProfile, LineProfileSample, PlanePointMm } from '../sensors/profile';
 export type {
     BodyMaterial,
     BodySpec,
@@ -616,6 +618,13 @@ export const measure = {
      */
     farFieldBand(readout: FarFieldReadout, gamma0Deg: number, gamma1Deg: number): FarFieldBand {
         return farFieldBand(readout, gamma0Deg, gamma1Deg);
+    },
+    /**
+     * Illuminance along the line from `fromMm` to `toMm` ([u, v] in mm from
+     * the plane's centre), two samples per bin crossed, with standard errors.
+     */
+    lineProfile(readout: PlaneReadout, sensor: PlaneSensorSpec, fromMm: PlanePointMm, toMm: PlanePointMm): LineProfile {
+        return lineProfile(readout, sensor, fromMm, toMm);
     },
     /**
      * Illuminance averaged over rings `ringMm` wide around the plane's

@@ -3,7 +3,9 @@
     import { LOG_DECADES, rampGradient } from '../../optics/sensors/false-colour';
     import type { StudyParamSpec } from '../../optics/study/params';
     import { downloadBlob, downloadTextFile } from '../../ui/file-export';
+    import { lineProfile, type PlanePointMm } from '../../optics/sensors/profile';
     import FarFieldPolar from './FarFieldPolar.svelte';
+    import LineProfilePlot from './LineProfilePlot.svelte';
 
     let { session }: { session: LightSession } = $props();
 
@@ -63,6 +65,18 @@
         v: axisName(planeSpec?.vAxis),
     });
     let copyStatus = $state('');
+
+    // The line-profile tool: a line dragged across the map, in mm on the plane.
+    let profileLine = $state<{ from: PlanePointMm; to: PlanePointMm } | null>(null);
+    let profileDragging = false;
+    const profile = $derived(profileLine && readout && planeSpec ? lineProfile(readout, planeSpec, profileLine.from, profileLine.to) : null);
+
+    // Another study or sensor: the old line means nothing there.
+    $effect(() => {
+        void view?.studyId;
+        void view?.selectedSensorId;
+        profileLine = null;
+    });
     const legendMin = $derived(view?.scale === 'log' && readout ? readout.maxLux / 10 ** LOG_DECADES : 0);
     const statusLabel = $derived.by(() => {
         switch (view?.status) {
@@ -126,12 +140,55 @@
         }
     }
 
+    /** The pointer's position on the plane, mm from its centre (+v up). */
+    function mapPointMm(event: PointerEvent): PlanePointMm | null {
+        const canvas = mapCanvas;
+        if (!canvas || !planeSpec) {
+            return null;
+        }
+        const rect = canvas.getBoundingClientRect();
+        const [sizeU, sizeV] = planeSpec.sizeMm;
+        const fu = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+        const fv = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
+        return [(fu - 0.5) * sizeU, (0.5 - fv) * sizeV];
+    }
+
+    function startProfile(event: PointerEvent): void {
+        const point = mapPointMm(event);
+        if (!point || !readout) {
+            return;
+        }
+        (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+        profileDragging = true;
+        profileLine = { from: point, to: point };
+    }
+
+    function endProfile(): void {
+        if (!profileDragging) {
+            return;
+        }
+        profileDragging = false;
+        // A click without a drag clears the line.
+        if (profileLine && planeSpec) {
+            const binMm = Math.min(planeSpec.sizeMm[0] / (readout?.binsU ?? 1), planeSpec.sizeMm[1] / (readout?.binsV ?? 1));
+            if (Math.hypot(profileLine.to[0] - profileLine.from[0], profileLine.to[1] - profileLine.from[1]) < binMm) {
+                profileLine = null;
+            }
+        }
+    }
+
     function handleMapPointer(event: PointerEvent): void {
         const canvas = mapCanvas;
         const current = readout;
         if (!canvas || !current) {
             hover = null;
             return;
+        }
+        if (profileDragging && profileLine) {
+            const point = mapPointMm(event);
+            if (point) {
+                profileLine = { from: profileLine.from, to: point };
+            }
         }
         const rect = canvas.getBoundingClientRect();
         const u = Math.floor(((event.clientX - rect.left) / rect.width) * current.binsU);
@@ -318,9 +375,17 @@
                         bind:this={mapCanvas}
                         width="1"
                         height="1"
+                        onpointerdown={startProfile}
                         onpointermove={handleMapPointer}
+                        onpointerup={endProfile}
+                        onpointercancel={endProfile}
                         onpointerleave={() => { hover = null; }}
                     ></canvas>
+                    {#if profileLine && planeSpec}
+                        <svg class="light-profile-overlay" viewBox={`${-planeSpec.sizeMm[0] / 2} ${-planeSpec.sizeMm[1] / 2} ${planeSpec.sizeMm[0]} ${planeSpec.sizeMm[1]}`} preserveAspectRatio="none" aria-hidden="true">
+                            <line x1={profileLine.from[0]} y1={-profileLine.from[1]} x2={profileLine.to[0]} y2={-profileLine.to[1]} />
+                        </svg>
+                    {/if}
                     <span class="light-axis light-axis-u">u {axisLabels.u} →</span>
                     <span class="light-axis light-axis-v">v {axisLabels.v} ↑</span>
                 </div>
@@ -339,9 +404,16 @@
                     {#if hover && readout}
                         u {hoverPositionMm(hover.u, readout.binsU, 0)} mm, v {hoverPositionMm(hover.v, readout.binsV, 1)} mm: {formatLux(hover.lux)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
                     {:else}
-                        Point at the map to read a bin.{#if readout && planeSpec} Bins: {readout.binsU} × {readout.binsV} over {planeSpec.sizeMm[0]} × {planeSpec.sizeMm[1]} mm.{/if}
+                        Point at the map to read a bin; drag across it for a profile.{#if readout && planeSpec} Bins: {readout.binsU} × {readout.binsV} over {planeSpec.sizeMm[0]} × {planeSpec.sizeMm[1]} mm.{/if}
                     {/if}
                 </p>
+                {#if profile && profile.lengthMm > 0}
+                    <div class="light-profile-head">
+                        <span class="group-caption">Profile, ({profileLine?.from.map((value) => value.toFixed(1)).join(', ')}) → ({profileLine?.to.map((value) => value.toFixed(1)).join(', ')}) mm</span>
+                        <button class="action-button action-button-secondary" type="button" onclick={() => { profileLine = null; }}>Clear</button>
+                    </div>
+                    <LineProfilePlot {profile} {formatLux} />
+                {/if}
             </section>
         {/if}
 
