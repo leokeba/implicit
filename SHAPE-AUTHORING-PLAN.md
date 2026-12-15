@@ -532,6 +532,22 @@ On `threaded_jar`, rays that ran out of steps fell from 25,185 to 740. The light
 
 The validation suite passes.
 
+### Migrating the private designs (2026-12-15)
+
+The private designs are being moved to shape programs one at a time, each checked against its old GLSL with the parity tool (or, where the field is meant to change, by comparing where the two fields change sign over 13M samples). Each one that needed something new added it to the vocabulary:
+
+- **`axisDistance`:** length(xz) in the using shape's frame, beside `height` and `angle` (rings on a disc).
+- **`scale(shape, [x, y, z])`:** the distance is multiplied by the smallest factor, which keeps it a bound. A factor may be a field (a noise swell), but then there is no analytic bound. Handles stop at a per-axis scale.
+- **`twist(shape, { rate })`:** degrees per unit of height, turning as `rotate`'s y does. Its bound multiplies the child's by the largest singular value of its Jacobian, (t + √(t² + 4)) / 2 with t = rate·ρmax. ρmax is the whole frame's radial reach, so a strong twist on a shape far from the axis inflates the bound of everything it is unioned with. A twist belongs on a vase, near the axis (ribbed_lantern shows it).
+- **`roundUnion`, `roundSubtract`, `roundIntersect`:** circular fillets of `radius` (IQ's round booleans), nearer a true distance than the smooth ones. Their bound is √2 times the larger input's, which the gallery's samples reach.
+
+Things a GLSL scene can do that a migration has to notice:
+- **`p.xz *= rot2(a)` multiplies a row vector:** it turns the point by -a, the opposite of `rot2(a) * p.xz`.
+- **`uFrameModulo` and `uTime` are preview-only:** the slicer reads frame 0. Shape programs have no clock, so an animation there is dropped.
+- **Engine uniforms (`uScale`, `uLineWidth`) become `preprocess()` outputs:** preprocess sets shape uniforms from params and the resolved slicer settings.
+
+When sampling fields directly for a check, note that the sampler clamps uniforms to their slider range.
+
 ### Later
 
 - **Node canvas view.**
@@ -539,7 +555,8 @@ The validation suite passes.
   - `implicit/shape` is standalone, so a `study.ts` can import it once `study-library.ts` adds it to the study runtimes.
   - The compile happens on the core side, so optics still sees only GLSL and the import rule holds.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
-- **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `twist`, `bend`, `repeatLinear`, `elongate` and `offset`. (`scale` takes a factor per axis since the deformed_sphere migration.)
+- **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `bend`, `repeatLinear`, `elongate` and `offset`.
+- **A tighter twist bound:** for an exact child, |∂d/∂θ| is at most the child's own radial extent, whatever the point, which would bound a twist by the shape rather than by the frame's reach.
 
 ## Risks
 

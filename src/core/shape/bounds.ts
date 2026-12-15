@@ -278,6 +278,19 @@ class BoundPass {
                     scale: context.scale * Math.max(sx, sy, sz),
                 });
             }
+            case 'twist': {
+                // The twist's Jacobian is [R, k·R'q; 0, 1] with |q| = ρ: its largest singular
+                // value is (t + √(t² + 4)) / 2 for t = |k|·ρ, k in radians per unit; its inverse
+                // has the same, which is how far a world() field inside is stretched.
+                const rate = field(options(1).rate, '1.rate');
+                if (!isConstant(rate)) {
+                    throw this.noBound(node, 'a twist rate that varies in space');
+                }
+                const reach = maxRho(context.box);
+                const t = Math.abs(rate.lo) * (Math.PI / 180) * reach;
+                const stretch = (t + Math.sqrt(t * t + 4)) / 2;
+                return stretch * this.child(a[0], { box: { ...context.box, x: [-reach, reach], z: [-reach, reach] }, scale: context.scale * stretch });
+            }
             case 'mirror': {
                 const axis = a[1] as 'x' | 'y' | 'z';
                 return this.child(a[0], { ...context, box: { ...context.box, [axis]: absInterval(context.box[axis]) } });
@@ -301,6 +314,15 @@ class BoundPass {
                 // The polynomial smooth min mixes its inputs' gradients; the blend enters at most ¼·|∇k|.
                 const blend = this.magnitude(field(options(0).blend, '0.blend'), null, node);
                 return this.largest(a, 1, context) + 0.25 * blend;
+            }
+            case 'roundUnion':
+            case 'roundSubtract':
+            case 'roundIntersect': {
+                // Inside the fillet the distance is |u| with u = max(r ± d1, r ± d2, 0): its gradient
+                // (u1·∇d1 ± u2·∇d2) / |u| is at most √2 times the larger (when the two oppose);
+                // r enters through ±r and |u|, at most (1 + √2)·|∇r|.
+                const radius = this.magnitude(field(options(0).radius, '0.radius'), null, node);
+                return Math.SQRT2 * this.largest(a, 1, context) + (1 + Math.SQRT2) * radius;
             }
             case 'displace':
                 return this.child(a[0], context) + this.magnitude(field(a[1], '1'), null, node);

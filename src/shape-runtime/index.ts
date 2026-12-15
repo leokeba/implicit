@@ -486,14 +486,18 @@ export function intersect(...shapes: Shape[]): Shape {
     return shapeNode('intersect', shapes);
 }
 
-function smooth(op: string, options: unknown, shapes: Shape[], minimum: number): Shape {
-    const object = checkObject(options, `${op}({ blend }, ...shapes)`);
-    checkNum(object.blend, `${op}: blend`);
+function blended(op: string, parameter: 'blend' | 'radius', options: unknown, shapes: Shape[], minimum: number): Shape {
+    const object = checkObject(options, `${op}({ ${parameter} }, ...shapes)`);
+    checkNum(object[parameter], `${op}: ${parameter}`);
     if (shapes.length < minimum) {
-        throw new Error(`${op}({ blend }, ...shapes) needs at least ${minimum} shapes.`);
+        throw new Error(`${op}({ ${parameter} }, ...shapes) needs at least ${minimum} shapes.`);
     }
     shapes.forEach((shape, index) => checkShape(shape, `${op}: shape ${index + 1}`));
     return shapeNode(op, [options, ...shapes]);
+}
+
+function smooth(op: string, options: unknown, shapes: Shape[], minimum: number): Shape {
+    return blended(op, 'blend', options, shapes, minimum);
 }
 
 /** A union whose seams are filleted over `blend` (a distance). */
@@ -509,6 +513,21 @@ export function smoothSubtract(options: { blend: Num }, from: Shape, ...cutters:
 /** An intersection whose edges are rounded over `blend`. */
 export function smoothIntersect(options: { blend: Num }, ...shapes: Shape[]): Shape {
     return smooth('smoothIntersect', options, shapes, 2);
+}
+
+/** A union whose seams get a circular fillet of `radius`; nearer a true distance than smoothUnion. */
+export function roundUnion(options: { radius: Num }, ...shapes: Shape[]): Shape {
+    return blended('roundUnion', 'radius', options, shapes, 2);
+}
+
+/** The first shape minus the others, the cut edges rounded to a circle of `radius`. */
+export function roundSubtract(options: { radius: Num }, from: Shape, ...cutters: Shape[]): Shape {
+    return blended('roundSubtract', 'radius', options, [from, ...cutters], 2);
+}
+
+/** An intersection whose edges are rounded to a circle of `radius`. */
+export function roundIntersect(options: { radius: Num }, ...shapes: Shape[]): Shape {
+    return blended('roundIntersect', 'radius', options, shapes, 2);
 }
 
 /** A hollow skin of the shape's surface, `thickness` to each side of it. */
@@ -530,6 +549,18 @@ export function rotate(shape: Shape, angles: { x?: Num; y?: Num; z?: Num }): Sha
     checkOptionalNum(object.y, 'rotate: y');
     checkOptionalNum(object.z, 'rotate: z');
     return shapeNode('rotate', [shape, angles]);
+}
+
+/**
+ * Twists a shape about the y axis: at height y it turns by `rate` · y
+ * degrees, the way rotate's y turns it (counter-clockwise seen from above
+ * for a positive rate). Its fields read the twisted frame.
+ */
+export function twist(shape: Shape, options: { rate: Num }): Shape {
+    checkShape(shape, 'twist: shape');
+    const object = checkObject(options, 'twist(shape, options)');
+    checkNum(object.rate, 'twist: rate');
+    return shapeNode('twist', [shape, options]);
 }
 
 /**

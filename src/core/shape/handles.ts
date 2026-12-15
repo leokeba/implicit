@@ -238,6 +238,9 @@ class HandleContext {
                 const rotation = this.rotation(node.args[1] as Record<string, unknown>);
                 return rotation ? { ...frame, r: multiply(frame.r, rotation) } : undefined;
             }
+            case 'twist':
+                // The frame turns with the height: nothing inside can be placed.
+                return undefined;
             case 'scale': {
                 // A frame carries one scale: no handles inside a per-axis one.
                 const factor = Array.isArray(node.args[1]) ? null : this.constant(node.args[1]);
@@ -398,6 +401,9 @@ class HandleContext {
             case 'smoothUnion':
             case 'smoothSubtract':
             case 'smoothIntersect':
+            case 'roundUnion':
+            case 'roundSubtract':
+            case 'roundIntersect':
                 children(0);
                 return;
             default:

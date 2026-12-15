@@ -1,13 +1,14 @@
 import { defineScene } from 'implicit/scene';
 import {
-    box, capsule, cone, cylinder, intersect, mirror, repeatPolar, rotate, roundCylinder, scale, shell, smoothIntersect,
-    smoothSubtract, smoothUnion, sphere, subtract, torus, translate, union,
+    box, capsule, cone, cylinder, intersect, mirror, repeatPolar, rotate, roundCylinder, roundIntersect, roundSubtract, roundUnion,
+    scale, shell, smoothIntersect, smoothSubtract, smoothUnion, sphere, subtract, torus, translate, union,
 } from 'implicit/shape';
 
 // Every primitive and operator of implicit/shape, side by side: a
 // reference to read and a scene to click through in the Shape tab (each
 // step selects; steps only moved by translate show handles). Not meant
-// for printing.
+// for printing. (twist is in ribbed_lantern: its bound grows with the
+// distance from the axis, so it belongs on a vase, not off to the side.)
 
 // Top row: primitives, each at the origin of its own frame.
 const ball = sphere({ radius: 0.17 });
@@ -46,7 +47,16 @@ const grown = translate(scale(tip, 1.4), [-0.3, -0.45, 0]);
 const twins = translate(mirror(translate(ball, [0.12, 0.08, 0]), 'x'), [0.3, -0.45, 0]);
 const crown = translate(repeatPolar(translate(rotate(tip, { z: -30 }), [0.15, 0, 0]), { count: 6 }), [0.9, -0.45, 0]);
 
-const gallery = union(primitives, joined, filleted, carved, rounded, shared, softShared, hollow, tilted, grown, twins, crown);
+// Last row: the round booleans (circular fillets), then a scale per axis.
+const roundJoined = translate(roundUnion({ radius: 0.05 }, left, right), [-1.2, -0.82, 0]);
+const roundCarved = translate(roundSubtract({ radius: 0.04 }, left, right), [-0.8, -0.82, 0]);
+const roundShared = translate(roundIntersect({ radius: 0.04 }, left, right), [-0.4, -0.82, 0]);
+const squashed = translate(scale(ball, [1.4, 0.7, 1]), [0.4, -0.82, 0]);
+
+const gallery = union(
+    primitives, joined, filleted, carved, rounded, shared, softShared, hollow, tilted, grown, twins, crown,
+    roundJoined, roundCarved, roundShared, squashed,
+);
 
 export default defineScene({
     title: 'Shape Gallery',

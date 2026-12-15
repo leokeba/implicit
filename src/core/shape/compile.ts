@@ -636,20 +636,25 @@ class ShapeCompiler {
             case 'intersect':
             case 'smoothUnion':
             case 'smoothSubtract':
-            case 'smoothIntersect': {
-                const smooth = node.op.startsWith('smooth');
-                const first = smooth ? 1 : 0;
-                const blend = smooth ? body.local('float', `max(${n(options(0).blend, '0.blend')}, 1e-5)`) : '';
+            case 'smoothIntersect':
+            case 'roundUnion':
+            case 'roundSubtract':
+            case 'roundIntersect': {
+                const family = node.op.startsWith('smooth') ? 'smooth' : node.op.startsWith('round') ? 'round' : null;
+                const first = family ? 1 : 0;
+                const blend = family === 'smooth'
+                    ? body.local('float', `max(${n(options(0).blend, '0.blend')}, 1e-5)`)
+                    : family === 'round' ? body.local('float', `max(${n(options(0).radius, '0.radius')}, 0.0)`) : '';
                 const distances = a.slice(first).map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(first + index)) }));
-                const kind = smooth ? node.op.slice('smooth'.length).toLowerCase() : node.op;
+                const kind = family ? node.op.slice(family.length).toLowerCase() : node.op;
                 const combine = (left: string, right: string): string => {
                     switch (kind) {
                         case 'union':
-                            return smooth ? `opSmoothUnion(${left}, ${right}, ${blend})` : `min(${left}, ${right})`;
+                            return family === 'smooth' ? `opSmoothUnion(${left}, ${right}, ${blend})` : family === 'round' ? `opRoundUnion(${left}, ${right}, ${blend})` : `min(${left}, ${right})`;
                         case 'subtract':
-                            return smooth ? `opSmoothSubtraction(${right}, ${left}, ${blend})` : `max(${left}, -${right})`;
+                            return family === 'smooth' ? `opSmoothSubtraction(${right}, ${left}, ${blend})` : family === 'round' ? `opRoundSubtraction(${left}, ${right}, ${blend})` : `max(${left}, -${right})`;
                         default:
-                            return smooth ? `opSmoothIntersection(${left}, ${right}, ${blend})` : `max(${left}, ${right})`;
+                            return family === 'smooth' ? `opSmoothIntersection(${left}, ${right}, ${blend})` : family === 'round' ? `opRoundIntersection(${left}, ${right}, ${blend})` : `max(${left}, ${right})`;
                     }
                 };
                 if (!this.pick) {
@@ -693,6 +698,12 @@ class ShapeCompiler {
                     }
                 }
                 return this.emit(a[0] as ShapeNode, { p: rotated, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+            }
+            case 'twist': {
+                // The point turns back by the angle at its height, as rotate's y does.
+                const twisted = body.local('vec3', p, '_p');
+                body.lines.push(`    ${twisted}.zx = rot2(${n(options(1).rate, '1.rate')} * ${DEGREES} * ${p}.y) * ${twisted}.zx;`);
+                return this.emit(a[0] as ShapeNode, { p: twisted, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
             }
             case 'mirror': {
                 const axis = a[1] as string;

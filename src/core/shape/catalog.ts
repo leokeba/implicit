@@ -201,6 +201,30 @@ export const BUILDERS: BuilderSpec[] = [
         variadic: { type: 'shape', min: 3, template: '' },
     },
     {
+        name: 'roundUnion',
+        importName: 'roundUnion',
+        kind: 'shape',
+        description: 'A union with its seams given a circular fillet of radius.',
+        params: [options([num('radius', '0.05')])],
+        variadic: { type: 'shape', min: 3, template: '' },
+    },
+    {
+        name: 'roundSubtract',
+        importName: 'roundSubtract',
+        kind: 'shape',
+        description: 'The first shape minus the others, the cut edges rounded to a circle of radius.',
+        params: [options([num('radius', '0.05')])],
+        variadic: { type: 'shape', min: 3, template: '' },
+    },
+    {
+        name: 'roundIntersect',
+        importName: 'roundIntersect',
+        kind: 'shape',
+        description: 'An intersection with its edges rounded to a circle of radius.',
+        params: [options([num('radius', '0.05')])],
+        variadic: { type: 'shape', min: 3, template: '' },
+    },
+    {
         name: 'shell',
         importName: 'shell',
         kind: 'shape',
@@ -213,6 +237,13 @@ export const BUILDERS: BuilderSpec[] = [
         kind: 'shape',
         description: 'Turns a shape by degrees about x, then y, then z.',
         params: [SHAPE, options([num('x', '0', true), num('y', '0', true), num('z', '0', true)])],
+    },
+    {
+        name: 'twist',
+        importName: 'twist',
+        kind: 'shape',
+        description: 'Twists a shape about the y axis, by rate degrees per unit of height.',
+        params: [SHAPE, options([num('rate', '30')])],
     },
     {
         name: 'scale',
@@ -445,6 +476,7 @@ export const SHAPE_WRAPS: Array<{ name: string; description: string; code: (shap
     { name: 'union', description: 'Join the selected shapes', code: (shapes) => `union(${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'subtract', description: 'The first selected minus the others', code: (shapes) => `subtract(${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'rotate', description: 'Turn it', code: ([shape]) => `rotate(${shape}, { x: 0, y: 0, z: 0 })`, min: 1, max: 1, kind: 'shape' },
+    { name: 'twist', description: 'Twist it about the y axis', code: ([shape]) => `twist(${shape}, { rate: 30 })`, min: 1, max: 1, kind: 'shape' },
     { name: 'scale', description: 'Scale it', code: ([shape]) => `scale(${shape}, 1)`, min: 1, max: 1, kind: 'shape' },
     { name: 'mirror', description: 'Mirror it across an axis', code: ([shape]) => `mirror(${shape}, 'x')`, min: 1, max: 1, kind: 'shape' },
     { name: 'repeatPolar', description: 'Repeat it around the y axis', code: ([shape]) => `repeatPolar(${shape}, { count: 6 })`, min: 1, max: 1, kind: 'shape' },
@@ -453,6 +485,9 @@ export const SHAPE_WRAPS: Array<{ name: string; description: string; code: (shap
     { name: 'smoothUnion', description: 'Join the selected shapes with a fillet', code: (shapes) => `smoothUnion({ blend: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'smoothSubtract', description: 'The first selected minus the others, rounded', code: (shapes) => `smoothSubtract({ blend: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'smoothIntersect', description: 'Keep what the selected shapes share, rounded', code: (shapes) => `smoothIntersect({ blend: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
+    { name: 'roundUnion', description: 'Join the selected shapes with a round fillet', code: (shapes) => `roundUnion({ radius: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
+    { name: 'roundSubtract', description: 'The first selected minus the others, round edges', code: (shapes) => `roundSubtract({ radius: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
+    { name: 'roundIntersect', description: 'Keep what the selected shapes share, round edges', code: (shapes) => `roundIntersect({ radius: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'sweep', description: 'Sweep the section up the y axis', code: ([section]) => `sweep(${section}, { halfHeight: 1 })`, min: 1, max: 1, kind: 'section' },
 ];
 
