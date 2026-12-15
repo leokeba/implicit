@@ -534,7 +534,7 @@ The validation suite passes.
 
 ### Migrating the private designs (2026-12-15)
 
-The private designs are being moved to shape programs one at a time, each checked against its old GLSL with the parity tool (or, where the field is meant to change, by comparing where the two fields change sign over 13M samples). Each one that needed something new added it to the vocabulary:
+Every private design is now a shape program (twelve of them; one keeps a `scene.glsl` for the `glsl.field` helper it calls). Each was checked against its old GLSL with the parity tool or, where the field was meant to change (a `radial` in place of a displaced cylinder, a per-axis scale), by comparing where the two fields change sign over millions of samples. The angle-reading ones became `radial` bodies and gained an analytic bound in place of the measured one. Each design that needed something new added it to the vocabulary:
 
 - **`axisDistance`:** length(xz) in the using shape's frame, beside `height` and `angle` (rings on a disc).
 - **`scale(shape, [x, y, z])`:** the distance is multiplied by the smallest factor, which keeps it a bound. A factor may be a field (a noise swell), but then there is no analytic bound. Handles stop at a per-axis scale.

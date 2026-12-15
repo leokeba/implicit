@@ -222,31 +222,3 @@ float turbulence(vec3 p) {
 float turbulence(vec2 p) {
     return turbulence(vec3(p, 0.0));
 }
-
-
-const float SCREW_TAU = 6.28318530718;
-
-// Helical phase: integer steps along p.y correspond to full turns.
-float screwThreadPhase(vec3 p, float pitch) {
-    float angleTurns = atan(p.z, p.x) / SCREW_TAU;
-    return (p.y / max(pitch, 1e-4)) - angleTurns;
-}
-
-// Rounded sinusoidal cross-section: 1.0 on the crest, 0.0 in the trough.
-float sinusoidalThreadProfile(vec3 p, float pitch) {
-    float phase = screwThreadPhase(p, pitch);
-    return 0.5 - 0.5 * cos(SCREW_TAU * phase);
-}
-
-// One-sided taper for a thread band that fades in from the cap and stays full
-// height through the rest of the engagement.
-float capThreadTaper(float distanceFromCap, float taperHeight) {
-    return smoothstep(0.0, max(taperHeight, 1e-6), distanceFromCap);
-}
-
-// One-sided taper for a thread band that stays full height first, then fades
-// out only at the inner end of engagement.
-float innerThreadTaper(float distanceFromCap, float engagementHeight, float taperHeight) {
-    float taperStart = max(engagementHeight - taperHeight, 0.0);
-    return 1.0 - smoothstep(taperStart, engagementHeight, distanceFromCap);
-}
