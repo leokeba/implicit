@@ -39,7 +39,7 @@ import {
     type SpectrumSpec,
     type TraceSettings,
 } from '../world/types';
-import type { StudyParamSpec } from './params';
+import { clampStudyParam, type StudyParamSpec } from './params';
 
 export type { Vec3, GeometryBounds } from '../geometry/contract';
 export type { FarFieldBand, FarFieldReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
@@ -137,14 +137,50 @@ export interface StudyCheckContext {
     emission: EmissionSummary;
 }
 
-export interface StudyInput {
+/** One param stepped through values, each value a run. */
+export interface StudySweepInput<K extends string = string> {
+    param: K;
+    values: number[];
+    /** Shown in the panel's comparison picker; defaults to the param's label. */
+    label?: string;
+    /** Params every run of the sweep sets as well (a lower photon budget, say). */
+    with?: Partial<Record<K, number>>;
+}
+
+export interface StudyInput<K extends string = string> {
     title: string;
     description?: string;
-    params?: Record<string, StudyParamInput>;
+    params?: Record<K, StudyParamInput>;
     build(context: StudyBuildContext): StudyWorldInput;
     checks?(context: StudyCheckContext): StudyCheck[];
     /** Figures to report at every fold, from the same context as checks(). */
     results?(context: StudyCheckContext): StudyResult[];
+    /**
+     * Named param sets the panel runs in turn and compares side by side,
+     * each on top of the session's params.
+     */
+    variants?: Record<string, Partial<Record<NoInfer<K>, number>>>;
+    /** Params stepped through values, run in turn and plotted figure against value. */
+    sweeps?: Record<string, StudySweepInput<NoInfer<K>>>;
+}
+
+/** One run of a comparison: the params it sets on top of the session's. */
+export interface StudyComparisonRun {
+    label: string;
+    params: Record<string, number>;
+    /** The swept param's value; null for variants. */
+    x: number | null;
+}
+
+/** The study's variants, or one of its sweeps, ready to run as a batch. */
+export interface StudyComparison {
+    /** 'variants', or 'sweep:<name>'. */
+    id: string;
+    label: string;
+    kind: 'variants' | 'sweep';
+    /** The swept param's key; null for variants. */
+    param: string | null;
+    runs: StudyComparisonRun[];
 }
 
 export interface StudyDefinition {
@@ -155,9 +191,13 @@ export interface StudyDefinition {
     build(context: StudyBuildContext): StudyWorldInput;
     checks: ((context: StudyCheckContext) => StudyCheck[]) | null;
     results: ((context: StudyCheckContext) => StudyResult[]) | null;
+    comparisons: StudyComparison[];
 }
 
-export function defineStudy(input: StudyInput): StudyDefinition {
+/** At most this many runs in one comparison. */
+export const MAX_COMPARISON_RUNS = 32;
+
+export function defineStudy<K extends string>(input: StudyInput<K>): StudyDefinition {
     if (!input || typeof input !== 'object') {
         throw new Error('defineStudy() expects an object.');
     }
@@ -173,15 +213,81 @@ export function defineStudy(input: StudyInput): StudyDefinition {
     if (input.results !== undefined && typeof input.results !== 'function') {
         throw new Error('defineStudy(): results must be a function when given.');
     }
+    const params = Object.entries<StudyParamInput>(input.params ?? ({} as Record<K, StudyParamInput>)).map(([key, spec]) => normalizeParam(key, spec));
     return {
         kind: 'implicit-study',
         title: input.title.trim(),
         description: typeof input.description === 'string' ? input.description.trim() : '',
-        params: Object.entries(input.params ?? {}).map(([key, spec]) => normalizeParam(key, spec)),
+        params,
         build: input.build,
         checks: input.checks ?? null,
         results: input.results ?? null,
+        comparisons: normalizeComparisons(input.variants, input.sweeps, params),
     };
+}
+
+function normalizeComparisons(
+    variants: Record<string, Partial<Record<string, number>>> | undefined,
+    sweeps: Record<string, StudySweepInput> | undefined,
+    params: StudyParamSpec[],
+): StudyComparison[] {
+    const specs = new Map(params.map((spec) => [spec.key, spec]));
+    const paramSet = (value: unknown, where: string): Record<string, number> => {
+        if (!value || typeof value !== 'object') {
+            throw new Error(`defineStudy(): ${where} must be an object of param values.`);
+        }
+        const out: Record<string, number> = {};
+        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+            if (!specs.has(key)) {
+                throw new Error(`defineStudy(): ${where} sets '${key}', which is not a param.`);
+            }
+            if (typeof entry !== 'number' || !Number.isFinite(entry)) {
+                throw new Error(`defineStudy(): ${where}.${key} must be a finite number.`);
+            }
+            out[key] = clampStudyParam(specs.get(key)!, entry);
+        }
+        return out;
+    };
+    const comparisons: StudyComparison[] = [];
+    if (variants !== undefined) {
+        const entries = Object.entries(variants ?? {});
+        if (entries.length < 2 || entries.length > MAX_COMPARISON_RUNS) {
+            throw new Error(`defineStudy(): variants must name 2 to ${MAX_COMPARISON_RUNS} param sets.`);
+        }
+        comparisons.push({
+            id: 'variants',
+            label: 'Variants',
+            kind: 'variants',
+            param: null,
+            runs: entries.map(([label, set]) => ({ label, params: paramSet(set, `variants['${label}']`), x: null })),
+        });
+    }
+    for (const [name, sweep] of Object.entries(sweeps ?? {})) {
+        const where = `sweeps.${name}`;
+        const spec = sweep && typeof sweep === 'object' ? specs.get(sweep.param) : undefined;
+        if (!spec) {
+            throw new Error(`defineStudy(): ${where}.param must name a param.`);
+        }
+        if (!Array.isArray(sweep.values) || sweep.values.length < 2 || sweep.values.length > MAX_COMPARISON_RUNS) {
+            throw new Error(`defineStudy(): ${where}.values must hold 2 to ${MAX_COMPARISON_RUNS} numbers.`);
+        }
+        const common = sweep.with === undefined ? {} : paramSet(sweep.with, `${where}.with`);
+        if (spec.key in common) {
+            throw new Error(`defineStudy(): ${where}.with must not set the swept param.`);
+        }
+        comparisons.push({
+            id: `sweep:${name}`,
+            label: typeof sweep.label === 'string' && sweep.label ? sweep.label : `${spec.label} sweep`,
+            kind: 'sweep',
+            param: spec.key,
+            runs: sweep.values.map((raw, index) => {
+                const value = paramSet({ [spec.key]: raw }, `${where}.values[${index}]`)[spec.key];
+                const label = spec.options ? spec.options[value] : `${Number(value.toPrecision(6))}${spec.unit ? ` ${spec.unit}` : ''}`;
+                return { label, params: { ...common, [spec.key]: value }, x: value };
+            }),
+        });
+    }
+    return comparisons;
 }
 
 export function isStudyDefinition(value: unknown): value is StudyDefinition {

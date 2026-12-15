@@ -45,6 +45,18 @@ export default defineStudy({
         lipschitz: { default: 1, min: 1, max: 8, step: 0.1, label: 'Lipschitz bound', section: 'Trace', description: 'Raise for scenes whose field overestimates distance (warps, smooth unions, noise); steps shrink by the same factor.' },
     },
 
+    // Compare in the panel: the body's materials side by side, and the
+    // filament temperature stepped.
+    variants: {
+        Absorber: { material: 0 },
+        Diffuse: { material: 1 },
+        Mirror: { material: 2 },
+        Glossy: { material: 3 },
+    },
+    sweeps: {
+        temperature: { param: 'temperatureK', values: [2000, 2400, 2700, 3000, 3300], with: { photonBudgetM: 20 } },
+    },
+
     build({ params, scene }) {
         const source: Vec3 = [
             scene.centerMm[0] + params.sourceX,

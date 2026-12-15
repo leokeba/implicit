@@ -40,6 +40,17 @@ export default defineStudy({
         seed: { default: 1, min: 0, max: 100000, step: 1, label: 'Seed', section: 'Trace' },
     },
 
+    // Compare in the panel: the three sources in the same trap, and the
+    // aperture stepped (aimed at the neck, so each step converges quickly).
+    variants: {
+        'Straight filament': { source: 0 },
+        'Coiled filament': { source: 1 },
+        'LED die': { source: 2 },
+    },
+    sweeps: {
+        aperture: { param: 'apertureMm', values: [4, 6, 8, 12, 16, 24], with: { neckPortal: 1, photonBudgetM: 100 } },
+    },
+
     build({ params, scenes }) {
         const uniforms = {
             uTrapApertureMm: params.apertureMm,

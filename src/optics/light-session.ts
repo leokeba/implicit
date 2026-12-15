@@ -27,7 +27,7 @@ import { readWorld, type PlaneReadout, type SensorReadout, type WorldReadout } f
 import { correlatedColourTemperature } from './spectra/spectra';
 import type { StudyCatalog, StudyEntry } from './study/catalog';
 import { clampStudyParam, resolveStudyParams, type StudyParamSpec, type StudyParamValues } from './study/params';
-import { buildStudyRecord, compareWithRecord, formatStudyRecord, runFigures, STUDY_RECORD_FILE, type RecordComparison } from './study/record';
+import { buildStudyRecord, compareWithRecord, formatStudyRecord, runFigures, STUDY_RECORD_FILE, type RecordComparison, type RecordFigure } from './study/record';
 import { normalizeStudyWorld, type StudySceneInfo, type StudyScenes } from './study/runtime';
 import { LightTracer, PHOTONS_PER_BATCH, type OverlayCamera } from './tracer/light-tracer';
 import { bodiesBounds, resolveBodies, scaleBounds, type TraceBody } from './world/bodies';
@@ -85,6 +85,52 @@ export interface SuiteState {
     entries: SuiteEntry[];
 }
 
+/** A comparison the open study declares (its variants, or one sweep). */
+export interface ComparisonOption {
+    id: string;
+    label: string;
+    runs: number;
+}
+
+/** One run of a comparison and what it measured. */
+export interface ComparisonRun {
+    label: string;
+    /** The swept param's value; null for variants. */
+    x: number | null;
+    /** The params the run set on top of the study defaults (session overrides included). */
+    overrides: StudyParamValues;
+    status: 'pending' | 'running' | 'done' | 'error';
+    message: string | null;
+    photons: number;
+    figures: RecordFigure[];
+    /** The plane sensors' final readouts, for difference maps. */
+    planes: PlaneReadout[];
+}
+
+/** A comparison's batch: its runs, in the order declared. */
+export interface ComparisonState {
+    studyId: string;
+    id: string;
+    label: string;
+    kind: 'variants' | 'sweep';
+    /** The swept param; null for variants. */
+    param: StudyParamSpec | null;
+    /** The session overrides every run started from. */
+    base: StudyParamValues;
+    running: boolean;
+    runs: ComparisonRun[];
+}
+
+/** One study run inside a batch (the validation suite, or a comparison). */
+interface BatchJob {
+    studyId: string;
+    overrides: StudyParamValues;
+    start(): void;
+    /** The run reached its photon budget. */
+    done(): void;
+    failed(message: string): void;
+}
+
 /** Studies whose id starts with this make up the validation suite. */
 export const VALIDATION_PREFIX = 'validation-';
 /** A check passes within this many standard errors. */
@@ -119,6 +165,10 @@ export interface LightSessionState {
     selectedSensorId: string | null;
     /** The validation suite's progress and results, once started. */
     suite: SuiteState | null;
+    /** The variants and sweeps the open study declares. */
+    comparisons: ComparisonOption[];
+    /** The last comparison run (or running) on the open study. */
+    comparison: ComparisonState | null;
     /** The live run against the study's committed `result.json`, when it has one. */
     record: RecordComparison | null;
     /** Why the committed `result.json` could not be read. */
@@ -179,11 +229,12 @@ export class LightSession {
     private pixels: Uint8ClampedArray | null = null;
     private overlayKey = '';
 
-    /** The suite's queue, the study it is on, and where to return afterwards. */
-    private suiteQueue: string[] = [];
-    private suiteCurrent: string | null = null;
-    private suiteRunStarted = false;
-    private suiteReturnTo: string | null = null;
+    /** The batch's queue, the job it is on, and where to return afterwards. */
+    private jobQueue: BatchJob[] = [];
+    private job: BatchJob | null = null;
+    private jobRunStarted = false;
+    private batchReturnTo: string | null = null;
+    private batchEnded: (() => void) | null = null;
 
     constructor(private readonly host: LightSessionHost) {
         this.state = {
@@ -209,6 +260,8 @@ export class LightSession {
             sensors: [],
             selectedSensorId: null,
             suite: null,
+            comparisons: [],
+            comparison: null,
             record: null,
             recordError: null,
             mapVersion: 0,
@@ -284,10 +337,11 @@ export class LightSession {
     // --- Studies and parameters --------------------------------------------------
 
     public selectStudy(id: string): void {
-        if (id === this.study?.id || this.suiteCurrent) {
+        if (id === this.study?.id || this.job) {
             return;
         }
         storeStudyId(id);
+        this.publish({ comparison: null });
         this.onCatalog(this.catalogEntries, id);
     }
 
@@ -299,7 +353,70 @@ export class LightSession {
         this.refreshPixels();
     }
 
-    // --- Validation suite ----------------------------------------------------------
+    // --- Batches: the validation suite and comparisons ------------------------------
+
+    /**
+     * Runs jobs in turn, each to its photon budget, then returns to `returnTo`.
+     * The panel's study and param controls are locked meanwhile.
+     */
+    private startBatch(jobs: BatchJob[], returnTo: string | null, ended: () => void): void {
+        this.jobQueue = jobs;
+        this.batchReturnTo = returnTo;
+        this.batchEnded = ended;
+        this.paused = false;
+        this.advanceBatch();
+    }
+
+    private advanceBatch(): void {
+        const next = this.jobQueue.shift();
+        if (next === undefined) {
+            this.endBatch();
+            return;
+        }
+        this.job = next;
+        this.jobRunStarted = false;
+        next.start();
+        this.onCatalog(this.catalogEntries, next.studyId);
+    }
+
+    private endBatch(): void {
+        const returnTo = this.batchReturnTo;
+        const ended = this.batchEnded;
+        this.job = null;
+        this.jobQueue = [];
+        this.batchReturnTo = null;
+        this.batchEnded = null;
+        ended?.();
+        this.onCatalog(this.catalogEntries, returnTo ?? undefined);
+    }
+
+    /** Stops the running batch; the job in progress reports `Stopped.` */
+    public stopBatch(): void {
+        if (!this.job) {
+            return;
+        }
+        this.job.failed('Stopped.');
+        this.jobQueue = [];
+        this.endBatch();
+    }
+
+    /** Called every frame while a batch runs: closes the current job once it is done or broken. */
+    private pollBatch(status: LightSessionStatus): void {
+        const job = this.job;
+        if (!job) {
+            return;
+        }
+        if (status === 'error') {
+            job.failed(this.statusMessage());
+            this.advanceBatch();
+            return;
+        }
+        if (status !== 'done' || !this.jobRunStarted) {
+            return;
+        }
+        job.done();
+        this.advanceBatch();
+    }
 
     /**
      * Runs every `validation-*` study in turn, each with its committed
@@ -309,12 +426,9 @@ export class LightSession {
      */
     public runValidationSuite(): void {
         const ids = this.catalogEntries.map((entry) => entry.id).filter((id) => id.startsWith(VALIDATION_PREFIX));
-        if (ids.length === 0 || this.suiteCurrent) {
+        if (ids.length === 0 || this.job) {
             return;
         }
-        this.suiteReturnTo = this.study?.id ?? null;
-        this.suiteQueue = [...ids];
-        this.paused = false;
         this.publish({
             suite: {
                 running: true,
@@ -327,62 +441,26 @@ export class LightSession {
                 })),
             },
         });
-        this.advanceSuite();
-    }
-
-    public stopValidationSuite(): void {
-        if (!this.suiteCurrent) {
-            return;
-        }
-        this.updateSuiteEntry(this.suiteCurrent, { status: 'error', message: 'Stopped.' });
-        this.suiteQueue = [];
-        this.finishSuite();
-    }
-
-    private advanceSuite(): void {
-        const next = this.suiteQueue.shift();
-        if (next === undefined) {
-            this.finishSuite();
-            return;
-        }
-        this.suiteCurrent = next;
-        this.suiteRunStarted = false;
-        this.updateSuiteEntry(next, { status: 'running' });
-        this.onCatalog(this.catalogEntries, next);
-    }
-
-    private finishSuite(): void {
-        const returnTo = this.suiteReturnTo;
-        this.suiteCurrent = null;
-        this.suiteReturnTo = null;
-        if (this.state.suite) {
-            this.publish({ suite: { ...this.state.suite, running: false } });
-        }
-        this.onCatalog(this.catalogEntries, returnTo ?? undefined);
-    }
-
-    /** Called every frame while the suite runs: records the current study once it is done or broken. */
-    private pollSuite(status: LightSessionStatus): void {
-        const id = this.suiteCurrent;
-        if (!id) {
-            return;
-        }
-        if (status === 'error') {
-            this.updateSuiteEntry(id, { status: 'error', message: this.statusMessage() });
-            this.advanceSuite();
-            return;
-        }
-        if (status !== 'done' || !this.suiteRunStarted) {
-            return;
-        }
-        const { checks, checksError } = this.state;
-        const passed = !checksError && checks.length > 0 && checks.every((check) => Math.abs(check.deviationSigma) <= CHECK_TOLERANCE_SIGMA);
-        this.updateSuiteEntry(id, {
-            status: passed ? 'passed' : 'failed',
-            checks,
-            message: checksError ?? (checks.length === 0 ? 'The study declares no checks.' : null),
+        const jobs = ids.map((id): BatchJob => ({
+            studyId: id,
+            overrides: {},
+            start: () => this.updateSuiteEntry(id, { status: 'running' }),
+            failed: (message) => this.updateSuiteEntry(id, { status: 'error', message }),
+            done: () => {
+                const { checks, checksError } = this.state;
+                const passed = !checksError && checks.length > 0 && checks.every((check) => Math.abs(check.deviationSigma) <= CHECK_TOLERANCE_SIGMA);
+                this.updateSuiteEntry(id, {
+                    status: passed ? 'passed' : 'failed',
+                    checks,
+                    message: checksError ?? (checks.length === 0 ? 'The study declares no checks.' : null),
+                });
+            },
+        }));
+        this.startBatch(jobs, this.study?.id ?? null, () => {
+            if (this.state.suite) {
+                this.publish({ suite: { ...this.state.suite, running: false } });
+            }
         });
-        this.advanceSuite();
     }
 
     private updateSuiteEntry(id: string, patch: Partial<SuiteEntry>): void {
@@ -398,10 +476,105 @@ export class LightSession {
         });
     }
 
+    /**
+     * Runs the open study's variants, or one of its sweeps, each run on top
+     * of the session's params and to its photon budget, keeping every run's
+     * figures and plane readouts for the side-by-side view.
+     */
+    public runComparison(id: string): void {
+        const study = this.study;
+        const comparison = study?.definition?.comparisons.find((candidate) => candidate.id === id);
+        if (!study || !comparison || this.job) {
+            return;
+        }
+        const base = { ...(this.overrides() ?? {}) };
+        const param = comparison.param ? this.paramSpecs().find((spec) => spec.key === comparison.param) ?? null : null;
+        this.publish({
+            comparison: {
+                studyId: study.id,
+                id: comparison.id,
+                label: comparison.label,
+                kind: comparison.kind,
+                param,
+                base,
+                running: true,
+                runs: comparison.runs.map((run) => ({
+                    label: run.label,
+                    x: run.x,
+                    overrides: { ...base, ...run.params },
+                    status: 'pending',
+                    message: null,
+                    photons: 0,
+                    figures: [],
+                    planes: [],
+                })),
+            },
+        });
+        const jobs = comparison.runs.map((run, index): BatchJob => ({
+            studyId: study.id,
+            overrides: { ...base, ...run.params },
+            start: () => this.updateComparisonRun(index, { status: 'running' }),
+            failed: (message) => this.updateComparisonRun(index, { status: 'error', message }),
+            done: () => {
+                const readout = this.state.readout;
+                this.updateComparisonRun(index, {
+                    status: 'done',
+                    photons: readout?.photons ?? 0,
+                    figures: readout ? this.figures(readout) : [],
+                    planes: (readout?.sensors ?? []).filter((sensor): sensor is PlaneReadout => sensor.kind === 'plane'),
+                    message: this.state.resultsError ?? this.state.checksError,
+                });
+            },
+        }));
+        this.startBatch(jobs, study.id, () => {
+            if (this.state.comparison) {
+                this.publish({ comparison: { ...this.state.comparison, running: false } });
+            }
+        });
+    }
+
+    private updateComparisonRun(index: number, patch: Partial<ComparisonRun>): void {
+        const comparison = this.state.comparison;
+        if (!comparison) {
+            return;
+        }
+        this.publish({
+            comparison: {
+                ...comparison,
+                runs: comparison.runs.map((run, candidate) => (candidate === index ? { ...run, ...patch } : run)),
+            },
+        });
+    }
+
+    /** The comparison as JSON: the base, and each run's params and figures. */
+    public exportComparison(): { name: string; json: string } | null {
+        const comparison = this.state.comparison;
+        const study = this.catalogEntries.find((entry) => entry.id === comparison?.studyId);
+        if (!comparison || !study) {
+            return null;
+        }
+        const record = {
+            study: study.id,
+            comparison: comparison.id,
+            files: Object.fromEntries(study.files.map((file) => [file.name, `fnv1a:${file.hash}`])),
+            base: comparison.base,
+            runs: comparison.runs.map((run) => ({
+                label: run.label,
+                ...(run.x !== null ? { x: run.x } : {}),
+                params: resolveStudyParams(study.definition?.params ?? [], run.overrides),
+                status: run.status,
+                photons: run.photons,
+                figures: run.figures,
+            })),
+        };
+        const slug = comparison.id.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+        return { name: `light-${study.id}-${slug}.json`, json: `${JSON.stringify(record, null, 4)}\n` };
+    }
+
     public setParam(key: string, value: number): void {
         const spec = this.paramSpecs().find((candidate) => candidate.key === key);
         const overrides = this.overrides();
-        if (!spec || !overrides || this.suiteCurrent) {
+        if (!spec || !overrides || this.job) {
             return;
         }
         const clamped = clampStudyParam(spec, value);
@@ -470,6 +643,7 @@ export class LightSession {
             studyTitle: entry?.title ?? 'No study',
             studyDescription: entry?.definition?.description ?? '',
             recordError: entry?.recordError ?? null,
+            comparisons: (entry?.definition?.comparisons ?? []).map((comparison) => ({ id: comparison.id, label: comparison.label, runs: comparison.runs.length })),
         });
         this.rebuild();
     }
@@ -477,7 +651,7 @@ export class LightSession {
     /** Sets the params to the committed record's, so the next run reproduces it. */
     public useRecordParams(): void {
         const record = this.study?.record;
-        if (!this.study || !record || this.suiteCurrent) {
+        if (!this.study || !record || this.job) {
             return;
         }
         const overrides: StudyParamValues = {};
@@ -535,9 +709,9 @@ export class LightSession {
         return this.study ? this.overridesByStudy.get(this.study.id) ?? null : null;
     }
 
-    /** What the run uses: the session's overrides, or none while the suite runs. */
+    /** What the run uses: the session's overrides, or the batch job's while one runs. */
     private activeOverrides(): StudyParamValues {
-        return this.suiteCurrent ? {} : this.overrides() ?? {};
+        return this.job ? this.job.overrides : this.overrides() ?? {};
     }
 
     private paramSpecs(): StudyParamSpec[] {
@@ -855,8 +1029,8 @@ export class LightSession {
             return;
         }
         this.accumulator = new TallyAccumulator(layoutAtlas(this.world.sensors));
-        if (this.suiteCurrent && this.study?.id === this.suiteCurrent) {
-            this.suiteRunStarted = true;
+        if (this.job && this.study?.id === this.job.studyId) {
+            this.jobRunStarted = true;
         }
         this.tracer.clearTallies();
         this.tracer.clearMap();
@@ -937,7 +1111,7 @@ export class LightSession {
         if (status !== this.state.status || (status === 'error' && this.state.message !== this.statusMessage())) {
             this.publish({ status, message: this.statusMessage() });
         }
-        this.pollSuite(status);
+        this.pollBatch(status);
 
         if (status === 'tracing' && this.accumulator) {
             // Keep a short queue of submitted frames: grow the per-frame batch

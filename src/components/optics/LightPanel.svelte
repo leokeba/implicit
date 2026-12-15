@@ -1,11 +1,12 @@
 <script lang="ts">
     import type { LightSession, LightSessionState } from '../../optics/light-session';
-    import { LOG_DECADES, rampGradient } from '../../optics/sensors/false-colour';
+    import { divergingGradient, LOG_DECADES, rampGradient, renderDiverging } from '../../optics/sensors/false-colour';
+    import { planeDifference, type DifferenceMode } from '../../optics/sensors/difference';
     import type { StudyParamSpec } from '../../optics/study/params';
     import { downloadBlob, downloadTextFile } from '../../ui/file-export';
     import { lineProfile, type PlanePointMm } from '../../optics/sensors/profile';
     import FarFieldPolar from './FarFieldPolar.svelte';
-    import LineProfilePlot from './LineProfilePlot.svelte';
+    import SeriesPlot from './SeriesPlot.svelte';
 
     let { session }: { session: LightSession } = $props();
 
@@ -276,6 +277,118 @@
         }, 'image/png');
     }
 
+    // --- Comparisons (variants and sweeps) ---------------------------------------
+
+    let comparisonChoice = $state<string | null>(null);
+    const chosenComparison = $derived(
+        view?.comparisons.find((option) => option.id === comparisonChoice)?.id ?? view?.comparisons[0]?.id ?? null,
+    );
+    const comparison = $derived(view?.comparison ?? null);
+    const batchRunning = $derived(Boolean(view?.suite?.running || view?.comparison?.running));
+    const doneRuns = $derived(comparison?.runs.filter((run) => run.status === 'done') ?? []);
+
+    /** Every figure the finished runs report, in the order they first appear. */
+    const figureLabels = $derived.by(() => {
+        const labels: string[] = [];
+        for (const run of doneRuns) {
+            for (const figure of run.figures) {
+                if (!labels.includes(figure.label)) {
+                    labels.push(figure.label);
+                }
+            }
+        }
+        return labels;
+    });
+    let figureChoice = $state<string | null>(null);
+    const chosenFigure = $derived(figureChoice && figureLabels.includes(figureChoice) ? figureChoice : figureLabels[0] ?? null);
+
+    function runFigure(run: { figures: Array<{ label: string; value: number; sigma: number | null; unit: string }> }) {
+        return run.figures.find((figure) => figure.label === chosenFigure) ?? null;
+    }
+
+    /** The run's figure against the first finished run's: in σ when both carry one, else in %. */
+    function figureDelta(run: (typeof doneRuns)[number]): string {
+        const reference = doneRuns[0] ? runFigure(doneRuns[0]) : null;
+        const figure = runFigure(run);
+        if (!reference || !figure || run === doneRuns[0]) {
+            return '';
+        }
+        const sigma = reference.sigma !== null && figure.sigma !== null ? Math.hypot(reference.sigma, figure.sigma) : 0;
+        if (sigma > 0) {
+            const deviation = (figure.value - reference.value) / sigma;
+            return `${deviation >= 0 ? '+' : ''}${deviation.toFixed(1)} σ`;
+        }
+        if (reference.value !== 0) {
+            const relative = (figure.value - reference.value) / Math.abs(reference.value);
+            return `${relative >= 0 ? '+' : ''}${(relative * 100).toFixed(1)} %`;
+        }
+        return '';
+    }
+
+    function formatSweepX(x: number): string {
+        const param = comparison?.param;
+        if (param?.options) {
+            return param.options[Math.round(x)] ?? String(x);
+        }
+        return `${Number(x.toPrecision(6))}${param?.unit ? ` ${param.unit}` : ''}`;
+    }
+
+    const sweepPoints = $derived.by(() => {
+        if (comparison?.kind !== 'sweep') {
+            return [];
+        }
+        return doneRuns.flatMap((run) => {
+            const figure = runFigure(run);
+            return figure && run.x !== null ? [{ x: run.x, y: figure.value, sigma: figure.sigma }] : [];
+        }).sort((a, b) => a.x - b.x);
+    });
+    const sweepUnit = $derived(doneRuns.map(runFigure).find((figure) => figure)?.unit ?? '');
+
+    // Difference maps: B − A on one plane sensor.
+    const differenceSensors = $derived([...new Set(doneRuns.flatMap((run) => run.planes.map((plane) => plane.id)))]);
+    let differenceSensorChoice = $state<string | null>(null);
+    const differenceSensor = $derived(differenceSensorChoice && differenceSensors.includes(differenceSensorChoice) ? differenceSensorChoice : differenceSensors[0] ?? null);
+    let differenceA = $state(0);
+    let differenceB = $state(1);
+    let differenceMode = $state<DifferenceMode>('lux');
+    let differenceCanvas = $state<HTMLCanvasElement | null>(null);
+    const difference = $derived.by(() => {
+        const runs = doneRuns;
+        const a = runs[Math.min(differenceA, runs.length - 1)]?.planes.find((plane) => plane.id === differenceSensor);
+        const b = runs[Math.min(differenceB, runs.length - 1)]?.planes.find((plane) => plane.id === differenceSensor);
+        return a && b ? planeDifference(a, b, differenceMode) : null;
+    });
+
+    $effect(() => {
+        const canvas = differenceCanvas;
+        const map = difference;
+        const context = canvas?.getContext('2d');
+        if (!canvas || !context || !map) {
+            return;
+        }
+        const pixels = renderDiverging(map.values, map.binsU, map.binsV, map.limit);
+        canvas.width = map.binsU;
+        canvas.height = map.binsV;
+        // Rows flipped so +v points up, as on the live map.
+        const flipped = new Uint8ClampedArray(pixels.length);
+        const rowBytes = map.binsU * 4;
+        for (let row = 0; row < map.binsV; row++) {
+            flipped.set(pixels.subarray(row * rowBytes, (row + 1) * rowBytes), (map.binsV - 1 - row) * rowBytes);
+        }
+        context.putImageData(new ImageData(flipped, map.binsU, map.binsV), 0, 0);
+    });
+
+    function formatDifference(value: number): string {
+        return differenceMode === 'sigma' ? `${value >= 0 ? '+' : ''}${value.toFixed(0)} σ` : `${value > 0 ? '+' : ''}${formatLux(value)}`;
+    }
+
+    function exportComparison(): void {
+        const result = session.exportComparison();
+        if (result) {
+            downloadTextFile(result.name, result.json);
+        }
+    }
+
     function formatFigure(value: number, sigma: number | null, unit: string): string {
         return `${value.toPrecision(4)}${sigma !== null ? ` ± ${sigma.toPrecision(2)}` : ''} ${unit}`.trimEnd();
     }
@@ -322,10 +435,123 @@
         </div>
 
         <div class="action-row">
-            <button class="action-button action-button-secondary" type="button" onclick={() => (view?.suite?.running ? session.stopValidationSuite() : session.runValidationSuite())}>
+            <button class="action-button action-button-secondary" type="button" onclick={() => (view?.suite?.running ? session.stopBatch() : session.runValidationSuite())} disabled={batchRunning && !view.suite?.running}>
                 {view.suite?.running ? 'Stop validation' : 'Run validation suite'}
             </button>
         </div>
+        {#if view.comparisons.length > 0}
+            <div class="action-row">
+                <select class="light-comparison-picker" aria-label="Comparison" value={chosenComparison ?? ''} onchange={(event) => { comparisonChoice = event.currentTarget.value; }} disabled={batchRunning}>
+                    {#each view.comparisons as option}
+                        <option value={option.id}>{option.label} ({option.runs} runs)</option>
+                    {/each}
+                </select>
+                <button
+                    class="action-button action-button-secondary"
+                    type="button"
+                    onclick={() => (comparison?.running ? session.stopBatch() : chosenComparison && session.runComparison(chosenComparison))}
+                    disabled={batchRunning && !comparison?.running}
+                    title="Runs each variant or swept value in turn to the photon budget, on top of the current params."
+                >{comparison?.running ? 'Stop' : 'Compare'}</button>
+            </div>
+        {/if}
+        {#if comparison}
+            <section class="inspector-group">
+                <h3>{comparison.label}</h3>
+                {#if figureLabels.length > 0}
+                    <div class="field-row">
+                        <label for="light-comparison-figure">Figure</label>
+                        <select id="light-comparison-figure" value={chosenFigure ?? ''} onchange={(event) => { figureChoice = event.currentTarget.value; }}>
+                            {#each figureLabels as label}
+                                <option value={label}>{label}</option>
+                            {/each}
+                        </select>
+                    </div>
+                {/if}
+                <table class="light-events">
+                    <tbody>
+                        {#each comparison.runs as run}
+                            {@const figure = run.status === 'done' ? runFigure(run) : null}
+                            <tr>
+                                <th scope="row" title={run.message ?? JSON.stringify(run.overrides)}>{run.label}</th>
+                                <td>
+                                    {#if figure}
+                                        {formatFigure(figure.value, figure.sigma, figure.unit)}
+                                    {:else}
+                                        <strong class:light-check-fail={run.status === 'error'}>{run.status === 'error' ? run.message ?? 'error' : run.status}</strong>
+                                    {/if}
+                                </td>
+                                <td>{run.status === 'done' ? figureDelta(run) : ''}</td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+                <p class="group-caption">Each run sets its params on top of the session's{Object.keys(comparison.base).length > 0 ? ` (overrides: ${Object.keys(comparison.base).join(', ')})` : ''}; the last column is the difference from the first run, in combined σ when both have one.</p>
+                {#if sweepPoints.length >= 2}
+                    <SeriesPlot
+                        points={sweepPoints}
+                        formatX={formatSweepX}
+                        formatY={(y) => `${Number(y.toPrecision(4))}${sweepUnit ? ` ${sweepUnit}` : ''}`}
+                        label={`${chosenFigure} against ${comparison.param?.label ?? 'the swept param'}`}
+                        caption={`${chosenFigure} against ${comparison.param?.label ?? 'the swept param'}, ± one standard error (shaded).`}
+                        markers
+                    />
+                {/if}
+                {#if differenceSensor && doneRuns.length >= 2}
+                    <h3>Difference map</h3>
+                    <div class="field-grid">
+                        {#if differenceSensors.length > 1}
+                            <div class="field-row">
+                                <label for="light-difference-sensor">Sensor</label>
+                                <select id="light-difference-sensor" value={differenceSensor} onchange={(event) => { differenceSensorChoice = event.currentTarget.value; }}>
+                                    {#each differenceSensors as id}
+                                        <option value={id}>{id}</option>
+                                    {/each}
+                                </select>
+                            </div>
+                        {/if}
+                        <div class="field-row">
+                            <label for="light-difference-b">B</label>
+                            <select id="light-difference-b" value={String(Math.min(differenceB, doneRuns.length - 1))} onchange={(event) => { differenceB = Number(event.currentTarget.value); }}>
+                                {#each doneRuns as run, index}
+                                    <option value={String(index)}>{run.label}</option>
+                                {/each}
+                            </select>
+                        </div>
+                        <div class="field-row">
+                            <label for="light-difference-a">minus A</label>
+                            <select id="light-difference-a" value={String(Math.min(differenceA, doneRuns.length - 1))} onchange={(event) => { differenceA = Number(event.currentTarget.value); }}>
+                                {#each doneRuns as run, index}
+                                    <option value={String(index)}>{run.label}</option>
+                                {/each}
+                            </select>
+                        </div>
+                    </div>
+                    {#if difference}
+                        <div class="light-map-frame">
+                            <canvas class="light-map" bind:this={differenceCanvas} width="1" height="1"></canvas>
+                        </div>
+                        <div class="light-legend">
+                            <span class="light-legend-bar" style={`background: ${divergingGradient()}`}></span>
+                            <div class="light-legend-labels">
+                                <span>{formatDifference(-difference.limit)}</span>
+                                <div class="segmented" role="group" aria-label="Difference unit">
+                                    <button type="button" aria-pressed={differenceMode === 'lux'} onclick={() => { differenceMode = 'lux'; }}>lx</button>
+                                    <button type="button" aria-pressed={differenceMode === 'sigma'} onclick={() => { differenceMode = 'sigma'; }}>σ</button>
+                                </div>
+                                <span>{formatDifference(difference.limit)}</span>
+                            </div>
+                        </div>
+                        <p class="group-caption">B − A per bin; red where B is brighter. {(difference.significantShare * 100).toFixed(1)} % of the lit bins differ by more than 3 σ.</p>
+                    {:else}
+                        <p class="group-caption">These two runs bin the sensor differently; pick runs with the same bins.</p>
+                    {/if}
+                {/if}
+                <div class="action-row">
+                    <button class="action-button action-button-secondary" type="button" onclick={exportComparison} disabled={doneRuns.length === 0}>Download comparison JSON</button>
+                </div>
+            </section>
+        {/if}
         {#if view.suite}
             <section class="inspector-group">
                 <h3>Validation suite</h3>
@@ -424,7 +650,13 @@
                         <span class="group-caption">Profile, ({profileLine?.from.map((value) => value.toFixed(1)).join(', ')}) → ({profileLine?.to.map((value) => value.toFixed(1)).join(', ')}) mm</span>
                         <button class="action-button action-button-secondary" type="button" onclick={() => { profileLine = null; }}>Clear</button>
                     </div>
-                    <LineProfilePlot {profile} {formatLux} />
+                    <SeriesPlot
+                        points={profile.samples.map((sample) => ({ x: sample.distanceMm, y: sample.lux, sigma: sample.sigma }))}
+                        formatX={(x) => `${x.toFixed(1)} mm`}
+                        formatY={formatLux}
+                        label="Illuminance along the drawn line"
+                        caption="Illuminance along the line, ± one standard error (shaded). Drag on the map for another line."
+                    />
                 {/if}
             </section>
         {/if}

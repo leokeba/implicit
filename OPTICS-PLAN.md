@@ -507,6 +507,13 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - What it changes, against a grey body at the same temperature: 2800 K tungsten has a colour temperature of 2911 K (the literature gives about 2900 K) and gives 20.1 lm per radiated W against 14.9; at 2700 K, 16.9 against 12.4. A 25 W filament at 2700 K (90 % radiated) now emits 381 lm instead of 278, and the light-trap `result.json` was regenerated for it. Tungsten's reflectance (caught light still ends as "Back on the source") is left for when a study needs it.
 - V5 gains a Tungsten option: −1.2σ / −0.9σ at 200 M photons.
 
+### Variants and sweeps (done, 2026-12-15)
+
+- **Declared in the study:** `variants: { name: { param: value, … }, … }` (2 to 32 named param sets) and `sweeps: { name: { param, values, label?, with? } }` (one param through 2 to 32 values; `with` sets params every run shares, a lower photon budget say). Keys are type-checked against the study's params (`NoInfer`), and checked again when the study loads; values are clamped like the panel's. `defineStudy` normalizes them into `comparisons`.
+- **Run in batch:** **Compare** in the panel runs the chosen comparison's runs in turn, each to its photon budget, on top of the session's params (overrides included, listed under the table). The validation suite and comparisons share one batch runner in the session (jobs of study id + overrides; study and param controls are locked while it runs; it returns to the open study at the end).
+- **Side by side:** pick a figure (any of the run figures a result record holds), and the table lists it per run with its difference from the first run, in combined σ when both carry one. A sweep plots the figure against the swept value with its ±σ band (`SeriesPlot.svelte`, which also draws the line profile). The difference map shows B − A for any two runs on a plane sensor, in lux or in combined σ (clamped at ±5σ), on a diverging ramp, with the share of lit bins that differ by more than 3σ (`sensors/difference.ts`). **Download comparison JSON** saves the base overrides and each run's params, photons and figures.
+- Examples: light-trap compares its three sources and sweeps the aperture 4–24 mm (aimed at the neck, 100 M photons each; about 35 s for the six runs); first-light compares the body's four materials and sweeps the filament temperature.
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -571,7 +578,7 @@ Exit: a printed `lamp_shade` with a filament bulb. Simulated floor and wall illu
 
 Each item is added when a study needs it:
 
-- **Variants and sweeps** declared in the study, run in batch, compared side by side: difference maps, metric-vs-parameter curves.
+- **Variants and sweeps** (done, below) declared in the study, run in batch, compared side by side: difference maps, metric-vs-parameter curves.
 - **Wavefront tracer** (section 4.9), so that:
   - `slice` sensors (cross-sections) work
   - photons can register on several sensors
