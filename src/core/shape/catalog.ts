@@ -218,7 +218,7 @@ export const BUILDERS: BuilderSpec[] = [
         name: 'scale',
         importName: 'scale',
         kind: 'shape',
-        description: 'Scales a shape uniformly about the origin.',
+        description: 'Scales a shape about the origin, by one factor or by [x, y, z].',
         params: [SHAPE, num('factor', '1')],
     },
     {

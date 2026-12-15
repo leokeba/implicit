@@ -539,7 +539,7 @@ The validation suite passes.
   - `implicit/shape` is standalone, so a `study.ts` can import it once `study-library.ts` adds it to the study runtimes.
   - The compile happens on the core side, so optics still sees only GLSL and the import rule holds.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
-- **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `twist`, `bend`, `repeatLinear`, `elongate` and `offset`.
+- **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `twist`, `bend`, `repeatLinear`, `elongate` and `offset`. (`scale` takes a factor per axis since the deformed_sphere migration.)
 
 ## Risks
 

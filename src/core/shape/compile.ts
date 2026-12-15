@@ -672,6 +672,12 @@ class ShapeCompiler {
                 return this.tag(body, `(abs(${distance}) - ${n(options(1).thickness, '1.thickness')})`, this.idOf(body, distance));
             }
             case 'scale': {
+                if (Array.isArray(a[1])) {
+                    const factors = body.local('vec3', this.vec3(a[1], frame, body, site, '1'), '_s');
+                    const scaled = body.local('vec3', `${p} / ${factors}`, '_p');
+                    const distance = this.emit(a[0] as ShapeNode, { p: scaled, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+                    return this.tag(body, `(${distance} * min(${factors}.x, min(${factors}.y, ${factors}.z)))`, this.idOf(body, distance));
+                }
                 const factor = body.once(n(a[1], '1'));
                 const scaled = body.local('vec3', `${p} / ${factor}`, '_p');
                 const distance = this.emit(a[0] as ShapeNode, { p: scaled, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });

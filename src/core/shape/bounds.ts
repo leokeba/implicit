@@ -264,15 +264,18 @@ class BoundPass {
                 return stretch * this.child(a[0], { ...context, box: { x: [-reach, reach], y: [-reach, reach], z: [-reach, reach] } });
             }
             case 'scale': {
-                const factor = field(a[1], '1');
-                if (!isConstant(factor) || factor.lo <= 0) {
+                // Per axis, the distance is multiplied by the smallest factor m: its gradient is
+                // m · diag(1/s) · ∇child, no longer than the child's. A world() field inside
+                // reads the scene stretched by up to the largest factor.
+                const factors = Array.isArray(a[1]) ? (a[1] as unknown[]).map((value, index) => field(value, `1.${index}`)) : [field(a[1], '1')];
+                if (factors.some((factor) => !isConstant(factor) || factor.lo <= 0)) {
                     throw this.noBound(node, 'a scale factor that is not a positive constant');
                 }
-                const s = factor.lo;
+                const [sx, sy, sz] = factors.length === 3 ? factors.map((factor) => factor.lo) : [factors[0].lo, factors[0].lo, factors[0].lo];
                 const { box } = context;
                 return this.child(a[0], {
-                    box: { x: [box.x[0] / s, box.x[1] / s], y: [box.y[0] / s, box.y[1] / s], z: [box.z[0] / s, box.z[1] / s] },
-                    scale: context.scale * s,
+                    box: { x: [box.x[0] / sx, box.x[1] / sx], y: [box.y[0] / sy, box.y[1] / sy], z: [box.z[0] / sz, box.z[1] / sz] },
+                    scale: context.scale * Math.max(sx, sy, sz),
                 });
             }
             case 'mirror': {

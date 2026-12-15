@@ -532,10 +532,19 @@ export function rotate(shape: Shape, angles: { x?: Num; y?: Num; z?: Num }): Sha
     return shapeNode('rotate', [shape, angles]);
 }
 
-/** Scales a shape uniformly about the origin; its fields read the scaled frame. */
-export function scale(shape: Shape, factor: Num): Shape {
+/**
+ * Scales a shape about the origin, by one factor or by [x, y, z]; its
+ * fields read the scaled frame. Scaled per axis, the shape's distance is
+ * multiplied by the smallest factor, so it stays a bound but is no longer
+ * exact.
+ */
+export function scale(shape: Shape, factor: Num | Vec3): Shape {
     checkShape(shape, 'scale: shape');
-    checkNum(factor, 'scale: factor');
+    if (Array.isArray(factor)) {
+        checkVec3(factor, 'scale: factor');
+    } else {
+        checkNum(factor, 'scale: factor');
+    }
     return shapeNode('scale', [shape, factor]);
 }
 

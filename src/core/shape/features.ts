@@ -293,7 +293,8 @@ class Tokenizer {
                     this.text(row.getEnd());
                     continue;
                 }
-                const type: ValueType = slot?.type === 'vec3' ? 'num' : slot?.type === 'strings' ? 'string' : 'opaque';
+                // A num may also be written per axis (scale, noise scale).
+                const type: ValueType = slot?.type === 'vec3' || slot?.type === 'num' ? 'num' : slot?.type === 'strings' ? 'string' : 'opaque';
                 this.emit(element, this.slot(element, type, slot?.type === 'strings' && node.elements.length > 1, null));
             }
             this.text(node.getEnd());

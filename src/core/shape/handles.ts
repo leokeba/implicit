@@ -239,7 +239,8 @@ class HandleContext {
                 return rotation ? { ...frame, r: multiply(frame.r, rotation) } : undefined;
             }
             case 'scale': {
-                const factor = this.constant(node.args[1]);
+                // A frame carries one scale: no handles inside a per-axis one.
+                const factor = Array.isArray(node.args[1]) ? null : this.constant(node.args[1]);
                 return factor !== null && factor > 0 ? { ...frame, s: frame.s * factor } : undefined;
             }
             default:
