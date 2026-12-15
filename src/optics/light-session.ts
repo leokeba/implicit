@@ -22,7 +22,9 @@ import type {
 import { TallyAccumulator } from './sensors/accumulator';
 import { layoutAtlas } from './sensors/atlas';
 import { renderFalseColour, type MapScale } from './sensors/false-colour';
+import { farFieldToEulumdat, farFieldToIes } from './sensors/photometry-files';
 import { readWorld, type PlaneReadout, type SensorReadout, type WorldReadout } from './sensors/readout';
+import { correlatedColourTemperature } from './spectra/spectra';
 import type { StudyCatalog, StudyEntry } from './study/catalog';
 import { clampStudyParam, resolveStudyParams, type StudyParamSpec, type StudyParamValues } from './study/params';
 import { buildStudyRecord, compareWithRecord, formatStudyRecord, runFigures, STUDY_RECORD_FILE, type RecordComparison } from './study/record';
@@ -641,6 +643,29 @@ export class LightSession {
             }
         }
         return { name: `light-${this.study?.id ?? 'study'}-${readout.id}.csv`, csv: `${lines.join('\n')}\n` };
+    }
+
+    /** The selected far field as IES LM-63 or EULUMDAT photometry. */
+    public exportPhotometry(format: 'ies' | 'ldt'): { name: string; text: string } | null {
+        const world = this.world;
+        const readout = this.selectedReadout();
+        if (!world || !this.emission || readout?.kind !== 'farField') {
+            return null;
+        }
+        const { chromaticity } = this.emission;
+        const meta = {
+            studyId: this.study?.id ?? 'study',
+            title: this.state.studyTitle,
+            sourceLumens: this.emission.luminousLm,
+            inputWatts: world.emitters.reduce((total, emitter) => total + (emitter.power.kind === 'electrical' ? emitter.power.electricalW : 0), 0),
+            cct: chromaticity.y > 0 ? correlatedColourTemperature(chromaticity.x, chromaticity.y) : null,
+            photons: readout.photons,
+            date: new Date().toISOString().slice(0, 10),
+        };
+        return {
+            name: `light-${meta.studyId}-${readout.id}.${format}`,
+            text: format === 'ies' ? farFieldToIes(readout, meta) : farFieldToEulumdat(readout, meta),
+        };
     }
 
     // --- World ----------------------------------------------------------------------

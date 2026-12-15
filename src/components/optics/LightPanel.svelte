@@ -238,6 +238,13 @@
         }
     }
 
+    function exportPhotometry(format: 'ies' | 'ldt'): void {
+        const result = session.exportPhotometry(format);
+        if (result) {
+            downloadTextFile(result.name, result.text);
+        }
+    }
+
     function exportRecord(): void {
         const result = session.exportRecord();
         if (result) {
@@ -306,7 +313,12 @@
         </div>
         <div class="action-row">
             <button class="action-button action-button-secondary" type="button" onclick={exportRecord} disabled={!worldReadout} title="The run's figures as result.json; commit it in the study folder to compare later runs against it.">Download JSON</button>
-            <button class="action-button action-button-secondary" type="button" onclick={exportPng} disabled={!readout} title="The receiver map, as shown">Download PNG</button>
+            {#if farReadout}
+                <button class="action-button action-button-secondary" type="button" onclick={() => exportPhotometry('ies')} title="The far field as IES LM-63-2002 photometry">IES</button>
+                <button class="action-button action-button-secondary" type="button" onclick={() => exportPhotometry('ldt')} title="The far field as EULUMDAT photometry">LDT</button>
+            {:else}
+                <button class="action-button action-button-secondary" type="button" onclick={exportPng} disabled={!readout} title="The receiver map, as shown">Download PNG</button>
+            {/if}
         </div>
 
         <div class="action-row">

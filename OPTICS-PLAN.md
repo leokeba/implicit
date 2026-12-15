@@ -491,6 +491,11 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **V10:** V3's screen with a 5 mm hole 100 mm below the source, half the photons aimed at it: hole flux −1.9σ, centre illuminance +1.4σ, weighted total against emitted flux +0.1σ; about 72× less variance on the hole flux than analog sampling. **light-trap** gains *Aim at the neck*: the default coil's aperture efficiency becomes 0.00594 % ± 0.0000053 % (analog 0.00585 % ± 0.00009 %, 1.0σ apart), σ 17× smaller at the same photon count.
 - Not done: the overlay does not draw the portal; one portal per world.
 
+### Photometry files (done, 2026-12-15)
+
+- With the far field selected, **IES** and **LDT** download it as IES LM-63-2002 (absolute photometry: lumens per lamp −1, cd) and EULUMDAT (no symmetry, cd per 1000 lm of the sources), from `sensors/photometry-files.ts`. Both list intensities at angles: γ 0–180° and C 0–360° at the bin steps, each the mean of the four bins around the point, the poles the mean over C. Source lumens, input watts (electrical sources) and CCT fill the lamp fields; EULUMDAT's downward flux share and light output ratio come from the far field's rows, its direct ratios are left at 0. C0 is +X and C90 +Z (Y up), as the panel's polar plot.
+- Checked on V6 (Lambertian disc, 1000 lm, 200 M photons): the IES integrates back to 1000.4 lm, I(0) = 318.2 cd against 1000/π = 318.3, I(60°) / I(0) = 0.500.
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -560,7 +565,7 @@ Each item is added when a study needs it:
   - `slice` sensors (cross-sections) work
   - photons can register on several sensors
 - **Portal importance sampling** (done, below): emission biased toward declared apertures, with weight correction. This brings back efficiency when most photons die inside the enclosure.
-- **IES LM-63 / EULUMDAT export.**
+- **IES LM-63 / EULUMDAT export** (done, below).
 - **Heat-load sensor:** extended-band absorbed power per body surface (W/m²). This answers "will this bulb soften this PETG shade?".
 - **Spectral tungsten emissivity, glossy material, measured LED SPDs** from the workspace.
 
