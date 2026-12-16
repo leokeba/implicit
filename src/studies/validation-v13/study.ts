@@ -1,4 +1,5 @@
-import { analytic, camera, cameraReadout, cameraSensor, defineStudy, glslBody, lambert, measure, sphereSource, whiteLed, type CameraSensorSpec } from 'implicit/study';
+import { cylinder } from 'implicit/shape';
+import { analytic, camera, cameraReadout, cameraSensor, defineStudy, lambert, measure, shapeBody, sphereSource, whiteLed, type CameraSensorSpec } from 'implicit/study';
 
 // Validation V13 (OPTICS-PLAN.md section 6): the camera. A Lambertian sphere
 // source hangs over a Lambertian disc floor, and a camera looks down at the
@@ -9,13 +10,6 @@ import { analytic, camera, cameraReadout, cameraSensor, defineStudy, glslBody, l
 // - The floor: L = ρ E / π, with E = Φ h / (4π (h² + r²)^{3/2}) at the
 //   distance r from the point under the source (exact for a sphere source
 //   above the floor), averaged over each pixel's footprint.
-const FLOOR_GLSL = `
-float field(vec3 p) {
-    vec2 d = vec2(length(p.xz) - uRadiusMm, abs(p.y) - uHalfThicknessMm);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-`;
-
 /** The 2 × 2 block of pixels around the point a picture position falls on. */
 function blockAround(pixel: [number, number]): [number, number] {
     return [Math.round(pixel[0]) - 1, Math.round(pixel[1]) - 1];
@@ -57,10 +51,9 @@ export default defineStudy({
         const radius = 400;
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'floor',
-                    glsl: FLOOR_GLSL,
-                    uniforms: { uRadiusMm: radius, uHalfThicknessMm: 0.5 },
+                    shape: cylinder({ radius, halfHeight: 0.5 }),
                     boundsMm: { min: [-radius, -0.5, -radius], max: [radius, 0.5, radius] },
                     material: lambert({ reflectance: params.reflectance }),
                     transform: { translateMm: [0, -0.5, 0] },

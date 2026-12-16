@@ -14,16 +14,21 @@ import type {
     GeometryModule,
     GeometrySubscription,
     PinnedGeometryRequest,
+    ShapeGeometryRequest,
 } from '../optics/geometry/contract';
 import { geometryStructureKey } from '../optics/geometry/contract';
 import type { FilamentProfile } from './filament-profiles';
-import { packShapeSlots, SHAPE_SLOT_ARRAY } from './gl/shape-slots';
+import { isShape, isShapeNode } from '../shape-runtime';
+import { packShapeSlots, SHAPE_SLOT_ARRAY, shapeSlotKey } from './gl/shape-slots';
 import type { StepBands } from './gl/step-bands';
 import type { PrinterModel } from './printer-models';
 import { NO_SCENE_OVERRIDES, resolveSceneConfiguration } from './scene-configuration';
 import { hashString } from './script-host';
+import { evaluateShapeBound } from './shape/bounds';
+import { compileShapeProgram, type ShapeProgramInput } from './shape/compile';
 import {
     composeActiveSceneGeometrySource,
+    composeShapeGeometryGlsl,
     composeSceneGeometrySource,
     getSceneManifestById,
     type SceneGeometrySource,
@@ -167,6 +172,10 @@ export class SceneGeometryLibrary implements GeometryLibrary {
         });
     }
 
+    public compileShape(request: ShapeGeometryRequest): GeometryModule {
+        return compileStudyShape(request);
+    }
+
     public subscribe(listener: () => void): () => void {
         this.listeners.add(listener);
         return () => {
@@ -179,6 +188,88 @@ export class SceneGeometryLibrary implements GeometryLibrary {
             listener();
         }
     }
+}
+
+/** The tracer's bound range (study/runtime.ts). */
+const MAX_LIPSCHITZ = 64;
+
+/**
+ * A study's shape program as a solid module in mm: compiled like a scene's,
+ * its numbers in slots, its bound computed over the box around `boundsMm`
+ * (x and z within the largest |x| or |z| of the box, as the slicing box is
+ * read), per height band too.
+ */
+function compileStudyShape(request: ShapeGeometryRequest): GeometryModule {
+    if (!isShape(request.shape)) {
+        throw new Error(isShapeNode(request.shape)
+            ? `shape must be a 3D shape, not a ${request.shape.kind === 'field' ? 'field' : '2D section'} ('${request.shape.op}').`
+            : 'shape must come from implicit/shape (sphere(), cylinder(), union(), ...).');
+    }
+    const uniform = findUniformNode(request.shape);
+    if (uniform) {
+        throw new Error('uniform() belongs to scenes; in a study, pass params into the shape as numbers.');
+    }
+    const input: ShapeProgramInput = { shape: request.shape, fields: [], steps: [], analysis: null };
+    const program = compileShapeProgram(input);
+    const values: Record<string, number> = {};
+    for (const slot of program.slots) {
+        values[shapeSlotKey(slot.index)] = slot.value;
+    }
+    const { min, max } = request.boundsMm;
+    const bound = evaluateShapeBound(program, input, values, {
+        minY: min[1],
+        maxY: max[1],
+        maxRadius: Math.max(Math.abs(min[0]), Math.abs(max[0]), Math.abs(min[2]), Math.abs(max[2])),
+    });
+    Object.assign(values, bound.derived);
+    const declared = request.lipschitz;
+    if (bound.lipschitz === null && declared === null) {
+        throw new Error(`the shape has no analytic distance bound (${bound.unknown}); declare one with lipschitz.`);
+    }
+    const lipschitz = Math.max(declared ?? 1, bound.lipschitz ?? 1);
+    if (lipschitz > MAX_LIPSCHITZ) {
+        throw new Error(`the shape's distance bound is ${lipschitz.toFixed(1)} inside its bounds; the tracer takes at most ${MAX_LIPSCHITZ}.`);
+    }
+    const module: Omit<GeometryModule, 'hash'> = {
+        id: `shape:${program.structureHash}`,
+        title: 'Shape program',
+        glsl: composeShapeGeometryGlsl(program.glsl, request.helpers),
+        entry: 'mapScene',
+        uniforms: {},
+        uniformArrays: { [SHAPE_SLOT_ARRAY]: Array.from(packShapeSlots(program.slots.length, values)) },
+        unitsToMm: 1,
+        bounds: { min: [...min], max: [...max] },
+        form: { kind: 'solid' },
+        lipschitz,
+        lipschitzBands: bound.bands && {
+            ...bound.bands,
+            lipschitz: bound.bands.lipschitz.map((value) => Math.max(declared ?? 1, value)),
+        },
+    };
+    return { ...module, hash: hashString(JSON.stringify(module)) };
+}
+
+/** The first `uniform()` node in a shape's IR, if any. */
+function findUniformNode(root: unknown): unknown {
+    const seen = new Set<unknown>();
+    const visit = (value: unknown): unknown => {
+        if (!value || typeof value !== 'object' || seen.has(value)) {
+            return null;
+        }
+        seen.add(value);
+        if (isShapeNode(value) && value.op === 'uniform') {
+            return value;
+        }
+        const children = isShapeNode(value) ? value.args : Array.isArray(value) ? value : Object.values(value);
+        for (const child of children) {
+            const found = visit(child);
+            if (found) {
+                return found;
+            }
+        }
+        return null;
+    };
+    return visit(root);
 }
 
 function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometrySource, inputs: SceneGeometryInputs): GeometryModule {

@@ -5,11 +5,11 @@
  */
 
 import type { StepBands } from '../../core/gl/step-bands';
-import type { GeometryBounds, GeometryModule, Vec3 } from '../geometry/contract';
-import { bodySurfaceMaterials, type BodyMaterial, type BodySource, type BodySpec, type SurfaceMaterial } from './types';
+import type { GeometryBounds, GeometryLibrary, GeometryModule, Vec3 } from '../geometry/contract';
+import { bodySurfaceMaterials, type BodyMaterial, type BodySpec, type SurfaceMaterial } from './types';
 
-/** Resolves a pinned scene's module (the geometry library, on the core side). */
-export type PinnedSceneResolver = (source: Extract<BodySource, { kind: 'pinnedScene' }>) => GeometryModule;
+/** What resolving bodies needs from the geometry library (on the core side): pinned scenes and shape programs. */
+export type BodyGeometryResolver = Pick<GeometryLibrary, 'resolve' | 'compileShape'>;
 
 /** Form codes of trace.frag.glsl's optBodyField. */
 export const BODY_FORM_SOLID = 0;
@@ -32,8 +32,10 @@ export interface TraceBody {
     id: string;
     /** The followed scene (drawn by the viewport) rather than study GLSL (outlined by the overlay). */
     followsScene: boolean;
-    /** The scene's title for a followed or pinned scene, null for study GLSL. */
+    /** The scene's title for a followed or pinned scene, null for a study's own body. */
     sceneTitle: string | null;
+    /** A study's shape program (`shapeBody()`), whose bound the panel shows. */
+    fromShape: boolean;
     program: BodyProgram;
     /** Uniform values by the module's own (unprefixed) names. */
     uniforms: Record<string, number>;
@@ -67,14 +69,15 @@ const BOX_MARGIN_MM = 0.01;
 
 /**
  * Resolves every body; `scene` is the followed scene's module, needed when a
- * body follows it, and `pinned` resolves scenes named by id. Throws with a
- * readable message when a scene is missing or broken.
+ * body follows it, and `library` resolves scenes named by id and compiles
+ * shape programs. Throws with a readable message when a scene is missing or
+ * broken, or a shape does not compile.
  */
-export function resolveBodies(bodies: BodySpec[], scene: GeometryModule | null, pinned: PinnedSceneResolver): TraceBody[] {
-    return bodies.map((body) => resolveBody(body, scene, pinned));
+export function resolveBodies(bodies: BodySpec[], scene: GeometryModule | null, library: BodyGeometryResolver): TraceBody[] {
+    return bodies.map((body) => resolveBody(body, scene, library));
 }
 
-function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: PinnedSceneResolver): TraceBody {
+function resolveBody(body: BodySpec, scene: GeometryModule | null, library: BodyGeometryResolver): TraceBody {
     const { material } = body;
     const region = material.kind === 'regions'
         ? { glsl: material.glsl, entry: material.entry, uniformNames: Object.keys(material.uniforms).sort() }
@@ -99,7 +102,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
         }
         if (body.source.kind === 'pinnedScene') {
             try {
-                scene = pinned(body.source);
+                scene = library.resolve(body.source);
             } catch (error) {
                 throw new Error(`body '${body.id}': ${error instanceof Error ? error.message : String(error)}`);
             }
@@ -113,6 +116,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
             id: body.id,
             followsScene,
             sceneTitle: scene.title,
+            fromShape: false,
             program: {
                 label: scene.id,
                 glsl: scene.glsl,
@@ -145,10 +149,50 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
     }
 
     const { source } = body;
+    if (source.kind === 'shape') {
+        let module: GeometryModule;
+        try {
+            module = library.compileShape({ shape: source.shape, helpers: source.helpers, boundsMm: source.boundsMm, lipschitz: source.lipschitz });
+        } catch (error) {
+            throw new Error(`body '${body.id}': ${error instanceof Error ? error.message : String(error)}`);
+        }
+        return {
+            id: body.id,
+            followsScene: false,
+            sceneTitle: null,
+            fromShape: true,
+            program: {
+                label: `study body '${body.id}' (shape)`,
+                glsl: module.glsl,
+                entry: module.entry,
+                uniformNames: Object.keys(module.uniforms).sort(),
+                uniformArrays: Object.entries(module.uniformArrays)
+                    .map(([name, values]) => ({ name, length: Math.max(1, Math.ceil(values.length / 4)) }))
+                    .sort((left, right) => left.name.localeCompare(right.name)),
+                region,
+            },
+            uniforms: module.uniforms,
+            uniformArrays: module.uniformArrays,
+            unitsToMm: 1,
+            form: source.shellMm === null ? BODY_FORM_SOLID : BODY_FORM_SHEET,
+            halfThicknessMm: source.shellMm === null ? 0 : source.shellMm / 2,
+            floorMm: 0,
+            localBounds: source.boundsMm,
+            worldBounds: place(source.boundsMm),
+            translateMm: body.transform.translateMm,
+            rows,
+            ...surfaces,
+            // The declared bound is already folded into the module's.
+            lipschitz: module.lipschitz,
+            lipschitzBands: module.lipschitzBands,
+            provenance: `${module.id} ${module.hash}`,
+        };
+    }
     return {
         id: body.id,
         followsScene: false,
         sceneTitle: null,
+        fromShape: false,
         program: { label: `study body '${body.id}'`, glsl: source.glsl, entry: source.entry, uniformNames: Object.keys(source.uniforms).sort(), uniformArrays: [], region },
         uniforms: source.uniforms,
         uniformArrays: {},

@@ -91,10 +91,27 @@ export interface PinnedGeometryRequest {
     uniforms: Record<string, number>;
 }
 
-/** Every scene by id; the provider lives on the core side. */
+/**
+ * A study's shape program (`shapeBody()`): `implicit/shape` IR in mm,
+ * compiled on the core side, so optics sees only its GLSL.
+ */
+export interface ShapeGeometryRequest {
+    /** The shape's IR, as `implicit/shape` builds it; checked by the compiler. */
+    shape: unknown;
+    /** GLSL functions the shape's `glsl.field` steps call. */
+    helpers: string;
+    /** Where the material is kept, mm; the analytic bound holds inside it. */
+    boundsMm: GeometryBounds;
+    /** A declared bound: the larger of it and the analytic one is used, and it stands in when there is none. */
+    lipschitz: number | null;
+}
+
+/** Every scene by id, and the shape compiler; the provider lives on the core side. */
 export interface GeometryLibrary {
     /** Throws with a readable message when the scene is missing or broken. */
     resolve(request: PinnedGeometryRequest): GeometryModule;
+    /** A solid module, in mm; throws with a readable message when the shape cannot compile or has no bound. */
+    compileShape(request: ShapeGeometryRequest): GeometryModule;
     /** Called whenever scene sources or presets change, so resolutions may differ. */
     subscribe(listener: () => void): () => void;
 }

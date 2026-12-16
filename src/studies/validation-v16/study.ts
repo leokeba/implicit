@@ -1,4 +1,5 @@
-import { analytic, defineStudy, dielectric, farField, farFieldReadout, glslBody, lambertDisc, measure, medium, whiteLed } from 'implicit/study';
+import { cylinder } from 'implicit/shape';
+import { analytic, defineStudy, dielectric, farField, farFieldReadout, lambertDisc, measure, medium, shapeBody, whiteLed } from 'implicit/study';
 
 // Validation V16 (OPTICS-PLAN.md section 6): a dielectric slab. A small
 // Lambertian disc faces down onto a wide slab of absorbing glass, thickness
@@ -14,13 +15,6 @@ import { analytic, defineStudy, dielectric, farField, farFieldReadout, glslBody,
 // and averaged over the spectrum by luminous flux. The far field above holds
 // the reflected light, the one below the transmitted light plus what misses
 // the slab (cos² θ_rim).
-const SLAB_GLSL = `
-float field(vec3 p) {
-    vec2 d = vec2(length(p.xz) - uRadiusMm, abs(p.y) - uHalfThicknessMm);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-`;
-
 export default defineStudy({
     title: 'Validation V16: dielectric slab',
     description: 'A Lambertian disc over a wide slab of tinted, dispersive glass. Checks the light the slab reflects and transmits against Fresnel\'s equations summed over its internal bounces.',
@@ -40,10 +34,9 @@ export default defineStudy({
         const half = params.thicknessMm / 2;
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'slab',
-                    glsl: SLAB_GLSL,
-                    uniforms: { uRadiusMm: radius, uHalfThicknessMm: half },
+                    shape: cylinder({ radius, halfHeight: half }),
                     boundsMm: { min: [-radius - 1, -half - 1, -radius - 1], max: [radius + 1, half + 1, radius + 1] },
                     material: dielectric({ ior: params.ior, abbe: params.abbe, interior: medium({ absorptionPerMm: params.absorptionPerMm }) }),
                     transform: { translateMm: [0, -half, 0] },

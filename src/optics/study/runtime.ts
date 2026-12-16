@@ -9,6 +9,7 @@
  * just as well write the objects by hand.
  */
 
+import type { Shape } from '../../shape-runtime';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import {
     cameraBlock,
@@ -119,7 +120,7 @@ export interface StudyBuildContext {
 }
 
 export interface StudyWorldInput {
-    /** Up to eight bodies from followedScene(), pinnedScene() and glslBody(), ids distinct; omit for an empty world. */
+    /** Up to eight bodies from followedScene(), pinnedScene(), shapeBody() and glslBody(), ids distinct; omit for an empty world. */
     bodies?: BodySpec[];
     /**
      * One to sixteen sources (filament.*, led.*, lambertDisc(), sphereSource();
@@ -435,6 +436,42 @@ export function glslBody(options: {
             uniforms: { ...(options.uniforms ?? {}) },
             boundsMm: options.boundsMm,
             shellMm: options.shellMm ?? null,
+        },
+        material: options.material ?? absorber(),
+        transform: toTransform(options.transform),
+        lipschitz: options.lipschitz ?? 1,
+    };
+}
+
+/**
+ * A body from a shape program: `shape` built with `implicit/shape` (import it
+ * alongside `implicit/study`), in mm, compiled like a scene's, with its
+ * numbers in uniforms so changing a param never recompiles. Its distance
+ * bound is computed from the shape (raise it with `lipschitz`; a shape with
+ * a `glsl.field` step has none, so it must declare one). `helpers` is GLSL
+ * for those steps. The material is kept inside `boundsMm` (local
+ * coordinates); with `shellMm` the body is the sheet of that thickness
+ * around the surface instead of the solid.
+ */
+export function shapeBody(options: {
+    id: string;
+    shape: Shape;
+    boundsMm: GeometryBounds;
+    helpers?: string;
+    shellMm?: number;
+    material?: BodyMaterial;
+    transform?: TransformInput;
+    lipschitz?: number;
+}): BodySpec {
+    return {
+        id: options.id,
+        source: {
+            kind: 'shape',
+            shape: options.shape,
+            helpers: options.helpers ?? '',
+            boundsMm: options.boundsMm,
+            shellMm: options.shellMm ?? null,
+            lipschitz: options.lipschitz ?? null,
         },
         material: options.material ?? absorber(),
         transform: toTransform(options.transform),
@@ -1210,7 +1247,7 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
         return [];
     }
     if (!Array.isArray(bodies)) {
-        throw new Error('bodies must be an array of followedScene(), pinnedScene() and glslBody().');
+        throw new Error('bodies must be an array of followedScene(), pinnedScene(), shapeBody() and glslBody().');
     }
     if (bodies.length > MAX_BODIES) {
         throw new Error(`A world holds at most ${MAX_BODIES} bodies (got ${bodies.length}).`);
@@ -1220,7 +1257,7 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
     let materials = 0;
     const normalized = bodies.map((body, index): BodySpec => {
         if (!body || typeof body !== 'object' || !body.source) {
-            throw new Error(`bodies[${index}] must come from followedScene(), pinnedScene() or glslBody().`);
+            throw new Error(`bodies[${index}] must come from followedScene(), pinnedScene(), shapeBody() or glslBody().`);
         }
         const label = `body '${String(body.id)}'`;
         if (typeof body.id !== 'string' || !body.id.trim()) {
@@ -1234,9 +1271,9 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
         materials += material.kind === 'regions' ? material.materials.length : 1;
         const surfaces = bodySurfaceMaterials(material);
         if (surfaces.some((surface) => surface.kind === 'thinSheet')) {
-            const sheet = body.source?.kind === 'glsl' ? body.source.shellMm !== null : body.source?.form === 'printed';
+            const sheet = body.source?.kind === 'glsl' || body.source?.kind === 'shape' ? body.source.shellMm !== null : body.source?.form === 'printed';
             if (!sheet) {
-                throw new Error(`${label}: thinSheet() is for walls: a scene read as 'printed', or a glslBody with shellMm.`);
+                throw new Error(`${label}: thinSheet() is for walls: a scene read as 'printed', or a shapeBody or glslBody with shellMm.`);
             }
             if (surfaces.some((surface) => surface.kind === 'dielectric')) {
                 throw new Error(`${label}: a body is either a dielectric or a thin sheet, not both.`);
@@ -1271,8 +1308,24 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
             }
             return { ...common, source: { kind: 'pinnedScene', sceneId: source.sceneId, form: source.form, uniforms: normalizeUniforms(source.uniforms, label) } };
         }
+        if (source.kind === 'shape') {
+            if (!source.shape || typeof source.shape !== 'object') {
+                throw new Error(`${label}: shape must come from implicit/shape.`);
+            }
+            if (typeof source.helpers !== 'string' || /^\s*(#version|uniform\b|void\s+main\b)/m.test(source.helpers)) {
+                throw new Error(`${label}: helpers holds GLSL functions and consts only (no #version, uniform or main).`);
+            }
+            const boundsMm = normalizeBoundsMm(source.boundsMm, label);
+            if (source.shellMm !== null) {
+                requireRange(source.shellMm, 0.005, 100, `${label}: shellMm`);
+            }
+            if (source.lipschitz !== null) {
+                requireRange(source.lipschitz, 1, 64, `${label}: lipschitz`);
+            }
+            return { ...common, source: { kind: 'shape', shape: source.shape, helpers: source.helpers, boundsMm, shellMm: source.shellMm, lipschitz: source.lipschitz } };
+        }
         if (source.kind !== 'glsl') {
-            throw new Error(`bodies[${index}] must come from followedScene(), pinnedScene() or glslBody().`);
+            throw new Error(`bodies[${index}] must come from followedScene(), pinnedScene(), shapeBody() or glslBody().`);
         }
         if (typeof source.glsl !== 'string' || !source.glsl.trim()) {
             throw new Error(`${label}: glsl must be GLSL source.`);
@@ -1284,11 +1337,7 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
             throw new Error(`${label}: entry must be the name of a GLSL function.`);
         }
         const uniforms = normalizeUniforms(source.uniforms, label);
-        requireVec(source.boundsMm?.min, `${label}: boundsMm.min`);
-        requireVec(source.boundsMm?.max, `${label}: boundsMm.max`);
-        if (![0, 1, 2].every((axis) => source.boundsMm.min[axis] < source.boundsMm.max[axis])) {
-            throw new Error(`${label}: boundsMm.min must be below boundsMm.max on every axis.`);
-        }
+        const boundsMm = normalizeBoundsMm(source.boundsMm, label);
         if (source.shellMm !== null) {
             requireRange(source.shellMm, 0.005, 100, `${label}: shellMm`);
         }
@@ -1299,7 +1348,7 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
                 glsl: source.glsl,
                 entry: source.entry,
                 uniforms,
-                boundsMm: { min: [...source.boundsMm.min] as Vec3, max: [...source.boundsMm.max] as Vec3 },
+                boundsMm,
                 shellMm: source.shellMm,
             },
         };
@@ -1308,6 +1357,16 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
         throw new Error(`A world holds at most ${MAX_MATERIALS} surface materials over all bodies and regions (got ${materials}).`);
     }
     return normalized;
+}
+
+function normalizeBoundsMm(bounds: GeometryBounds | undefined, label: string): GeometryBounds {
+    requireVec(bounds?.min, `${label}: boundsMm.min`);
+    requireVec(bounds?.max, `${label}: boundsMm.max`);
+    const { min, max } = bounds as GeometryBounds;
+    if (![0, 1, 2].every((axis) => min[axis] < max[axis])) {
+        throw new Error(`${label}: boundsMm.min must be below boundsMm.max on every axis.`);
+    }
+    return { min: [...min] as Vec3, max: [...max] as Vec3 };
 }
 
 function normalizeMedium(input: MediumSpec | undefined, label: string): MediumSpec {

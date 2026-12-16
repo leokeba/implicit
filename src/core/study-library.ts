@@ -9,6 +9,7 @@ import type { StudyCatalog, StudyEntry } from '../optics/study/catalog';
 import { parseStudyRecord, STUDY_RECORD_FILE } from '../optics/study/record';
 import * as studyRuntime from '../optics/study/runtime';
 import { isStudyDefinition } from '../optics/study/runtime';
+import * as shapeRuntime from '../shape-runtime';
 import { evaluateFolderModule, hashString, isScriptFileName } from './script-host';
 
 export interface StudyBundle {
@@ -17,7 +18,8 @@ export interface StudyBundle {
 }
 
 const STUDY_ENTRY_FILES = ['study.ts', 'study.js'];
-const STUDY_RUNTIMES = { 'implicit/study': studyRuntime };
+// A study builds shape bodies with implicit/shape; the geometry library compiles them.
+const STUDY_RUNTIMES = { 'implicit/study': studyRuntime, 'implicit/shape': shapeRuntime };
 
 const bundledStudyModules = import.meta.glob('../studies/*/*', {
     eager: true,

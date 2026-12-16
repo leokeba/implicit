@@ -1,4 +1,5 @@
-import { defineStudy, farField, farFieldReadout, glossExponent, glossy, glslBody, lambertDisc, measure, whiteLed } from 'implicit/study';
+import { cylinder } from 'implicit/shape';
+import { defineStudy, farField, farFieldReadout, glossExponent, glossy, lambertDisc, measure, shapeBody, whiteLed } from 'implicit/study';
 
 // Validation V11 (OPTICS-PLAN.md section 6): a Lambertian disc facing down
 // onto a wide glossy floor. All the light the floor reflects goes up, into
@@ -7,13 +8,6 @@ import { defineStudy, farField, farFieldReadout, glossExponent, glossy, glslBody
 // cosine-weighted incidence: ∫ (1 − loss(θ)) 2 sin θ cos θ dθ, where
 // loss(θ) = ∫ acos(cot θ cot α) / π · (e + 1) cos^e α sin α dα over the
 // lobe angles α that can reach under the surface (α > 90° − θ).
-const FLOOR_GLSL = `
-float field(vec3 p) {
-    vec2 d = vec2(length(p.xz) - uRadiusMm, abs(p.y) - uHalfThicknessMm);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-`;
-
 /** The share of a cosine-weighted incidence the glossy lobe keeps above the surface, up to θmax. */
 function keptShare(e: number, thetaMax: number): number {
     const steps = 360;
@@ -50,10 +44,9 @@ export default defineStudy({
         const radius = 1000;
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'floor',
-                    glsl: FLOOR_GLSL,
-                    uniforms: { uRadiusMm: radius, uHalfThicknessMm: 0.5 },
+                    shape: cylinder({ radius, halfHeight: 0.5 }),
                     boundsMm: { min: [-radius, -0.5, -radius], max: [radius, 0.5, radius] },
                     material: glossy({ reflectance: params.reflectance, spreadDeg: params.spreadDeg }),
                     transform: { translateMm: [0, -params.heightMm - 0.5, 0] },

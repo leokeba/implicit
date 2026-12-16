@@ -1,18 +1,11 @@
-import { analytic, defineStudy, farField, farFieldReadout, glslBody, lambert, sphereSource, whiteLed } from 'implicit/study';
+import { box, intersect, shell, sphere, translate } from 'implicit/shape';
+import { analytic, defineStudy, farField, farFieldReadout, lambert, shapeBody, sphereSource, whiteLed } from 'implicit/study';
 
 // Validation V4 (OPTICS-PLAN.md section 6): an integrating sphere. A small
 // source at the centre of a Lambertian sphere with a round port at the top;
 // the share of the light leaving through the port follows from the sphere
-// spreading reflected light evenly over its inside. Exercises GLSL bodies,
+// spreading reflected light evenly over its inside. Exercises shape bodies,
 // Lambertian bounces over many generations and the bounce bookkeeping.
-const SPHERE_GLSL = `
-float field(vec3 p) {
-    float wall = abs(length(p) - uRadiusMm) - uWallMm * 0.5;
-    // The port: everything above the cut is open.
-    return max(wall, p.y - uCutMm);
-}
-`;
-
 export default defineStudy({
     title: 'Validation V4: integrating sphere',
     description: 'A small source at the centre of a Lambertian sphere with a port at the top. Checks the flux leaving through the port against f / (1 − ρ(1 − f)), f being the port\'s share of the sphere.',
@@ -28,17 +21,17 @@ export default defineStudy({
     build({ params }) {
         const wall = 0.05;
         const outer = params.radiusMm + wall;
+        const cut = params.radiusMm * Math.cos((params.portHalfAngleDeg * Math.PI) / 180);
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'sphere',
-                    glsl: SPHERE_GLSL,
-                    uniforms: {
-                        // The wall is centred half a wall outside the inner radius.
-                        uRadiusMm: params.radiusMm + wall / 2,
-                        uWallMm: wall,
-                        uCutMm: params.radiusMm * Math.cos((params.portHalfAngleDeg * Math.PI) / 180),
-                    },
+                    // The wall is centred half a wall outside the inner radius;
+                    // the port is everything above the cut.
+                    shape: intersect(
+                        shell(sphere({ radius: params.radiusMm + wall / 2 }), { thickness: wall / 2 }),
+                        translate(box({ halfSize: [outer, 2 * outer, outer] }), [0, cut - 2 * outer, 0]),
+                    ),
                     boundsMm: { min: [-outer, -outer, -outer], max: [outer, outer, outer] },
                     material: lambert({ reflectance: params.reflectance }),
                 }),

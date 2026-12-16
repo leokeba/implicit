@@ -1,4 +1,5 @@
-import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, glslBody, measure, medium, plane, planeReadout, planeSensor, sphereSource, whiteLed, type CameraSensorSpec, type Vec3 } from 'implicit/study';
+import { cylinder, rotate } from 'implicit/shape';
+import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, glslBody, measure, medium, plane, planeReadout, planeSensor, shapeBody, sphereSource, whiteLed, type CameraSensorSpec, type Vec3 } from 'implicit/study';
 
 // Validation V18 (OPTICS-PLAN.md section 6): hazy air. A small isotropic
 // source hangs in air that scatters (Henyey-Greenstein, forward g) and
@@ -26,12 +27,6 @@ float field(vec3 p) {
 
 const SHELL_MM = 400;
 
-const DISC_GLSL = `
-float field(vec3 p) {
-    vec2 d = vec2(length(p.xy) - uRadiusMm, abs(p.z) - 0.5);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-`;
 const DISC_Z_MM = 200;
 const DISC_RADIUS_MM = 15;
 const CAMERA_AT: Vec3 = [0, 0, 300];
@@ -110,10 +105,9 @@ export default defineStudy({
                     boundsMm: { min: [-SHELL_MM - 2, -SHELL_MM - 2, -SHELL_MM - 2], max: [SHELL_MM + 2, SHELL_MM + 2, SHELL_MM + 2] },
                     material: absorber(),
                 }),
-                glslBody({
+                shapeBody({
                     id: 'shade',
-                    glsl: DISC_GLSL,
-                    uniforms: { uRadiusMm: DISC_RADIUS_MM },
+                    shape: rotate(cylinder({ radius: DISC_RADIUS_MM, halfHeight: 0.5 }), { x: 90 }),
                     boundsMm: { min: [-DISC_RADIUS_MM - 1, -DISC_RADIUS_MM - 1, -1], max: [DISC_RADIUS_MM + 1, DISC_RADIUS_MM + 1, 1] },
                     material: absorber(),
                     transform: { translateMm: [0, 0, DISC_Z_MM] },

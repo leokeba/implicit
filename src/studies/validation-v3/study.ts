@@ -1,17 +1,10 @@
-import { absorber, analytic, defineStudy, farField, glslBody, plane, planck, planeReadout, planeSensor, sphereSource } from 'implicit/study';
+import { box, cylinder, subtract } from 'implicit/shape';
+import { absorber, analytic, defineStudy, farField, planck, plane, planeReadout, planeSensor, shapeBody, sphereSource } from 'implicit/study';
 
 // Validation V3 (OPTICS-PLAN.md section 6): a small sphere source above an
 // absorbing screen with a circular hole, a receiver below. Exercises a
-// study's own GLSL body: the flux through the hole has a closed form, and
+// study's own shape body: the flux through the hole has a closed form, and
 // the receiver's centre sees the source as if the screen were not there.
-const SCREEN_GLSL = `
-float field(vec3 p) {
-    float slab = abs(p.y) - uThicknessMm * 0.5;
-    float hole = uHoleRadiusMm - length(p.xz);
-    return max(slab, hole);
-}
-`;
-
 export default defineStudy({
     title: 'Validation V3: aperture',
     description: 'A small sphere source over an absorbing screen with a round hole, receiver below. Checks the flux through the hole against the aperture\'s solid angle, and the centre illuminance against the unobstructed inverse square.',
@@ -33,10 +26,12 @@ export default defineStudy({
         const screenHalf = Math.max(200, 4 * litRadius);
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'screen',
-                    glsl: SCREEN_GLSL,
-                    uniforms: { uThicknessMm: thickness, uHoleRadiusMm: params.holeRadiusMm },
+                    shape: subtract(
+                        box({ halfSize: [screenHalf, thickness / 2, screenHalf] }),
+                        cylinder({ radius: params.holeRadiusMm, halfHeight: thickness }),
+                    ),
                     boundsMm: { min: [-screenHalf, -thickness, -screenHalf], max: [screenHalf, thickness, screenHalf] },
                     material: absorber(),
                     transform: { translateMm: [0, -height, 0] },

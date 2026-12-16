@@ -1,4 +1,5 @@
-import { absorber, analytic, defineStudy, dielectric, farField, farFieldReadout, glslBody, measure, regions, sphereSource, whiteLed } from 'implicit/study';
+import { cylinder } from 'implicit/shape';
+import { absorber, analytic, defineStudy, dielectric, farField, farFieldReadout, measure, regions, shapeBody, sphereSource, whiteLed } from 'implicit/study';
 
 // Validation V17 (OPTICS-PLAN.md section 6): the escape cone. A small
 // isotropic source sits inside a block of dispersive glass whose sides and
@@ -11,13 +12,6 @@ import { absorber, analytic, defineStudy, dielectric, farField, farFieldReadout,
 //
 // averaged over the spectrum by luminous flux: about 10 % for n = 1.6, and
 // sensitive to n, so it checks the photons' wavelength-dependent index too.
-const BLOCK_GLSL = `
-float field(vec3 p) {
-    vec2 d = vec2(length(p.xz) - uRadiusMm, abs(p.y) - uHalfHeightMm);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-`;
-
 // The clear top: the top face away from its rim; everything else is paint.
 const REGION_GLSL = `
 int region(vec3 p) {
@@ -42,10 +36,9 @@ export default defineStudy({
         const half = 50;
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'block',
-                    glsl: BLOCK_GLSL,
-                    uniforms: { uRadiusMm: radius, uHalfHeightMm: half },
+                    shape: cylinder({ radius, halfHeight: half }),
                     boundsMm: { min: [-radius - 1, -half - 1, -radius - 1], max: [radius + 1, half + 1, radius + 1] },
                     material: regions({
                         glsl: REGION_GLSL,

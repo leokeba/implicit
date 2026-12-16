@@ -1,4 +1,5 @@
-import { analytic, defineStudy, farField, farFieldReadout, glslBody, lambert, measure, planeReadout, planeSensor, slice, sphereSource, whiteLed, type PlaneSensorSpec } from 'implicit/study';
+import { cylinder } from 'implicit/shape';
+import { analytic, defineStudy, farField, farFieldReadout, lambert, measure, planeReadout, planeSensor, shapeBody, slice, sphereSource, whiteLed, type PlaneSensorSpec } from 'implicit/study';
 
 // Validation V12 (OPTICS-PLAN.md section 6): the wavefront tracer. A small
 // isotropic sphere hangs over a Lambertian disc floor; three slices share
@@ -13,13 +14,6 @@ import { analytic, defineStudy, farField, farFieldReadout, glslBody, lambert, me
 // - `fluence`, both ways: Φ / (4π R²) from the source plus ∫ L dΩ.
 // - the far field: Φ/2 straight up plus ρ Φ Ω / 4π reflected (Ω the floor's
 //   solid angle from the source) above, Φ (1/2 − Ω / 4π) below.
-const FLOOR_GLSL = `
-float field(vec3 p) {
-    vec2 d = vec2(length(p.xz) - uRadiusMm, abs(p.y) - uHalfThicknessMm);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-`;
-
 interface FloorSetup {
     luminousLm: number;
     reflectance: number;
@@ -107,10 +101,9 @@ export default defineStudy({
         });
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'floor',
-                    glsl: FLOOR_GLSL,
-                    uniforms: { uRadiusMm: radius, uHalfThicknessMm: 0.5 },
+                    shape: cylinder({ radius, halfHeight: 0.5 }),
                     boundsMm: { min: [-radius, -0.5, -radius], max: [radius, 0.5, radius] },
                     material: lambert({ reflectance: params.reflectance }),
                     transform: { translateMm: [0, -0.5, 0] },

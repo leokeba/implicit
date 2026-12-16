@@ -1,4 +1,5 @@
-import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, dielectric, glslBody, measure, mirror, regions, sphereSource, thinSheet, whiteLed, type Vec3 } from 'implicit/study';
+import { box, cylinder } from 'implicit/shape';
+import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, dielectric, glslBody, measure, mirror, regions, shapeBody, sphereSource, thinSheet, whiteLed, type Vec3 } from 'implicit/study';
 
 // Validation V20 (OPTICS-PLAN.md section 6): the camera pass. A camera looks
 // down on three Lambertian sphere sources (luminance L = Φ / (4π² R²)) that
@@ -12,20 +13,6 @@ import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, d
 //
 // Nothing the photons light shows at those pixels: the mirror, the resin's
 // top and the clear sheet are dark to light tracing.
-const SLAB_GLSL = `
-float field(vec3 p) {
-    vec2 d = vec2(length(p.xz) - uRadiusMm, abs(p.y) - 0.5);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-`;
-
-const BLOCK_GLSL = `
-float field(vec3 p) {
-    vec3 q = abs(p) - vec3(uHalfMm);
-    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
-}
-`;
-
 // The clear top; the sides and bottom are paint.
 const BLOCK_REGIONS = `
 int region(vec3 p) {
@@ -64,18 +51,16 @@ export default defineStudy({
         const half = BLOCK_HALF_MM;
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'mirror',
-                    glsl: SLAB_GLSL,
-                    uniforms: { uRadiusMm: 50 },
+                    shape: cylinder({ radius: 50, halfHeight: 0.5 }),
                     boundsMm: { min: [-50, -0.5, -50], max: [50, 0.5, 50] },
                     material: mirror({ reflectance: params.mirrorReflectance }),
                     transform: { translateMm: [MIRROR_SOURCE[0], -0.5, MIRROR_SOURCE[2]] },
                 }),
-                glslBody({
+                shapeBody({
                     id: 'resin',
-                    glsl: BLOCK_GLSL,
-                    uniforms: { uHalfMm: half },
+                    shape: box({ halfSize: [half, half, half] }),
                     boundsMm: { min: [-half, -half, -half], max: [half, half, half] },
                     material: regions({
                         glsl: BLOCK_REGIONS,

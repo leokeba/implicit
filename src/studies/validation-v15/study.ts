@@ -1,4 +1,5 @@
-import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, emissiveBody, glslBody, measure, whiteLed, type Vec3 } from 'implicit/study';
+import { box, torus } from 'implicit/shape';
+import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, emissiveBody, measure, shapeBody, whiteLed, type Vec3 } from 'implicit/study';
 
 // Validation V15 (OPTICS-PLAN.md section 6): emissive bodies. A torus and a
 // box, both absorbers, glow with their own luminous flux Φ, and a camera
@@ -7,19 +8,6 @@ import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, e
 // the torus, 2 (ab + bc + ca) for the box. Uneven sampling (the inside of the
 // torus against its outside, a box face against its edges) would show as one
 // patch brighter than another.
-const TORUS_GLSL = `
-float field(vec3 p) {
-    return length(vec2(length(p.xz) - uMajorMm, p.y)) - uMinorMm;
-}
-`;
-
-const BOX_GLSL = `
-float field(vec3 p) {
-    vec3 q = abs(p) - vec3(uHalfX, uHalfY, uHalfZ);
-    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
-}
-`;
-
 const TORUS_AT: Vec3 = [-50, 0, 0];
 const BOX_AT: Vec3 = [50, 0, 0];
 
@@ -38,18 +26,16 @@ export default defineStudy({
         const outer = params.majorMm + params.minorMm + 1;
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'torus',
-                    glsl: TORUS_GLSL,
-                    uniforms: { uMajorMm: params.majorMm, uMinorMm: params.minorMm },
+                    shape: torus({ radius: params.majorMm, thickness: params.minorMm }),
                     boundsMm: { min: [-outer, -params.minorMm - 1, -outer], max: [outer, params.minorMm + 1, outer] },
                     material: absorber(),
                     transform: { translateMm: TORUS_AT },
                 }),
-                glslBody({
+                shapeBody({
                     id: 'box',
-                    glsl: BOX_GLSL,
-                    uniforms: { uHalfX: 20, uHalfY: 10, uHalfZ: 15 },
+                    shape: box({ halfSize: [20, 10, 15] }),
                     boundsMm: { min: [-21, -11, -16], max: [21, 11, 16] },
                     material: absorber(),
                     transform: { translateMm: BOX_AT },

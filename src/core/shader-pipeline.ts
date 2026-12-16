@@ -527,6 +527,22 @@ function composeGeometrySourceForEntry(entry: SceneEntry): SceneGeometrySource {
 }
 
 /**
+ * A study's compiled shape program as a standalone GLSL unit: the SDF
+ * libraries, the study's helpers and the program. utils.glsl reads three of
+ * the engine's print uniforms in helpers a shape program never calls; they
+ * are consts here, so the unit declares no uniform but its slots.
+ */
+export function composeShapeGeometryGlsl(programGlsl: string, helpers: string): string {
+    return [
+        activeSources.sdfPrimitives,
+        'const float uLineWidth = 0.4;\nconst float uLayerHeight = 0.2;\nconst float uScale = 1.0;',
+        activeSources.utils,
+        helpers,
+        programGlsl,
+    ].filter((part) => part.trim().length > 0).join('\n\n');
+}
+
+/**
  * The active scene's generated GLSL and its hash, for the reproducibility
  * header; null for a GLSL scene (its files are the whole record).
  */

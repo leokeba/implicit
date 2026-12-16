@@ -956,7 +956,7 @@ export class LightSession {
         }
 
         try {
-            this.bodies = resolveBodies(world.bodies, this.module, (source) => library.resolve(source));
+            this.bodies = resolveBodies(world.bodies, this.module, library);
         } catch (error) {
             this.studyError = `studies/${this.study?.id}: ${error instanceof Error ? error.message : String(error)}`;
             this.dropWorld();
@@ -1417,6 +1417,8 @@ function geometryLabel(bodies: TraceBody[]): string | null {
     for (const body of bodies) {
         if (body.sceneTitle !== null) {
             parts.add(`${body.followsScene ? 'following' : 'pinned'} ${body.sceneTitle}`);
+        } else if (body.fromShape) {
+            parts.add(`shape '${body.id}', bound ${body.lipschitz.toFixed(2)}`);
         }
     }
     return parts.size > 0 ? [...parts].join(' · ') : null;

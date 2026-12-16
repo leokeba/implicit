@@ -1,18 +1,11 @@
-import { absorber, analytic, defineStudy, farField, glslBody, plane, planck, planeReadout, planeSensor, portal, sphereSource } from 'implicit/study';
+import { box, cylinder, subtract } from 'implicit/shape';
+import { absorber, analytic, defineStudy, farField, planck, plane, planeReadout, planeSensor, portal, shapeBody, sphereSource } from 'implicit/study';
 
 // Validation V10 (OPTICS-PLAN.md section 6): V3's screen with a hole, the
 // hole small and far, and a portal over it. Half the photons are aimed at
 // the hole and weighted, so the flux through it and the centre illuminance
 // must still match the closed forms, and the weights must still add up to
 // all the light emitted. results() reports how much the portal saved.
-const SCREEN_GLSL = `
-float field(vec3 p) {
-    float slab = abs(p.y) - uThicknessMm * 0.5;
-    float hole = uHoleRadiusMm - length(p.xz);
-    return max(slab, hole);
-}
-`;
-
 export default defineStudy({
     title: 'Validation V10: portal sampling',
     description: 'A small sphere source far above a small hole in an absorbing screen, with half the photons aimed at the hole. Checks that the weighted photons still give the closed-form flux and illuminance, and that every emitted lumen is accounted for.',
@@ -34,10 +27,12 @@ export default defineStudy({
         const screenHalf = Math.max(200, 4 * litRadius);
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'screen',
-                    glsl: SCREEN_GLSL,
-                    uniforms: { uThicknessMm: thickness, uHoleRadiusMm: params.holeRadiusMm },
+                    shape: subtract(
+                        box({ halfSize: [screenHalf, thickness / 2, screenHalf] }),
+                        cylinder({ radius: params.holeRadiusMm, halfHeight: thickness }),
+                    ),
                     boundsMm: { min: [-screenHalf, -thickness, -screenHalf], max: [screenHalf, thickness, screenHalf] },
                     material: absorber(),
                     transform: { translateMm: [0, -height, 0] },

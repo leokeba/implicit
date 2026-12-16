@@ -1,4 +1,5 @@
-import { analytic, camera, cameraReadout, cameraSensor, defineStudy, glslBody, lambert, measure, regions, sphereSource, whiteLed, type CameraSensorSpec } from 'implicit/study';
+import { cylinder } from 'implicit/shape';
+import { analytic, camera, cameraReadout, cameraSensor, defineStudy, lambert, measure, regions, shapeBody, sphereSource, whiteLed, type CameraSensorSpec } from 'implicit/study';
 
 // Validation V14 (OPTICS-PLAN.md section 6): per-region materials. V13's
 // setup, with the floor split by a region function at x = uSplitMm into a
@@ -7,13 +8,6 @@ import { analytic, camera, cameraReadout, cameraSensor, defineStudy, glslBody, l
 const REGION_GLSL = `
 int region(vec3 p) {
     return p.x < uSplitMm ? 0 : 1;
-}
-`;
-
-const FLOOR_GLSL = `
-float field(vec3 p) {
-    vec2 d = vec2(length(p.xz) - uRadiusMm, abs(p.y) - uHalfThicknessMm);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
 }
 `;
 
@@ -59,10 +53,9 @@ export default defineStudy({
         const radius = 400;
         return {
             bodies: [
-                glslBody({
+                shapeBody({
                     id: 'floor',
-                    glsl: FLOOR_GLSL,
-                    uniforms: { uRadiusMm: radius, uHalfThicknessMm: 0.5 },
+                    shape: cylinder({ radius, halfHeight: 0.5 }),
                     boundsMm: { min: [-radius, -0.5, -radius], max: [radius, 0.5, radius] },
                     material: regions({
                         glsl: REGION_GLSL,

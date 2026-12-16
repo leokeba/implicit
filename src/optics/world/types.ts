@@ -1,3 +1,4 @@
+import type { Shape } from '../../shape-runtime';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 
 /** Everything the tracer needs besides the followed scene's module. All lengths in mm, y up. */
@@ -156,6 +157,20 @@ export type BodySource =
         uniforms: Record<string, number>;
         boundsMm: GeometryBounds;
         shellMm: number | null;
+    }
+    /**
+     * A study's shape program (`implicit/shape`), in mm, compiled on the core
+     * side with its analytic bound; `helpers` holds the GLSL its
+     * `glsl.field` steps call. `boundsMm` and `shellMm` as for 'glsl';
+     * `lipschitz` is the declared bound, null when none was.
+     */
+    | {
+        kind: 'shape';
+        shape: Shape;
+        helpers: string;
+        boundsMm: GeometryBounds;
+        shellMm: number | null;
+        lipschitz: number | null;
     };
 
 export interface BodySpec {
