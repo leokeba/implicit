@@ -155,7 +155,16 @@ export type EmitterSpec =
     /** A small Lambertian sphere: isotropic overall (validation V1). */
     | (EmitterBase & { kind: 'sphere'; center: Vec3; radiusMm: number })
     /** A flat Lambertian disc emitting from its front face (LED die, validation V2 and V6). */
-    | (EmitterBase & { kind: 'disc'; center: Vec3; normal: Vec3; radiusMm: number });
+    | (EmitterBase & { kind: 'disc'; center: Vec3; normal: Vec3; radiusMm: number })
+    /**
+     * A body's whole surface, glowing evenly (the same luminance everywhere)
+     * and Lambertian: both faces of a sheet or printed wall, the outside of a
+     * solid. The body keeps its material for the light that hits it.
+     */
+    | (EmitterBase & { kind: 'surface'; body: string });
+
+/** Emissive bodies one world can hold (each samples its own cell list). */
+export const MAX_SURFACE_EMITTERS = 4;
 
 /** `count` points (at least 2) along an arc emitter's centreline, from its start to its end. */
 export function arcPoints(arc: Extract<EmitterSpec, { kind: 'arc' }>, count: number): Vec3[] {

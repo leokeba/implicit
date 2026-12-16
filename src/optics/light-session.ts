@@ -956,6 +956,8 @@ export class LightSession {
             return;
         }
         this.world = world;
+        // The tracer finds emissive bodies' cells again on its next pass.
+        this.tracer.surfaceError = null;
         this.updateWorldBounds(world, bodiesBounds(this.bodies));
 
         const key = world.emitters.map((emitter) => spectrumKey(emitter.spectrum)).join('|');
@@ -1030,6 +1032,10 @@ export class LightSession {
             points.push(bodyBoundsMm.min, bodyBoundsMm.max);
         }
         for (const emitter of world.emitters) {
+            if (emitter.kind === 'surface') {
+                // Inside its body's box, which is already in.
+                continue;
+            }
             if (emitter.kind === 'tube') {
                 points.push(emitter.a, emitter.b);
             } else if (emitter.kind === 'arc') {
@@ -1120,7 +1126,7 @@ export class LightSession {
     }
 
     private currentError(): string | null {
-        return this.fatalError ?? this.studyError ?? this.compileError ?? this.geometryError;
+        return this.fatalError ?? this.studyError ?? this.compileError ?? this.geometryError ?? (this.tracer?.surfaceError ? `studies/${this.study?.id}: ${this.tracer.surfaceError}` : null);
     }
 
     private currentStatus(): LightSessionStatus {

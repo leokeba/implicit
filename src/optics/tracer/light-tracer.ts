@@ -44,6 +44,25 @@ export const PHOTONS_PER_BATCH = PHOTON_GRID * PHOTON_GRID;
 /** Photon state targets per set (trace.frag.glsl outStateA, B, C). */
 const STATE_TARGETS = 3;
 
+/** An emissive body's cell grid: at most this many cells (trace.frag.glsl's cell pass target holds them). */
+const MAX_SURFACE_CELLS = 64 * 64 * 64;
+/** The cell pass target's width (OPT_CELL_PASS_WIDTH) and the cell list's (OPT_SURFACE_CELL_WIDTH). */
+const CELL_PASS_WIDTH = 512;
+const SURFACE_CELL_WIDTH = 1024;
+/** The shell's half-width ε, in cells. */
+const SHELL_EPS_CELLS = 0.2;
+
+/** An emissive body's grid and where its cells sit in the cell list. */
+interface SurfaceCells {
+    body: number;
+    origin: Vec3;
+    size: number;
+    dims: [number, number, number];
+    eps: number;
+    start: number;
+    count: number;
+}
+
 export interface TraceFrame {
     world: LightWorld;
     /** The world's bodies, resolved, in the order the program was composed. */
@@ -113,6 +132,14 @@ export class LightTracer {
     private layout: AtlasLayout | null = null;
     private readonly spectrumTexture: WebGLTexture;
     private readonly mapTexture: WebGLTexture;
+    /** Every emissive body's cells that can hold shell points, R32F, in turn. */
+    private readonly surfaceCellsTexture: WebGLTexture;
+    private cellPass: { target: FloatTarget; fbo: WebGLFramebuffer } | null = null;
+    /** The world and program the cell lists were made for, and the lists per emitter index. */
+    private surfaceFor: { world: LightWorld; programKey: string | null } | null = null;
+    private surfaceCells = new Map<number, SurfaceCells>();
+    /** Why an emissive body cannot emit, or null. */
+    public surfaceError: string | null = null;
     private hasMap = false;
 
     /** One fence per submitted frame of work, oldest first. */
@@ -170,6 +197,11 @@ export class LightTracer {
         this.mapTexture = requireObject(gl.createTexture(), 'texture');
         gl.bindTexture(gl.TEXTURE_2D, this.mapTexture);
         setNearest(gl);
+
+        this.surfaceCellsTexture = requireObject(gl.createTexture(), 'texture');
+        gl.bindTexture(gl.TEXTURE_2D, this.surfaceCellsTexture);
+        setNearest(gl);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, SURFACE_CELL_WIDTH, 1, 0, gl.RED, gl.FLOAT, new Float32Array(SURFACE_CELL_WIDTH));
 
         this.overlayVao = requireObject(gl.createVertexArray(), 'vertex array');
         this.overlayBuffer = requireObject(gl.createBuffer(), 'buffer');
@@ -302,6 +334,7 @@ export class LightTracer {
         if (!this.traceProgram || !uniforms || !this.atlas || !this.atlasFbo || !layout) {
             return;
         }
+        this.prepareSurfaces(frame, uniforms);
         // A pass fits a launch's camera event and one segment's events, so it
         // finishes at least one segment of every live photon.
         const eventsUsed = Math.min(this.eventOutputs, eventOutputsNeeded(frame.world.sensors));
@@ -323,6 +356,8 @@ export class LightTracer {
         gl.useProgram(this.traceProgram);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.spectrumTexture);
+        gl.activeTexture(gl.TEXTURE0 + TRACE_SURFACE_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D, this.surfaceCellsTexture);
         this.bindTraceUniforms(uniforms, frame);
         uniforms.set1i('uOptStateA', TRACE_STATE_UNIT);
         uniforms.set1i('uOptStateB', TRACE_STATE_UNIT + 1);
@@ -390,11 +425,13 @@ export class LightTracer {
         uniforms.set1f('uOptBandMinNm', BAND_MIN_NM);
         uniforms.set1i('uOptBandBins', BAND_BINS);
 
+        uniforms.set1i('uOptCellPass', 0);
+        uniforms.set1i('uOptSurfaceCells', TRACE_SURFACE_UNIT);
         uniforms.set1i('uOptEmitterCount', emitters.length);
         const { portal } = trace;
         uniforms.set4f('uOptPortal', portal?.center[0] ?? 0, portal?.center[1] ?? 0, portal?.center[2] ?? 0, portal?.radiusMm ?? 0);
         uniforms.set1f('uOptPortalShare', portal?.share ?? 0);
-        const packed = packEmitters(emitters, frame.emitterInBandW);
+        const packed = packEmitters(emitters, frame.emitterInBandW, this.surfaceCells);
         uniforms.set4fv('uOptEmitterA[0]', packed.a);
         uniforms.set4fv('uOptEmitterB[0]', packed.b);
         uniforms.set4fv('uOptEmitterN[0]', packed.n);
@@ -479,6 +516,98 @@ export class LightTracer {
         uniforms.set1i('uOptMaxBounces', trace.maxBounces);
         uniforms.set3f('uOptWorldCenter', ...frame.worldCenter);
         uniforms.set1f('uOptWorldRadius', frame.worldRadius);
+    }
+
+    // --- Emissive bodies ----------------------------------------------------------
+
+    /**
+     * Finds, for each emissive body, the cells of a grid over its box that
+     * the shell around its surface reaches into, once per world and program:
+     * the trace program's cell pass marks them, and their indices go into the
+     * cell list the launches draw from.
+     */
+    private prepareSurfaces(frame: TraceFrame, uniforms: UniformBinder): void {
+        if (this.surfaceFor?.world === frame.world && this.surfaceFor.programKey === this.traceKey) {
+            return;
+        }
+        this.surfaceFor = { world: frame.world, programKey: this.traceKey };
+        this.surfaceCells = new Map();
+        this.surfaceError = null;
+        const surfaces = frame.world.emitters
+            .map((emitter, index) => ({ emitter, index }))
+            .filter((entry): entry is { emitter: Extract<EmitterSpec, { kind: 'surface' }>; index: number } => entry.emitter.kind === 'surface');
+        if (surfaces.length === 0 || !this.traceProgram) {
+            return;
+        }
+        const gl = this.gl;
+        if (!this.cellPass) {
+            const target = this.createFloatTarget(CELL_PASS_WIDTH, MAX_SURFACE_CELLS / CELL_PASS_WIDTH);
+            this.cellPass = { target, fbo: this.createFramebuffer([target]) };
+        }
+        gl.useProgram(this.traceProgram);
+        gl.bindVertexArray(this.emptyVao);
+        gl.disable(gl.BLEND);
+        this.bindTraceUniforms(uniforms, frame);
+        uniforms.set1i('uOptCellPass', 1);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.cellPass.fbo);
+
+        const lists: number[][] = [];
+        let start = 0;
+        for (const { emitter, index } of surfaces) {
+            const body = frame.bodies.findIndex((candidate) => candidate.id === emitter.body);
+            if (body < 0) {
+                this.surfaceError = `Emissive body '${emitter.body}' is not in the world.`;
+                continue;
+            }
+            const { min, max } = frame.bodies[body].localBounds;
+            const extent = [0, 1, 2].map((axis) => Math.max(1e-6, max[axis] - min[axis]));
+            // Cubic cells, as many as the grid holds.
+            let size = Math.cbrt((extent[0] * extent[1] * extent[2]) / MAX_SURFACE_CELLS);
+            let dims = extent.map((length) => Math.max(1, Math.ceil(length / size))) as [number, number, number];
+            while (dims[0] * dims[1] * dims[2] > MAX_SURFACE_CELLS) {
+                size *= 1.02;
+                dims = extent.map((length) => Math.max(1, Math.ceil(length / size))) as [number, number, number];
+            }
+            const eps = SHELL_EPS_CELLS * size;
+            const cells = dims[0] * dims[1] * dims[2];
+            const rows = Math.ceil(cells / CELL_PASS_WIDTH);
+            uniforms.set1i('uOptCellBody', body);
+            uniforms.set3f('uOptCellOrigin', min[0], min[1], min[2]);
+            uniforms.set1f('uOptCellSize', size);
+            uniforms.set3f('uOptCellDims', dims[0], dims[1], dims[2]);
+            uniforms.set1f('uOptCellEps', eps);
+            gl.viewport(0, 0, CELL_PASS_WIDTH, rows);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            const marks = new Float32Array(CELL_PASS_WIDTH * rows * 4);
+            gl.readBuffer(gl.COLOR_ATTACHMENT0);
+            gl.readPixels(0, 0, CELL_PASS_WIDTH, rows, gl.RGBA, gl.FLOAT, marks);
+            const active: number[] = [];
+            for (let cell = 0; cell < cells; cell++) {
+                if (marks[cell * 4] > 0.5) {
+                    active.push(cell);
+                }
+            }
+            if (active.length === 0) {
+                this.surfaceError = `Emissive body '${emitter.body}' has no surface inside its bounds.`;
+                continue;
+            }
+            this.surfaceCells.set(index, { body, origin: [...min], size, dims, eps, start, count: active.length });
+            lists.push(active);
+            start += active.length;
+        }
+        uniforms.set1i('uOptCellPass', 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+        const rows = Math.max(1, Math.ceil(start / SURFACE_CELL_WIDTH));
+        const data = new Float32Array(rows * SURFACE_CELL_WIDTH);
+        let offset = 0;
+        for (const list of lists) {
+            data.set(list, offset);
+            offset += list.length;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, this.surfaceCellsTexture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, SURFACE_CELL_WIDTH, rows, 0, gl.RED, gl.FLOAT, data);
+        gl.bindTexture(gl.TEXTURE_2D, null);
     }
 
     // --- Fold ---------------------------------------------------------------------
@@ -631,7 +760,7 @@ export class LightTracer {
         }
         const frustumCount = values.length / OVERLAY_FLOATS_PER_VERTEX - frustumStart;
         // Each emitter: its polyline (as line pairs), then all the glows (points).
-        const emitterLines = world.emitters.map((emitter) => emitterPolyline(emitter).map(s));
+        const emitterLines = world.emitters.map((emitter) => emitterPolyline(emitter).map(s)).filter((line) => line.length > 0);
         const lineStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
         for (const line of emitterLines) {
             for (let index = 1; index < line.length; index++) {
@@ -722,6 +851,11 @@ export class LightTracer {
         gl.deleteProgram(this.splatProgram);
         gl.deleteProgram(this.overlayProgram);
         this.releaseAtlas();
+        if (this.cellPass) {
+            gl.deleteTexture(this.cellPass.target.texture);
+            gl.deleteFramebuffer(this.cellPass.fbo);
+        }
+        gl.deleteTexture(this.surfaceCellsTexture);
         for (const target of [...this.states[0], ...this.states[1], this.counters]) {
             gl.deleteTexture(target.texture);
         }
@@ -757,6 +891,8 @@ export class LightTracer {
         gl.bindTexture(gl.TEXTURE_2D, texture);
         setNearest(gl);
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, width, height);
+        // Left bound, it could be sampled by a pass that renders into it.
+        gl.bindTexture(gl.TEXTURE_2D, null);
         return { texture, width, height };
     }
 
@@ -806,6 +942,7 @@ const PLANE_MODE_CODES: Record<PlaneSensorSpec['mode'], number> = { absorb: 0, i
 
 /** Texture units: the trace pass reads the spectrum on 0 and the previous state on 1–3; the splat reads the events and the new state. */
 const TRACE_STATE_UNIT = 1;
+const TRACE_SURFACE_UNIT = 6;
 const SPLAT_EVENTS_UNIT = 4;
 const SPLAT_STATE_UNIT = 5;
 
@@ -813,7 +950,7 @@ const SPLAT_STATE_UNIT = 5;
  * The emitters as the trace shader's four vec4 arrays (see trace.frag.glsl),
  * with each one's cumulative share of the in-band flux, the photon's choice.
  */
-function packEmitters(emitters: EmitterSpec[], inBandW: number[]): { a: Float32Array; b: Float32Array; n: Float32Array; info: Float32Array } {
+function packEmitters(emitters: EmitterSpec[], inBandW: number[], surfaces: Map<number, SurfaceCells>): { a: Float32Array; b: Float32Array; n: Float32Array; info: Float32Array } {
     const a = new Float32Array(4 * MAX_EMITTERS);
     const b = new Float32Array(4 * MAX_EMITTERS);
     const n = new Float32Array(4 * MAX_EMITTERS);
@@ -824,6 +961,16 @@ function packEmitters(emitters: EmitterSpec[], inBandW: number[]): { a: Float32A
         const o = 4 * index;
         cumulative += Math.max(0, inBandW[index] ?? 0);
         info[o + 1] = total > 0 ? cumulative / total : (index + 1) / emitters.length;
+        if (emitter.kind === 'surface') {
+            info[o] = 5;
+            const cells = surfaces.get(index);
+            if (cells) {
+                a.set([...cells.origin, cells.size], o);
+                b.set([...cells.dims, cells.eps], o);
+                n.set([cells.start, cells.count, cells.body, 0], o);
+            }
+            return;
+        }
         if (emitter.kind === 'tube' || emitter.kind === 'helix') {
             a.set(emitter.a, o);
             b.set(emitter.b, o);
@@ -856,8 +1003,11 @@ function packEmitters(emitters: EmitterSpec[], inBandW: number[]): { a: Float32A
     return { a, b, n, info };
 }
 
-/** The overlay's line for one emitter: its axis, an arc's centreline, a disc's facing direction, or a point. */
+/** The overlay's line for one emitter: its axis, an arc's centreline, a disc's facing direction, or a point; none for a body surface. */
 function emitterPolyline(emitter: EmitterSpec): Vec3[] {
+    if (emitter.kind === 'surface') {
+        return [];
+    }
     if (emitter.kind === 'tube' || emitter.kind === 'helix') {
         return [emitter.a, emitter.b];
     }

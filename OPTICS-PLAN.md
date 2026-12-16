@@ -231,7 +231,7 @@ All emitters are geometric objects with a spectrum and an angular emission law:
 | `filament.curve` | tube along a user polyline or Catmull-Rom curve | " | " |
 | `led.die` | rectangle or disc plus a small absorbing package box | Lambertian or `cos^n` or tabulated polar | SPD table, or a parametric white-LED model from CCT |
 | `led.grid`, `led.cob` | arrays of dies / one large disc | " | " |
-| `surface` (Phase 4) | an emissive geometry module | Lambertian | any SPD |
+| `emissiveBody` (done) | a body's surface: both faces of a sheet or printed wall, the outside of a solid | Lambertian, the same luminance everywhere | any spectrum |
 
 **Sampling:**
 
@@ -549,6 +549,14 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Tracer:** a world holds up to 16 surface materials over all bodies (`MAX_MATERIALS`). Each body has a base and a count in the material arrays; the composer splices the region functions (prefixed per body) into `optBodyRegion(body, local)`, evaluated only at hits on a body with more than one material.
 - **Validation:** V14 is V13 with the floor split at x = 0 into a light and a dark half, each checked through the camera.
 
+### Emissive bodies (done, 2026-12-16)
+
+- **The emitter:** `emissiveBody({ body, spectrum, power })` makes a body's whole surface a Lambertian source of even luminance, `Φ / (π A)`: both faces of a sheet or printed wall, the outside of a solid. The body keeps its material for the light that comes back to it. It is one of the world's emitters, chosen ∝ its flux like any other; a world holds up to four. **First light** has it as the source **The scene glows**.
+- **Sampling, not a point set:** the plan had a precomputed area-weighted point set. A fixed set would freeze its own noise into every camera picture, so launches instead draw fresh points from the shell `|f| / |∇f| < ε` around the surface, uniformly by volume, and move them onto it along the gradient. For a distance field the shell is 2ε thick everywhere and the curvature's first order cancels between its two sides, so the points are area-uniform; only within ε of a sharp edge does the density dip (about 0.1 % of a box's flux, with ε at 0.2 cells).
+- **Cells:** rejection over the body's whole box would be slow for a thin surface in a big box, so a **cell pass** (the trace program, switched by `uOptCellPass`) evaluates the field at the centre of each cell of a grid of up to 64³ cubic cells over the body's box, and keeps the cells the shell can reach: `|f| / L ≤` half the cell diagonal + ε. A launch picks one of those cells uniformly and a point in it, so the shell is still drawn from uniformly. It runs once per world and program, and reads back once. A launch tries up to 256 points; one that finds none is counted as lost (V15: 3 in a million).
+- **Cost:** a launch evaluates the field a few times over, so a costly scene emits slower than a filament: V15's analytic bodies trace at 18 M photons/s; a noise-displaced printed scene at about 4.
+- **Validation:** V15 looks at a glowing torus and a glowing box with the camera and checks `Φ / (π A)` on the top and the front of each; at 400 M photons all four stay within about 1σ.
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -623,7 +631,7 @@ Each item is added when a study needs it:
 ### Phase 4: Seen views and richer optics
 
 - **"Seen" camera** (done, below): light tracing to camera. Each scattering vertex is connected to the camera with a shadow ray and splatted into an image, plus a direct view of emitters. The result is physically lit views of the fixture and of the patterns it throws, from the same kernel.
-- **Emissive geometry modules** (arbitrary emissive surfaces), via a precomputed area-weighted surface point set.
+- **Emissive geometry** (done, below): any body's surface glows evenly, sampled from a thin shell around it.
 - **Dielectrics with dispersion; homogeneous media,** including visible beams in haze.
 - **Per-region materials** (done, below): a study's region function picks one of a body's materials per surface point.
 
@@ -654,6 +662,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V12 | Small isotropic sphere over a Lambertian disc floor, three slices between them, far field | `down` (irradiance from above) `Φ d / (4π R³)`; `up` (from below) `∫ L cos α dΩ` with the floor radiance `L = ρ E_floor / π`; fluence `Φ / (4π R²) + ∫ L dΩ` (quadrature); far field below `Φ (1/2 − Ω/4π)`, above `Φ (1/2 + ρ Ω/4π)` |
 | V13 | Lambertian sphere source over a Lambertian disc floor, camera looking down at the floor | sphere seen directly `L = Φ / (4π² R²)`; floor at the centre and 100 mm off `L = ρ E / π`, E from the inverse square, averaged over each pixel's footprint |
 | V14 | V13 with the floor split by a region function into two reflectances | each half 80 mm off the centre `L = ρ E / π` with its own ρ |
+| V15 | A glowing torus and a glowing box (absorbers), camera | luminance `L = Φ / (π A)` on the top and front of each, A = 4π² R r and 2 (ab + bc + ca) |
 
 Beyond the suite:
 

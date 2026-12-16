@@ -29,6 +29,7 @@ import {
     MAX_BODIES,
     MAX_EMITTERS,
     MAX_MATERIALS,
+    MAX_SURFACE_EMITTERS,
     MAX_PLANE_SENSORS,
     MAX_SENSOR_BINS,
     MAX_EVENT_OUTPUTS,
@@ -679,6 +680,17 @@ export function sphereSource(options: { center: Vec3; radiusMm: number; spectrum
 }
 
 /** A flat disc emitting from its front face only, Lambertian: I(θ) = I₀ cos θ about `normal`. */
+/**
+ * A body's surface as a source: the body named `body` glows evenly over its
+ * whole surface (both faces of a sheet or printed wall, the outside of a
+ * solid), Lambertian, with the given spectrum and power. The body keeps its
+ * material for light that comes back to it; with an absorber it simply
+ * glows. Points are drawn area-uniform from a thin shell around the surface.
+ */
+export function emissiveBody(options: { body: string; spectrum: SpectrumSpec; power: PowerInput }): EmitterSpec {
+    return { kind: 'surface', body: options.body, spectrum: options.spectrum, power: toPower(options.power) };
+}
+
 export function lambertDisc(options: { center: Vec3; normal: Vec3; radiusMm: number; spectrum: SpectrumSpec; power: PowerInput }): EmitterSpec {
     return {
         kind: 'disc',
@@ -1078,9 +1090,20 @@ export function normalizeStudyWorld(input: unknown): LightWorld {
     if (unknown.length > 0) {
         throw new Error(`build() returned unknown keys: ${unknown.join(', ')} (expected bodies, emitters, sensors, trace).`);
     }
+    const bodies = normalizeBodies(world.bodies);
+    const emitters = normalizeEmitters(world.emitters);
+    const surfaces = emitters.filter((emitter): emitter is Extract<EmitterSpec, { kind: 'surface' }> => emitter.kind === 'surface');
+    if (surfaces.length > MAX_SURFACE_EMITTERS) {
+        throw new Error(`A world holds at most ${MAX_SURFACE_EMITTERS} emissive bodies (got ${surfaces.length}).`);
+    }
+    for (const surface of surfaces) {
+        if (!bodies.some((body) => body.id === surface.body)) {
+            throw new Error(`emissiveBody(): there is no body '${surface.body}'${bodies.length > 0 ? ` (bodies: ${bodies.map((body) => body.id).join(', ')})` : ''}.`);
+        }
+    }
     return {
-        bodies: normalizeBodies(world.bodies),
-        emitters: normalizeEmitters(world.emitters),
+        bodies,
+        emitters,
         sensors: normalizeSensors(world.sensors),
         trace: normalizeTrace(world.trace),
     };
@@ -1235,7 +1258,7 @@ function normalizeBodyMaterial(material: BodyMaterial | undefined, label: string
 
 function normalizeEmitters(emitters: EmitterSpec[] | undefined): EmitterSpec[] {
     if (!Array.isArray(emitters) || emitters.length < 1 || emitters.length > MAX_EMITTERS) {
-        throw new Error(`build() must return emitters: one to ${MAX_EMITTERS} of filament.straight(), filament.helix(), led.die(), led.grid() (spread it), lambertDisc() or sphereSource().`);
+        throw new Error(`build() must return emitters: one to ${MAX_EMITTERS} of filament.straight(), filament.helix(), filament.arc(), led.die(), led.grid() (spread it), lambertDisc(), sphereSource() or emissiveBody().`);
     }
     return emitters.map((emitter, index) => {
         try {
@@ -1249,10 +1272,16 @@ function normalizeEmitters(emitters: EmitterSpec[] | undefined): EmitterSpec[] {
 
 function normalizeEmitter(emitter: EmitterSpec | undefined): EmitterSpec {
     if (!emitter || typeof emitter !== 'object') {
-        throw new Error('Each emitter must come from filament.straight(), filament.helix(), led.die(), lambertDisc() or sphereSource().');
+        throw new Error('Each emitter must come from filament.straight(), filament.helix(), filament.arc(), led.die(), lambertDisc(), sphereSource() or emissiveBody().');
     }
     const spectrum = normalizeSpectrum(emitter.spectrum);
     const power = normalizePower(emitter.power);
+    if (emitter.kind === 'surface') {
+        if (typeof emitter.body !== 'string' || !emitter.body.trim()) {
+            throw new Error('emissiveBody() needs the id of a body.');
+        }
+        return { kind: 'surface', body: emitter.body, spectrum, power };
+    }
     requireRange(emitter.radiusMm, 1e-4, 1e4, 'emitter radius');
     if (emitter.kind === 'tube') {
         requireVec(emitter.a, 'filament from');

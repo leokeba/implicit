@@ -56,6 +56,12 @@ const int OPT_COIL_STEPS = 160;
 #define OPT_MAX_PLANES 6
 #define OPT_MAX_EMITTERS 16
 #define OPT_MAX_MATERIALS 16
+// Emissive bodies: the cell list's texture width, and the shell points a
+// launch may try before it gives up (counted as lost).
+#define OPT_SURFACE_CELL_WIDTH 1024
+#define OPT_SURFACE_TRIES 256
+// The cell pass writes one cell per texel of a target this wide.
+#define OPT_CELL_PASS_WIDTH 512
 
 uniform int uOptSeed;
 uniform int uOptLaunchQuota;    // photons each slot launches in the run
@@ -76,7 +82,20 @@ uniform int uOptEmitterCount;
 uniform vec4 uOptEmitterA[OPT_MAX_EMITTERS];     // xyz: tube or coil axis start, sphere / disc / arc centre; w: wire, sphere or disc radius
 uniform vec4 uOptEmitterB[OPT_MAX_EMITTERS];     // xyz: tube or coil axis end, arc start direction; w: coil or arc, radius of the wire's centreline
 uniform vec4 uOptEmitterN[OPT_MAX_EMITTERS];     // xyz: disc front, arc sweep direction; w: coil, axial advance per turn; arc, sweep (rad)
-uniform vec4 uOptEmitterInfo[OPT_MAX_EMITTERS];  // x: kind (0 tube, 1 sphere, 2 disc, 3 coil, 4 arc); y: cumulative share of the flux
+uniform vec4 uOptEmitterInfo[OPT_MAX_EMITTERS];  // x: kind (0 tube, 1 sphere, 2 disc, 3 coil, 4 arc, 5 body surface); y: cumulative share of the flux
+// A body surface (kind 5) packs A: its cell grid's origin (body-local mm) and
+// cell size; B: the grid's cells per axis and the shell half-width ε; N: the
+// first entry and count of its cells in uOptSurfaceCells, and the body.
+uniform sampler2D uOptSurfaceCells;               // R32F, OPT_SURFACE_CELL_WIDTH wide: cell indices, every emissive body's in turn
+
+// The cell pass (uOptCellPass = 1) marks which cells of one body's grid can
+// hold shell points, instead of tracing.
+uniform int uOptCellPass;
+uniform int uOptCellBody;
+uniform vec3 uOptCellOrigin;
+uniform float uOptCellSize;
+uniform vec3 uOptCellDims;
+uniform float uOptCellEps;
 
 uniform int uOptPlaneCount;
 uniform int uOptPlaneSensor[OPT_MAX_PLANES];  // index in the world's sensors
@@ -535,24 +554,30 @@ void optEmitArc(int e, out vec3 origin, out vec3 normal) {
     normal = n;
 }
 
-// Samples a point on emitter e, area-uniform, and its outward normal.
-void optEmit(int e, out vec3 origin, out vec3 normal) {
+bool optEmitSurface(int e, out vec3 origin, out vec3 normal);
+
+// Samples a point on emitter e, area-uniform, and its outward normal; false
+// when a body surface found no point (the photon is counted as lost).
+bool optEmit(int e, out vec3 origin, out vec3 normal) {
     int kind = optEmitterKind(e);
     vec3 a = uOptEmitterA[e].xyz;
     float radius = uOptEmitterA[e].w;
+    if (kind == 5) {
+        return optEmitSurface(e, origin, normal);
+    }
     if (kind == 3) {
         optEmitCoil(e, origin, normal);
-        return;
+        return true;
     }
     if (kind == 4) {
         optEmitArc(e, origin, normal);
-        return;
+        return true;
     }
     if (kind == 1) {
         vec3 n = optSphereDirection();
         origin = a + n * radius;
         normal = n;
-        return;
+        return true;
     }
     if (kind == 2) {
         // Area-uniform on the disc, Lambertian about its front normal.
@@ -563,7 +588,7 @@ void optEmit(int e, out vec3 origin, out vec3 normal) {
         float r = radius * sqrt(optRandom());
         float phi = 2.0 * OPT_PI * optRandom();
         origin = a + (t * cos(phi) + b * sin(phi)) * r;
-        return;
+        return true;
     }
     // Tube side, area-uniform; the end caps are negligible for a wire.
     vec3 axis = uOptEmitterB[e].xyz - a;
@@ -576,6 +601,7 @@ void optEmit(int e, out vec3 origin, out vec3 normal) {
     vec3 n = t * cos(phi) + b * sin(phi);
     origin = a + axis * along + n * radius;
     normal = n;
+    return true;
 }
 
 // --- Analytic intersections --------------------------------------------------
@@ -643,6 +669,10 @@ vec2 optFarFieldUv(vec3 rd) {
 
 float optEmitterHit(int e, vec3 ro, vec3 rd) {
     int kind = optEmitterKind(e);
+    if (kind == 5) {
+        // A body surface: the body march finds it.
+        return OPT_INF;
+    }
     vec3 ea = uOptEmitterA[e].xyz;
     float radius = uOptEmitterA[e].w;
     if (kind == 3) {
@@ -891,6 +921,92 @@ vec3 optBodyNormal(int i, vec3 p) {
         k.yxy * optBodyField(i, p + k.yxy * h) +
         k.xxx * optBodyField(i, p + k.xxx * h));
 }
+
+// The gradient of body i's field at local point q (mm), not normalized.
+vec3 optBodyLocalGradient(int i, vec3 q) {
+    const float h = 0.002;
+    const vec2 k = vec2(1.0, -1.0);
+    return (k.xyy * optBodyLocalField(i, q + k.xyy * h) +
+        k.yyx * optBodyLocalField(i, q + k.yyx * h) +
+        k.yxy * optBodyLocalField(i, q + k.yxy * h) +
+        k.xxx * optBodyLocalField(i, q + k.xxx * h)) / (4.0 * h);
+}
+
+// A local point (mm) or direction of body i in the world.
+vec3 optBodyWorld(int i, vec3 q) {
+    return uOptBodyRow0[i] * q.x + uOptBodyRow1[i] * q.y + uOptBodyRow2[i] * q.z + uOptBodyTranslate[i];
+}
+
+vec3 optBodyWorldDirection(int i, vec3 v) {
+    return uOptBodyRow0[i] * v.x + uOptBodyRow1[i] * v.y + uOptBodyRow2[i] * v.z;
+}
+
+// --- Emissive bodies --------------------------------------------------------------
+// A point drawn uniformly from the shell |f| / |∇f| < ε around the surface
+// and moved onto it along the gradient is area-uniform on the surface: for a
+// distance field the shell is 2ε thick everywhere, and the curvature's first
+// order cancels between its two sides. The shell is drawn from by rejection,
+// in the cells of a grid over the body's box that can hold shell points (the
+// cell pass, below), each cell as likely as any other.
+
+bool optEmitSurface(int e, out vec3 origin, out vec3 normal) {
+    origin = vec3(0.0);
+    normal = vec3(0.0, 1.0, 0.0);
+    vec3 cellOrigin = uOptEmitterA[e].xyz;
+    float size = uOptEmitterA[e].w;
+    ivec3 dims = ivec3(uOptEmitterB[e].xyz + 0.5);
+    float eps = uOptEmitterB[e].w;
+    int start = int(uOptEmitterN[e].x + 0.5);
+    int count = int(uOptEmitterN[e].y + 0.5);
+    int body = int(uOptEmitterN[e].z + 0.5);
+    // |∇f| is at most the body's Lipschitz bound L, so |f| > ε L is outside the shell.
+    float reach = eps / uOptStepScale[body];
+    for (int i = 0; i < OPT_SURFACE_TRIES; i++) {
+        int k = start + min(int(optRandom() * float(count)), count - 1);
+        int cell = int(texelFetch(uOptSurfaceCells, ivec2(k % OPT_SURFACE_CELL_WIDTH, k / OPT_SURFACE_CELL_WIDTH), 0).r + 0.5);
+        ivec3 c = ivec3(cell % dims.x, (cell / dims.x) % dims.y, cell / (dims.x * dims.y));
+        vec3 q = cellOrigin + (vec3(c) + vec3(optRandom(), optRandom(), optRandom())) * size;
+        float f = optBodyLocalField(body, q);
+        if (abs(f) > reach) {
+            continue;
+        }
+        vec3 g = optBodyLocalGradient(body, q);
+        float slope = length(g);
+        if (slope <= 1e-6 || abs(f) >= eps * slope) {
+            continue;
+        }
+        vec3 surface = q - g * (f / (slope * slope));
+        vec3 n = normalize(optBodyLocalGradient(body, surface));
+        normal = normalize(optBodyWorldDirection(body, n));
+        // Just off the surface, so the photon's first march leaves it.
+        origin = optBodyWorld(body, surface) + normal * (4.0 * OPT_HIT_EPS);
+        return true;
+    }
+    return false;
+}
+
+// One cell of body uOptCellBody's grid: 1 when the shell can reach into it,
+// the cell's centre being within its half-diagonal plus ε of the surface.
+float optCellActive(int index) {
+    ivec3 dims = ivec3(uOptCellDims + 0.5);
+    if (index >= dims.x * dims.y * dims.z) {
+        return 0.0;
+    }
+    ivec3 c = ivec3(index % dims.x, (index / dims.x) % dims.y, index / (dims.x * dims.y));
+    vec3 centre = uOptCellOrigin + (vec3(c) + 0.5) * uOptCellSize;
+    float distanceBound = abs(optBodyLocalField(uOptCellBody, centre)) * uOptStepScale[uOptCellBody];
+    return distanceBound <= 0.5 * sqrt(3.0) * uOptCellSize + uOptCellEps ? 1.0 : 0.0;
+}
+#else
+bool optEmitSurface(int e, out vec3 origin, out vec3 normal) {
+    origin = vec3(0.0);
+    normal = vec3(0.0, 1.0, 0.0);
+    return false;
+}
+
+float optCellActive(int index) {
+    return 0.0;
+}
 #endif
 
 // Returns the hit distance and the body hit, OPT_INF when no body is hit
@@ -1037,6 +1153,10 @@ void optCameraFromSurface(int material, vec3 p, vec3 n, vec3 rd) {
 
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
+    if (uOptCellPass == 1) {
+        outStateA = vec4(optCellActive(texel.y * OPT_CELL_PASS_WIDTH + texel.x), 0.0, 0.0, 0.0);
+        return;
+    }
     uint photon = uint(texel.y * uOptGridWidth + texel.x);
     optClearEvents();
 
@@ -1058,7 +1178,10 @@ void main() {
         int source = optPickEmitter();
         lambda = optSampleWavelength(source);
         vec3 normal;
-        optEmit(source, ro, normal);
+        if (!optEmit(source, ro, normal)) {
+            optEnd(vec2(0.0), OPT_EVENT_LOST, -1, lambda);
+            return;
+        }
         rd = optEmitDirection(ro, normal);
         convexSource = optEmitterKind(source) >= 3 ? -1 : source;
         first = 0;

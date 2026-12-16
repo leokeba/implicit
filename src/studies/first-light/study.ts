@@ -1,11 +1,11 @@
-import { absorber, defineStudy, farField, filament, followedScene, glossy, lambert, led, mirror, plane, planck, slice, sphereSource, type EmitterSpec, type SensorSpec, type Vec3 } from 'implicit/study';
+import { absorber, defineStudy, emissiveBody, farField, filament, followedScene, glossy, lambert, led, mirror, plane, planck, slice, sphereSource, whiteLed, type EmitterSpec, type SensorSpec, type Vec3 } from 'implicit/study';
 
 // The brief's light-trap benchmark with the scene workbench supplying the
 // enclosure: one source inside (or near) the followed scene, one receiver
 // plane at a distance from the source, and the far field around it all.
 export default defineStudy({
     title: 'First light',
-    description: 'A straight, coiled or bent filament, small sphere, LED die or LED grid placed relative to the open scene, one receiver plane, the far-field intensity distribution, and optionally a cross-section through the source.',
+    description: 'A straight, coiled or bent filament, small sphere, LED die or LED grid placed relative to the open scene (or the scene itself glowing), one receiver plane, the far-field intensity distribution, and optionally a cross-section through the source.',
 
     params: {
         bodyForm: { default: 0, options: ['Printed wall', 'Solid', 'Nothing'], label: 'Scene as', section: 'Body', description: 'Printed wall: the vase-mode bead around the surface, clipped to the print height, plus solid bottom layers if any.' },
@@ -13,7 +13,7 @@ export default defineStudy({
         reflectance: { default: 0.8, min: 0, max: 1, step: 0.01, label: 'Reflectance', section: 'Body', description: 'Used by the diffuse, mirror and glossy materials.' },
         glossSpreadDeg: { default: 10, min: 0.5, max: 60, step: 0.5, unit: '°', label: 'Gloss spread', section: 'Body', description: 'Glossy: how far from the mirror direction the reflection falls to half.' },
 
-        sourceKind: { default: 0, options: ['Straight filament', 'Small sphere', 'LED die', 'Coiled filament', 'Bent filament', 'LED grid'], label: 'Source', section: 'Source' },
+        sourceKind: { default: 0, options: ['Straight filament', 'Small sphere', 'LED die', 'Coiled filament', 'Bent filament', 'LED grid', 'The scene glows'], label: 'Source', section: 'Source', description: 'The scene glows: its surface emits evenly, with the LED\'s spectrum and flux (both faces of a printed wall).' },
         sourceX: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset X', section: 'Source', description: 'From the centre of the scene bounds.' },
         sourceY: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset Y', section: 'Source' },
         sourceZ: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset Z', section: 'Source' },
@@ -30,7 +30,7 @@ export default defineStudy({
         ledFacing: { default: 0, options: ['Down', 'Up', 'Sideways (+X)'], label: 'LED faces', section: 'LED' },
         ledDiameterMm: { default: 2, min: 0.2, max: 30, step: 0.1, unit: 'mm', label: 'Die Ø', section: 'LED' },
         ledCct: { default: 2700, min: 2200, max: 6500, step: 100, unit: 'K', label: 'CCT', section: 'LED' },
-        ledLumens: { default: 800, min: 1, max: 20000, step: 10, unit: 'lm', label: 'Luminous flux', section: 'LED', description: 'For a grid, the whole grid\'s.' },
+        ledLumens: { default: 800, min: 1, max: 20000, step: 10, unit: 'lm', label: 'Luminous flux', section: 'LED', description: 'For a grid, the whole grid\'s; for a glowing scene, its whole surface\'s.' },
         ledGridCount: { default: 3, min: 1, max: 4, step: 1, label: 'Grid dies per side', section: 'LED' },
         ledPitchMm: { default: 6, min: 0.5, max: 100, step: 0.5, unit: 'mm', label: 'Grid pitch', section: 'LED' },
 
@@ -87,6 +87,8 @@ export default defineStudy({
                     return [filament.helix({ from, to, coilDiameterMm: params.coilDiameterMm, pitchMm: params.coilPitchMm, ...wire })];
                 case 4:
                     return [filament.arc({ from, through: [source[0] + bend[0], source[1] + bend[1], source[2] + bend[2]], to, ...wire })];
+                case 6:
+                    return [emissiveBody({ body: 'scene', spectrum: whiteLed(params.ledCct), power: ledPower })];
                 case 5:
                     return led.grid({ center: source, normal: facing, count: [params.ledGridCount, params.ledGridCount], pitchMm: params.ledPitchMm, diameterMm: params.ledDiameterMm, cct: params.ledCct, power: ledPower });
                 default:
