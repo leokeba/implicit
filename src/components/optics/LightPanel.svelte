@@ -60,6 +60,8 @@
     const selectedReadout = $derived(worldReadout?.sensors.find((sensor) => sensor.id === view?.selectedSensorId) ?? null);
     const readout = $derived(selectedReadout?.kind === 'plane' ? selectedReadout : null);
     const farReadout = $derived(selectedReadout?.kind === 'farField' ? selectedReadout : null);
+    const cameraView = $derived(selectedReadout?.kind === 'camera' ? selectedReadout : null);
+    let cameraHover = $state<{ u: number; v: number; luminance: number; error: number } | null>(null);
     const planeSpec = $derived(selectedSensor?.kind === 'plane' ? selectedSensor : null);
     // What a plane's bins hold: illuminance, or for a fluence slice the fluence rate (also lm/m²).
     const quantity = $derived(planeSpec?.mode === 'fluence' ? 'Fluence rate' : 'Illuminance');
@@ -183,6 +185,31 @@
         }
     }
 
+    function handleCameraPointer(event: PointerEvent): void {
+        const canvas = mapCanvas;
+        const current = cameraView;
+        if (!canvas || !current) {
+            cameraHover = null;
+            return;
+        }
+        const rect = canvas.getBoundingClientRect();
+        const u = Math.floor(((event.clientX - rect.left) / rect.width) * current.width);
+        const v = current.height - 1 - Math.floor(((event.clientY - rect.top) / rect.height) * current.height);
+        if (u < 0 || v < 0 || u >= current.width || v >= current.height) {
+            cameraHover = null;
+            return;
+        }
+        const pixel = v * current.width + u;
+        cameraHover = { u, v, luminance: current.luminance[pixel], error: current.relativeError[pixel] };
+    }
+
+    function formatNits(value: number): string {
+        if (!Number.isFinite(value)) {
+            return '–';
+        }
+        return value >= 1000 ? `${(value / 1000).toPrecision(3)} kcd/m²` : `${value.toPrecision(3)} cd/m²`;
+    }
+
     function handleMapPointer(event: PointerEvent): void {
         const canvas = mapCanvas;
         const current = readout;
@@ -261,7 +288,8 @@
     /** The receiver map as drawn, each bin scaled up to whole pixels at least 1024 wide. */
     function exportPng(): void {
         const source = mapCanvas;
-        if (!source || !readout || !view) {
+        const shown = readout ?? cameraView;
+        if (!source || !shown || !view) {
             return;
         }
         const factor = Math.max(1, Math.ceil(1024 / Math.max(source.width, source.height)));
@@ -272,9 +300,12 @@
         if (!context) {
             return;
         }
-        context.imageSmoothingEnabled = false;
+        // A camera picture scales smoothly; a map keeps its bins.
+        context.imageSmoothingEnabled = shown.kind === 'camera';
         context.drawImage(source, 0, 0, canvas.width, canvas.height);
-        const name = `light-${view.studyId ?? 'study'}-${readout.id}-${view.scale}-max${readout.scaleLux.toPrecision(3)}lx.png`;
+        const name = shown.kind === 'camera'
+            ? `light-${view.studyId ?? 'study'}-${shown.id}-${view.exposureEv >= 0 ? '+' : ''}${view.exposureEv}ev.png`
+            : `light-${view.studyId ?? 'study'}-${shown.id}-${view.scale}-max${shown.scaleLux.toPrecision(3)}lx.png`;
         canvas.toBlob((blob) => {
             if (blob) {
                 downloadBlob(name, blob);
@@ -435,7 +466,7 @@
                 <button class="action-button action-button-secondary" type="button" onclick={() => exportPhotometry('ies')} title="The far field as IES LM-63-2002 photometry">IES</button>
                 <button class="action-button action-button-secondary" type="button" onclick={() => exportPhotometry('ldt')} title="The far field as EULUMDAT photometry">LDT</button>
             {:else}
-                <button class="action-button action-button-secondary" type="button" onclick={exportPng} disabled={!readout} title="The receiver map, as shown">Download PNG</button>
+                <button class="action-button action-button-secondary" type="button" onclick={exportPng} disabled={!readout && !cameraView} title={cameraView ? 'The camera picture, as exposed' : 'The receiver map, as shown'}>Download PNG</button>
             {/if}
         </div>
 
@@ -574,12 +605,24 @@
             </section>
         {/if}
 
-        {#if view.sensors.length > 1}
-            <div class="segmented" role="group" aria-label="Sensor">
-                {#each view.sensors as sensor}
-                    <button type="button" aria-pressed={sensor.id === view.selectedSensorId} onclick={() => session.selectSensor(sensor.id)}>{sensor.id}</button>
-                {/each}
-            </div>
+        <div class="light-sensor-row">
+            {#if view.sensors.length > 1}
+                <div class="segmented" role="group" aria-label="Sensor">
+                    {#each view.sensors as sensor}
+                        <button type="button" aria-pressed={sensor.id === view.selectedSensorId} onclick={() => session.selectSensor(sensor.id)}>{sensor.id}</button>
+                    {/each}
+                </div>
+            {/if}
+            <button
+                class="action-button action-button-secondary"
+                type="button"
+                aria-pressed={view.viewCamera}
+                onclick={() => session.setViewCamera(!view?.viewCamera)}
+                title="A camera following the viewport (sensor 'view'): the scene as the light leaves it, from where you look. Moving the view restarts the run."
+            >{view.viewCamera ? 'Stop viewing' : 'See from the viewport'}</button>
+        </div>
+        {#if view.viewCamera}
+            <p class="group-caption">Camera 'view' follows the viewport and replaces any camera the study declares, so checks reading that camera fail until you stop viewing.</p>
         {/if}
 
         {#if farReadout}
@@ -608,6 +651,34 @@
                 <h3>Far-field intensity</h3>
                 <FarFieldPolar readout={farReadout} />
                 <p class="group-caption">Intensity of the light leaving the world bounds, which act as the luminaire: γ 0° points down (−Y), C0 along +X, C90 along +Z.</p>
+            </section>
+        {:else if cameraView}
+            <section class="inspector-group">
+                <h3>Camera</h3>
+                <div class="light-map-frame">
+                    <canvas
+                        class="light-map light-camera"
+                        style={`aspect-ratio: ${cameraView.width} / ${cameraView.height}`}
+                        bind:this={mapCanvas}
+                        width="1"
+                        height="1"
+                        onpointermove={handleCameraPointer}
+                        onpointerleave={() => { cameraHover = null; }}
+                    ></canvas>
+                </div>
+                <label class="light-exposure">
+                    <span>Exposure</span>
+                    <input type="range" min="-6" max="6" step="0.5" value={view.exposureEv} oninput={(event) => session.setExposure(Number(event.currentTarget.value))} />
+                    <span>{view.exposureEv >= 0 ? '+' : ''}{view.exposureEv} EV</span>
+                </label>
+                <p class="group-caption light-hover">
+                    {#if cameraHover}
+                        Pixel ({cameraHover.u}, {cameraHover.v}): {formatNits(cameraHover.luminance)}{Number.isFinite(cameraHover.error) ? ` ± ${(cameraHover.error * 100).toFixed(1)} %` : ''}
+                    {:else}
+                        Point at the picture to read a pixel's luminance. White at 0 EV: {formatNits(cameraView.scaleLuminance)} (the 99th percentile); brightest pixel {formatNits(cameraView.maxLuminance)}.
+                    {/if}
+                </p>
+                <p class="group-caption">Light traced to a pinhole: each emission point and each diffuse or glossy hit with a clear line to the camera adds its light to the pixel it falls in. Mirrors stay dark and sensors do not show. Colours are sRGB with no white balance, so warm sources look warm.</p>
             </section>
         {:else}
             <section class="inspector-group">
@@ -823,6 +894,9 @@
                 </table>
                 <p class="group-caption">
                     {worldReadout.bookkeepingCloses ? 'Every photon is accounted for.' : 'Bookkeeping does not close: some photons are missing from the counters.'}
+                    {#if worldReadout.cameraEvents > 0}
+                        The camera saw {formatCount(worldReadout.cameraEvents)} points.
+                    {/if}
                     {#if worldReadout.inFlight > 0}
                         {formatCount(worldReadout.inFlight)} photons are still in flight; their later events are still to come.
                     {/if}

@@ -11,8 +11,11 @@
 
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import {
+    cameraBlock,
     farFieldBand,
     planeCentreAverage,
+    type CameraBlock,
+    type CameraReadout,
     type FarFieldBand,
     type FarFieldReadout,
     type PlaneReadout,
@@ -21,15 +24,18 @@ import {
 import { lineProfile, type LineProfile, type PlanePointMm } from '../sensors/profile';
 import type { EmissionSummary } from '../world/emission';
 import {
+    eventOutputsNeeded,
     glossExponent,
     MAX_BODIES,
     MAX_EMITTERS,
     MAX_PLANE_SENSORS,
     MAX_SENSOR_BINS,
+    MAX_EVENT_OUTPUTS,
     MAX_SLICES,
     type BodyMaterial,
     type BodySpec,
     type BodyTransform,
+    type CameraSensorSpec,
     type EmitterSpec,
     type FarFieldSensorSpec,
     type LightWorld,
@@ -44,7 +50,7 @@ import {
 import { clampStudyParam, type StudyParamSpec } from './params';
 
 export type { Vec3, GeometryBounds } from '../geometry/contract';
-export type { FarFieldBand, FarFieldReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
+export type { CameraBlock, CameraReadout, FarFieldBand, FarFieldReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
 export type { EmissionSummary } from '../world/emission';
 export { glossExponent };
 export type { LineProfile, LineProfileSample, PlanePointMm } from '../sensors/profile';
@@ -52,6 +58,7 @@ export type {
     BodyMaterial,
     BodySpec,
     BodyTransform,
+    CameraSensorSpec,
     EmitterSpec,
     FarFieldSensorSpec,
     LightWorld,
@@ -109,7 +116,11 @@ export interface StudyWorldInput {
      * chosen in proportion to its in-band flux.
      */
     emitters: EmitterSpec[];
-    /** Up to six plane() and slice() sensors (at most four slices) and at most one farField(), with distinct ids. */
+    /**
+     * Up to six plane() and slice() sensors (at most four slices), at most
+     * one farField() and at most one camera(), with distinct ids. A camera
+     * takes the room of two slices.
+     */
     sensors: SensorSpec[];
     trace?: Partial<TraceSettings>;
 }
@@ -724,6 +735,29 @@ export function farField(options: { id?: string; gammaBins?: number; cBins?: num
     };
 }
 
+/**
+ * A pinhole camera at `position` looking at `target`, seeing the world lit
+ * by light tracing: each pixel holds the mean luminance (cd/m²) and colour
+ * over its solid angle. `fovDeg` is the vertical field of view; `up` (+Y by
+ * default) only orients the picture. Mirrors stay dark: a pinhole cannot be
+ * reached through a perfect mirror. Sensors do not show.
+ */
+export function camera(options: { id?: string; position: Vec3; target: Vec3; up?: Vec3; fovDeg?: number; resolution?: [number, number] }): CameraSensorSpec {
+    const forward = normalize([0, 1, 2].map((axis) => options.target[axis] - options.position[axis]) as Vec3, 'camera direction (target − position)');
+    const right = normalize(cross(forward, options.up ?? [0, 1, 0]), 'camera right (is up parallel to the view?)');
+    const resolution = options.resolution ?? [320, 240];
+    return {
+        kind: 'camera',
+        id: options.id ?? 'camera',
+        position: [...options.position],
+        forward,
+        right,
+        up: cross(right, forward),
+        fovDeg: options.fovDeg ?? 40,
+        resolution: [Math.round(resolution[0]), Math.round(resolution[1])],
+    };
+}
+
 // --- Reading results in checks() -----------------------------------------------------
 
 export function planeSensor(world: LightWorld, id: string): PlaneSensorSpec {
@@ -738,6 +772,22 @@ export function planeReadout(readout: WorldReadout, id: string): PlaneReadout {
     const sensor = readout.sensors.find((candidate) => candidate.id === id);
     if (!sensor || sensor.kind !== 'plane') {
         throw new Error(`The readout has no plane sensor '${id}'.`);
+    }
+    return sensor;
+}
+
+export function cameraSensor(world: LightWorld, id = 'camera'): CameraSensorSpec {
+    const sensor = world.sensors.find((candidate) => candidate.id === id);
+    if (!sensor || sensor.kind !== 'camera') {
+        throw new Error(`The world has no camera '${id}'.`);
+    }
+    return sensor;
+}
+
+export function cameraReadout(readout: WorldReadout, id = 'camera'): CameraReadout {
+    const sensor = readout.sensors.find((candidate) => candidate.id === id);
+    if (!sensor || sensor.kind !== 'camera') {
+        throw new Error(`The readout has no camera '${id}'.`);
     }
     return sensor;
 }
@@ -768,6 +818,10 @@ export interface EdgeWidth {
 }
 
 export const measure = {
+    /** Mean luminance (cd/m²) over the `size` × `size` pixels whose lower left is pixel (u, v), with its standard error. */
+    cameraBlock(readout: CameraReadout, u: number, v: number, size: number): CameraBlock {
+        return cameraBlock(readout, u, v, size);
+    },
     /**
      * Mean intensity (cd) and flux over the γ rows wholly inside
      * [gamma0Deg, gamma1Deg], all C, with standard errors. The returned band
@@ -857,6 +911,30 @@ export const measure = {
 // --- Reference formulas for checks -------------------------------------------------
 
 export const analytic = {
+    /**
+     * Where a point falls in a camera's picture, in pixels from its lower
+     * left corner (fractional), or null behind the camera.
+     */
+    cameraPixel(sensor: CameraSensorSpec, point: Vec3): [number, number] | null {
+        const q = [0, 1, 2].map((axis) => point[axis] - sensor.position[axis]) as Vec3;
+        const z = dot3(q, sensor.forward);
+        if (z <= 0) {
+            return null;
+        }
+        const [width, height] = sensor.resolution;
+        const tanV = Math.tan((sensor.fovDeg * Math.PI) / 360);
+        const tanU = (tanV * width) / height;
+        return [((dot3(q, sensor.right) / (z * tanU)) * 0.5 + 0.5) * width, ((dot3(q, sensor.up) / (z * tanV)) * 0.5 + 0.5) * height];
+    },
+    /** The unit direction from a camera through the point (u, v) of its picture, in pixels from the lower left. */
+    cameraRay(sensor: CameraSensorSpec, u: number, v: number): Vec3 {
+        const [width, height] = sensor.resolution;
+        const tanV = Math.tan((sensor.fovDeg * Math.PI) / 360);
+        const tanU = (tanV * width) / height;
+        const x = ((2 * u) / width - 1) * tanU;
+        const y = ((2 * v) / height - 1) * tanV;
+        return normalize([0, 1, 2].map((axis) => sensor.forward[axis] + sensor.right[axis] * x + sensor.up[axis] * y) as Vec3, 'camera ray');
+    },
     /**
      * The average over the readout's centre bins of a quantity depending on
      * the distance r (mm) from the plane's centre, each bin sampled 4 × 4:
@@ -1197,6 +1275,7 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
     let planes = 0;
     let slices = 0;
     let farFields = 0;
+    let cameras = 0;
     const normalized = sensors.map((sensor) => {
         if (!sensor || typeof sensor !== 'object' || typeof sensor.id !== 'string' || !sensor.id) {
             throw new Error('Each sensor needs an id; build them with plane() or farField().');
@@ -1216,6 +1295,10 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
             requireRange(sensor.cBins, 1, 720, `far field '${sensor.id}' cBins`);
             return { ...sensor, gammaBins: Math.round(sensor.gammaBins), cBins: Math.round(sensor.cBins) };
         }
+        if (sensor.kind === 'camera') {
+            cameras += 1;
+            return normalizeCamera(sensor);
+        }
         throw new Error(`Unknown sensor kind '${String((sensor as { kind?: unknown }).kind)}'.`);
     });
     if (planes > MAX_PLANE_SENSORS) {
@@ -1227,7 +1310,34 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
     if (farFields > 1) {
         throw new Error('A world holds at most one far-field sensor.');
     }
+    if (cameras > 1) {
+        throw new Error('A world holds at most one camera.');
+    }
+    if (eventOutputsNeeded(normalized) > MAX_EVENT_OUTPUTS) {
+        throw new Error(`A camera takes the room of two slices: with one, a world holds at most ${MAX_SLICES - 2} slices.`);
+    }
     return normalized;
+}
+
+function normalizeCamera(sensor: CameraSensorSpec): CameraSensorSpec {
+    const label = `camera '${sensor.id}'`;
+    requireVec(sensor.position, `${label} position`);
+    const forward = normalize(sensor.forward, `${label} forward`);
+    const right = normalize(sensor.right, `${label} right`);
+    const up = normalize(sensor.up, `${label} up`);
+    if (Math.abs(dot3(forward, right)) > 1e-3 || Math.abs(dot3(forward, up)) > 1e-3 || Math.abs(dot3(right, up)) > 1e-3) {
+        throw new Error(`${label} axes must be orthogonal; build it with camera().`);
+    }
+    requireRange(sensor.fovDeg, 1, 170, `${label} fovDeg`);
+    requireRange(sensor.resolution?.[0], 8, MAX_SENSOR_BINS, `${label} resolution (width)`);
+    requireRange(sensor.resolution?.[1], 8, MAX_SENSOR_BINS, `${label} resolution (height)`);
+    return {
+        ...sensor,
+        forward,
+        right,
+        up,
+        resolution: [Math.round(sensor.resolution[0]), Math.round(sensor.resolution[1])],
+    };
 }
 
 function normalizePlane(sensor: PlaneSensorSpec): PlaneSensorSpec {

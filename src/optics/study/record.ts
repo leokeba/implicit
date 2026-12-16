@@ -69,7 +69,10 @@ export function runFigures(source: FigureSource): RecordFigure[] {
     return [
         ...source.results.map((result) => ({ label: result.label, value: result.value, sigma: result.sigma, unit: result.unit })),
         ...source.checks.map((check) => ({ label: `Check: ${check.label}`, value: check.measured, sigma: check.sigma, unit: check.unit })),
-        ...readout.sensors.map((sensor) => ({ label: `Flux on ${sensor.id}`, value: sensor.lumens, sigma: sensor.lumensSigma, unit: 'lm' })),
+        // A camera's pixels hold luminance, not flux.
+        ...readout.sensors.flatMap((sensor) => sensor.kind === 'camera'
+            ? []
+            : [{ label: `Flux on ${sensor.id}`, value: sensor.lumens, sigma: sensor.lumensSigma, unit: 'lm' }]),
         ...readout.events.map((share) => ({
             label: `Share: ${share.label}`,
             value: share.fraction * 100,

@@ -29,7 +29,7 @@ import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName } from '../world/compose';
-import { arcPoints, glossExponent, MAX_EMITTERS, type BodyMaterial, type EmitterSpec, type LightWorld, type PlaneSensorSpec } from '../world/types';
+import { arcPoints, eventOutputsNeeded, glossExponent, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type BodyMaterial, type EmitterSpec, type LightWorld, type PlaneSensorSpec } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -43,8 +43,6 @@ export const PHOTONS_PER_BATCH = PHOTON_GRID * PHOTON_GRID;
 
 /** Photon state targets per set (trace.frag.glsl outStateA, B, C). */
 const STATE_TARGETS = 3;
-/** Events one trace pass can write per photon, at most (trace.frag.glsl OPT_EVENT_OUTPUTS). */
-const MAX_EVENT_OUTPUTS = 5;
 
 export interface TraceFrame {
     world: LightWorld;
@@ -189,11 +187,6 @@ export class LightTracer {
         gl.bindVertexArray(null);
     }
 
-    /** Transparent planes (slices) one world can hold on this GPU: each pass must fit a segment's crossings and a terminal event. */
-    public get maxSlices(): number {
-        return this.eventOutputs - 1;
-    }
-
     public get isContextLost(): boolean {
         return this.gl.isContextLost();
     }
@@ -309,10 +302,9 @@ export class LightTracer {
         if (!this.traceProgram || !uniforms || !this.atlas || !this.atlasFbo || !layout) {
             return;
         }
-        // A pass fits one segment's crossings plus a terminal event, so it
+        // A pass fits a launch's camera event and one segment's events, so it
         // finishes at least one segment of every live photon.
-        const slices = frame.world.sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
-        const eventsUsed = Math.min(this.eventOutputs, slices + 1);
+        const eventsUsed = Math.min(this.eventOutputs, eventOutputsNeeded(frame.world.sensors));
 
         const splat = this.splatUniforms;
         gl.useProgram(this.splatProgram);
@@ -410,9 +402,23 @@ export class LightTracer {
 
         let planes = 0;
         let farField = -1;
+        let camera = -1;
         world.sensors.forEach((sensor, index) => {
             if (sensor.kind === 'farField') {
                 farField = index;
+                return;
+            }
+            if (sensor.kind === 'camera') {
+                camera = index;
+                const [width, height] = sensor.resolution;
+                const tanV = Math.tan((sensor.fovDeg * Math.PI) / 360);
+                const tanU = (tanV * width) / height;
+                uniforms.set3f('uOptCameraPos', ...sensor.position);
+                uniforms.set3f('uOptCameraForward', ...sensor.forward);
+                uniforms.set3f('uOptCameraRight', ...sensor.right);
+                uniforms.set3f('uOptCameraUp', ...sensor.up);
+                uniforms.set2f('uOptCameraTan', tanU, tanV);
+                uniforms.set1f('uOptCameraPixelArea', ((2 * tanU) / width) * ((2 * tanV) / height));
                 return;
             }
             uniforms.set1i(`uOptPlaneSensor[${planes}]`, index);
@@ -426,6 +432,7 @@ export class LightTracer {
         });
         uniforms.set1i('uOptPlaneCount', planes);
         uniforms.set1i('uOptFarFieldSensor', farField);
+        uniforms.set1i('uOptCameraSensor', camera);
 
         bodies.forEach((body, index) => {
             for (const [name, value] of Object.entries(body.uniforms)) {
@@ -550,7 +557,7 @@ export class LightTracer {
      * source over the viewport. `mmToScene` converts optics millimetres into
      * the viewport's scene units.
      */
-    public drawOverlay(camera: OverlayCamera, world: LightWorld, bodies: TraceBody[], mapPlane: PlaneSensorSpec | null, mmToScene: number): void {
+    public drawOverlay(camera: OverlayCamera, world: LightWorld, bodies: TraceBody[], mapPlane: PlaneSensorSpec | null, mmToScene: number, worldCenter: Vec3): void {
         const gl = this.gl;
         const width = this.canvas.width;
         const height = this.canvas.height;
@@ -596,6 +603,24 @@ export class LightTracer {
             }
         }
         const outlineCount = values.length / OVERLAY_FLOATS_PER_VERTEX - outlineStart;
+        // Cameras: a frustum reaching a third of the way to the world's centre (lines).
+        const frustumStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
+        for (const sensor of world.sensors) {
+            if (sensor.kind !== 'camera') {
+                continue;
+            }
+            const toCentre = Math.hypot(...[0, 1, 2].map((axis) => worldCenter[axis] - sensor.position[axis]));
+            const depth = Math.max(5, toCentre / 3);
+            const tanV = Math.tan((sensor.fovDeg * Math.PI) / 360);
+            const tanU = (tanV * sensor.resolution[0]) / sensor.resolution[1];
+            const apex = s(sensor.position);
+            const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([su, sv]) => s([0, 1, 2].map((axis) => sensor.position[axis]
+                + depth * (sensor.forward[axis] + sensor.right[axis] * su * tanU + sensor.up[axis] * sv * tanV)) as Vec3));
+            corners.forEach((corner, index) => {
+                values.push(...apex, 0, 0, ...corner, 0, 0, ...corner, 0, 0, ...corners[(index + 1) % 4], 0, 0);
+            });
+        }
+        const frustumCount = values.length / OVERLAY_FLOATS_PER_VERTEX - frustumStart;
         // Each emitter: its polyline (as line pairs), then all the glows (points).
         const emitterLines = world.emitters.map((emitter) => emitterPolyline(emitter).map(s));
         const lineStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
@@ -653,6 +678,10 @@ export class LightTracer {
         if (outlineCount > 0) {
             u.set4f('uColor', 0.55, 0.75, 1, 0.7);
             gl.drawArrays(gl.LINES, outlineStart, outlineCount);
+        }
+        if (frustumCount > 0) {
+            u.set4f('uColor', 0.92, 0.92, 0.92, 0.8);
+            gl.drawArrays(gl.LINES, frustumStart, frustumCount);
         }
         u.set4f('uColor', 1, 0.85, 0.45, 1);
         gl.drawArrays(gl.LINES, lineStart, lineCount);

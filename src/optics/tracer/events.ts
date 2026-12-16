@@ -17,7 +17,10 @@ export type EventKindKey = typeof EVENT_KINDS[number]['key'];
  */
 export const CROSSING_SLOT = 6;
 
-/** Width of the counter target; more than EVENT_KINDS.length and CROSSING_SLOT. */
+/** The counter slot of camera events (OPT_EVENT_CAMERA): not terminal either. */
+export const CAMERA_SLOT = 7;
+
+/** Width of the counter target; more than EVENT_KINDS.length, CROSSING_SLOT and CAMERA_SLOT. */
 export const EVENT_COUNTER_SLOTS = 8;
 /** Rows of the counter target; photon i counts in row i mod COUNTER_ROWS. */
 export const COUNTER_ROWS = 64;

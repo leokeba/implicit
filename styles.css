@@ -1636,6 +1636,28 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   cursor: crosshair;
 }
 
+.light-sensor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.light-camera {
+  aspect-ratio: auto;
+  image-rendering: auto;
+  cursor: default;
+}
+
+.light-exposure {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
 .light-profile-overlay {
   position: absolute;
   inset: 0;

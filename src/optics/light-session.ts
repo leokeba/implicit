@@ -21,6 +21,7 @@ import type {
 } from './geometry/contract';
 import { TallyAccumulator } from './sensors/accumulator';
 import { layoutAtlas } from './sensors/atlas';
+import { renderCameraImage } from './sensors/camera-image';
 import { renderFalseColour, type MapScale } from './sensors/false-colour';
 import { farFieldToEulumdat, farFieldToIes } from './sensors/photometry-files';
 import { readWorld, type PlaneReadout, type SensorReadout, type WorldReadout } from './sensors/readout';
@@ -33,7 +34,7 @@ import { LightTracer, PHOTONS_PER_BATCH, type OverlayCamera } from './tracer/lig
 import { bodiesBounds, resolveBodies, scaleBounds, type TraceBody } from './world/bodies';
 import { composeTraceFragmentSource, traceProgramKey } from './world/compose';
 import { emissionSpectrum, emissionSummary, spectrumKey, type EmissionSummary } from './world/emission';
-import type { BodyFormRequest, LightWorld, PlaneSensorSpec, SensorSpec } from './world/types';
+import { eventOutputsNeeded, type BodyFormRequest, type CameraSensorSpec, type LightWorld, type PlaneSensorSpec, type SensorSpec } from './world/types';
 
 export interface LightSessionHost {
     studies: StudyCatalog;
@@ -153,6 +154,10 @@ export interface LightSessionState {
     photonBudget: number;
     photonsPerSecond: number;
     scale: MapScale;
+    /** Camera pictures: stops above (+) or below (−) the exposure that makes the 99th-percentile luminance white. */
+    exposureEv: number;
+    /** Whether a camera following the viewport (sensor 'view') replaces the study's own. */
+    viewCamera: boolean;
     checks: CheckResult[];
     /** Set when the study's checks() threw; tracing goes on. */
     checksError: string | null;
@@ -187,6 +192,9 @@ const MAX_PASSES_PER_FRAME = 48;
 /** Submitted frames of trace work allowed in flight before backing off. */
 const MAX_FRAMES_IN_FLIGHT = 3;
 const DEFAULT_STUDY_ID = 'first-light';
+/** The camera following the viewport: its sensor id and the pixels along its longer side. */
+const VIEW_CAMERA_ID = 'view';
+const VIEW_CAMERA_PIXELS = 320;
 const STUDY_STORAGE_KEY = 'implicit.lightStudy.v1';
 
 export class LightSession {
@@ -229,6 +237,8 @@ export class LightSession {
     private paused = false;
     private pixels: Uint8ClampedArray | null = null;
     private overlayKey = '';
+    /** The view camera the current world was built with, to notice the viewport moving. */
+    private viewCameraKey = '';
 
     /** The batch's queue, the job it is on, and where to return afterwards. */
     private jobQueue: BatchJob[] = [];
@@ -254,6 +264,8 @@ export class LightSession {
             photonBudget: 0,
             photonsPerSecond: 0,
             scale: 'linear',
+            exposureEv: 0,
+            viewCamera: false,
             checks: [],
             checksError: null,
             results: [],
@@ -344,6 +356,20 @@ export class LightSession {
         storeStudyId(id);
         this.publish({ comparison: null });
         this.onCatalog(this.catalogEntries, id);
+    }
+
+    /**
+     * Adds a camera that follows the viewport (sensor 'view', replacing the
+     * study's camera if it has one): moving the viewport restarts the run.
+     * A session-only view, like a param override.
+     */
+    public setViewCamera(on: boolean): void {
+        if (on === this.state.viewCamera) {
+            return;
+        }
+        this.publish({ viewCamera: on, ...(on ? { selectedSensorId: VIEW_CAMERA_ID } : {}) });
+        this.viewCameraKey = '';
+        this.rebuild();
     }
 
     public selectSensor(id: string): void {
@@ -724,6 +750,11 @@ export class LightSession {
         this.refreshPixels();
     }
 
+    public setExposure(exposureEv: number): void {
+        this.publish({ exposureEv });
+        this.refreshPixels();
+    }
+
     public togglePause(): void {
         this.paused = !this.paused;
         this.publish({ status: this.currentStatus() });
@@ -735,12 +766,15 @@ export class LightSession {
     }
 
     /** The selected plane's map as RGBA8 pixels, row-major with v rows of u bins. */
+    /** The selected plane's false-colour map, or the selected camera's picture. */
     public mapPixels(): { pixels: Uint8ClampedArray; width: number; height: number } | null {
-        const readout = this.selectedPlaneReadout();
-        if (!this.pixels || !readout) {
+        const readout = this.selectedReadout();
+        if (!this.pixels || !readout || readout.kind === 'farField') {
             return null;
         }
-        return { pixels: this.pixels, width: readout.binsU, height: readout.binsV };
+        return readout.kind === 'plane'
+            ? { pixels: this.pixels, width: readout.binsU, height: readout.binsV }
+            : { pixels: this.pixels, width: readout.width, height: readout.height };
     }
 
     private selectedReadout(): SensorReadout | null {
@@ -759,7 +793,8 @@ export class LightSession {
 
     /**
      * The selected sensor as CSV with a reproducibility header (OPTICS-PLAN.md
-     * section 4.12): a plane's bins in lx, or the far field's in cd.
+     * section 4.12): a plane's bins in lx, the far field's in cd, or a
+     * camera's pixels in cd/m² with their CIE XYZ.
      */
     public exportCsv(): { name: string; csv: string } | null {
         const world = this.world;
@@ -813,6 +848,22 @@ export class LightSession {
                         formatNumber((column + 1) * readout.cStepDeg),
                         readout.candela[bin].toPrecision(6),
                         formatError(readout.relativeError[bin]),
+                    ].join(','));
+                }
+            }
+        } else if (readout.kind === 'camera') {
+            lines.push('u_px,v_px,luminance_cd_m2,x,y,z,relative_error');
+            for (let v = 0; v < readout.height; v++) {
+                for (let u = 0; u < readout.width; u++) {
+                    const pixel = v * readout.width + u;
+                    lines.push([
+                        u,
+                        v,
+                        readout.luminance[pixel].toPrecision(6),
+                        readout.xyz[pixel * 3].toPrecision(6),
+                        readout.xyz[pixel * 3 + 1].toPrecision(6),
+                        readout.xyz[pixel * 3 + 2].toPrecision(6),
+                        formatError(readout.relativeError[pixel]),
                     ].join(','));
                 }
             }
@@ -879,6 +930,14 @@ export class LightSession {
             return;
         }
         this.studyError = null;
+        // Suite and comparison runs trace the study as written.
+        if (this.state.viewCamera && !this.job) {
+            const view = this.viewCameraSensor();
+            this.viewCameraKey = JSON.stringify(view);
+            if (view) {
+                world = { ...world, sensors: [...world.sensors.filter((sensor) => sensor.kind !== 'camera'), view] };
+            }
+        }
 
         // The printed and solid readings come from different feeds; switching
         // re-delivers the module, which rebuilds again.
@@ -912,9 +971,9 @@ export class LightSession {
         this.tracer.requestTraceProgram(traceProgramKey(programs, this.tracer.eventOutputs), composeTraceFragmentSource(programs, this.tracer.eventOutputs));
 
         try {
-            const slices = world.sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
-            if (slices > this.tracer.maxSlices) {
-                throw new Error(`This GPU traces at most ${this.tracer.maxSlices} slice${this.tracer.maxSlices === 1 ? '' : 's'} per world (got ${slices}).`);
+            const needed = eventOutputsNeeded(world.sensors);
+            if (needed > this.tracer.eventOutputs) {
+                throw new Error(`This world's slices and camera need ${needed} event outputs per trace pass; this GPU offers ${this.tracer.eventOutputs} (each slice takes one, a camera two, and one is always kept).`);
             }
             this.tracer.setAtlasLayout(layoutAtlas(world.sensors));
         } catch (error) {
@@ -1118,6 +1177,10 @@ export class LightSession {
             this.publish({ status, message: this.statusMessage() });
         }
         this.pollBatch(status);
+        // A camera following the viewport: a new viewpoint is a new run.
+        if (this.state.viewCamera && !this.job && this.world && JSON.stringify(this.viewCameraSensor()) !== this.viewCameraKey) {
+            this.rebuild();
+        }
 
         if (status === 'tracing' && this.accumulator) {
             // Keep a short queue of submitted frames: grow the per-frame pass
@@ -1187,7 +1250,11 @@ export class LightSession {
         if (!this.tracer) {
             return;
         }
-        if (!readout) {
+        const selected = this.selectedReadout();
+        if (selected?.kind === 'camera') {
+            this.pixels = renderCameraImage(selected, this.state.exposureEv);
+            this.tracer.clearMap();
+        } else if (!readout) {
             this.pixels = null;
             this.tracer.clearMap();
         } else {
@@ -1256,6 +1323,42 @@ export class LightSession {
 
     // --- Overlay --------------------------------------------------------------------
 
+    /**
+     * The viewport camera as a camera sensor in mm, framed like the viewport
+     * (its shorter side spans 2 / focal). It keeps the viewport's axes,
+     * right = +Y × forward, so the picture matches the viewport; camera()
+     * takes right = forward × up instead, the right-handed frame, and shows
+     * the mirror image of the viewport's view.
+     */
+    private viewCameraSensor(): CameraSensorSpec | null {
+        const camera = this.host.camera();
+        const canvas = this.overlayCanvas;
+        if (!camera || !canvas || !this.module || canvas.clientWidth <= 0 || canvas.clientHeight <= 0) {
+            return null;
+        }
+        const aspect = canvas.clientWidth / canvas.clientHeight;
+        const long = VIEW_CAMERA_PIXELS;
+        const resolution: [number, number] = aspect >= 1
+            ? [long, Math.max(8, Math.round(long / aspect))]
+            : [Math.max(8, Math.round(long * aspect)), long];
+        const tanV = 1 / (camera.focalLength * Math.min(aspect, 1));
+        const unit = (v: { x: number; y: number; z: number }): Vec3 => {
+            const length = Math.hypot(v.x, v.y, v.z) || 1;
+            return [v.x / length, v.y / length, v.z / length];
+        };
+        const mm = this.module.unitsToMm;
+        return {
+            kind: 'camera',
+            id: VIEW_CAMERA_ID,
+            position: [camera.position.x * mm, camera.position.y * mm, camera.position.z * mm],
+            forward: unit(camera.forward),
+            right: unit(camera.right),
+            up: unit(camera.up),
+            fovDeg: (2 * Math.atan(tanV) * 180) / Math.PI,
+            resolution,
+        };
+    }
+
     private drawOverlay(): void {
         const tracer = this.tracer;
         const canvas = this.overlayCanvas;
@@ -1278,7 +1381,7 @@ export class LightSession {
         }
         this.overlayKey = key;
         const mmToScene = 1 / (this.module?.unitsToMm ?? 1);
-        tracer.drawOverlay(camera, world, this.bodies, this.selectedPlaneSpec(), mmToScene);
+        tracer.drawOverlay(camera, world, this.bodies, this.selectedPlaneSpec(), mmToScene, this.worldCenter);
     }
 
     private fail(message: string): void {

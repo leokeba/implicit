@@ -272,6 +272,7 @@ Every photon leaves the emitter carrying weight 1 (or `p_cos / p_mix` under port
 | `plane` (rect or disc, absorbing) | `u × v` grid, area `A` | `E = (Φ/N) Σw / A` [W/m²], `Ev = 683 (Φ/N) Σ wV(λ) / A` [lx] |
 | `farField` (photons escaping the world bounds) | photometric C-γ grid, uniform in γ (0° straight down) × C (C0 along +X, C90 along +Z), as in luminaire datasheets | `I = (Φ/N) Σw / ΔΩ` [W/sr], `Iv` [cd], with `ΔΩ = ΔC (cos γ₀ − cos γ₁)` |
 | `bodySurface` (Phase 2) | cylindrical (angle, height) over a body; natural for vases | incident / transmitted flux density on the wall |
+| `camera` (done) | pixels of a pinhole camera | mean luminance over the pixel's solid angle, `L = 683 (Φ/N) Σ wȳ I / (d² Ω)` [cd/m²], with CIE XYZ for colour |
 | `slice` (transparent, done) | grid on a plane photons pass through | `fluence`: fluence rate `φ = (Φ/N) Σ w/|cos θ| / A` (cross-sections); `irradiance`: `E` from the front side only |
 
 - **Accumulated channels per bin:** `ΣX, ΣY, ΣZ` (CIE 1931 colour matching functions, with `ȳ = V`), `Σw` (radiometric), and `ΣY²` (for error).
@@ -529,6 +530,17 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Examples:** V12 checks all three measures and the far field behind them. first-light has a **Section** param: a fluence slice through the source, vertical or horizontal.
 - **Variance:** a bin's error sums squares per crossing, not per photon. It slightly underestimates the error where one photon crosses the same bin twice (a mirror right under a slice).
 
+### Camera view (done, 2026-12-16)
+
+- **The sensor:** `camera({ position, target, up?, fovDeg?, resolution? })` is a pinhole camera; a world holds one. It is light tracing to camera: in the trace pass, each emission point and each diffuse or glossy hit is connected to the pinhole by a shadow ray past emitters and bodies, and adds its intensity towards the camera to the pixel it projects into, divided by d² times the pixel's solid angle (`A cos³θ` on the image plane).
+  - **Intensities:** an emission point gives `cos θ / π` (weight 1, since a portal only biases the direction). A hit gives ρ times the density of the outgoing direction: `cos θ / π` for a diffuse body, `(e + 1)/2π cos^e α` for a glossy one. The hit is connected before the photon's fate is drawn, and the connection draws no random numbers.
+  - **What each pixel holds:** the mean luminance over its solid angle, cd/m², with CIE XYZ for colour.
+  - **Limits:** mirrors stay dark (a pinhole cannot be reached through a perfect mirror). Sensors are instruments and do not show.
+- **Event budget:** a camera takes two event outputs, its emission event and one per segment, so with a camera a world holds at most two slices (`eventOutputsNeeded`).
+- **Viewport camera:** **See from the viewport** adds a camera `view` that follows the viewport, replacing the study's: the scene lit, from where you look. It is a session view, and moving the viewport restarts the run. It keeps the viewport's axes (right = +Y × forward), so it matches the viewport. The viewport shows the mirror image of the right-handed frame that `camera()` uses, which predates the camera; fixing the viewport is a separate change.
+- **Panel:** the picture is sRGB from XYZ, with no white balance, exposed so the 99th-percentile luminance is white at 0 EV, plus an EV slider. It shows a pixel's luminance on hover, exports as PNG, and its pixels export as CSV (luminance, XYZ, error). The viewport overlay draws the camera's frustum.
+- **Validation:** V13 checks a Lambertian sphere seen directly (`Φ / 4π²R²`) and a lit Lambertian floor at two points (`ρE/π`, averaged over each pixel's footprint), at the speed of a world without a camera. V1–V12 trace exactly as before.
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -602,7 +614,7 @@ Each item is added when a study needs it:
 
 ### Phase 4: Seen views and richer optics
 
-- **"Seen" camera:** light tracing to camera. Each scattering vertex is connected to the camera with a shadow ray and splatted into an image, plus a direct view of emitters. The result is physically lit views of the fixture and of the patterns it throws, from the same kernel.
+- **"Seen" camera** (done, below): light tracing to camera. Each scattering vertex is connected to the camera with a shadow ray and splatted into an image, plus a direct view of emitters. The result is physically lit views of the fixture and of the patterns it throws, from the same kernel.
 - **Emissive geometry modules** (arbitrary emissive surfaces), via a precomputed area-weighted surface point set.
 - **Dielectrics with dispersion; homogeneous media,** including visible beams in haze.
 - **Per-region materials,** via an optional `material` function in the geometry contract.
@@ -632,6 +644,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V10 | V3's screen with a small, far hole, half the photons aimed at it by a portal | the same closed forms for the hole flux and centre illuminance, and the weighted total equal to the emitted flux |
 | V11 | Lambertian disc facing down onto a wide glossy floor | reflected flux (far field's upper half plus light back on the disc) = ρ Φ ∫ (1 − loss(θ)) 2 sin θ cos θ dθ, with loss(θ) the share of the lobe under the surface, by quadrature |
 | V12 | Small isotropic sphere over a Lambertian disc floor, three slices between them, far field | `down` (irradiance from above) `Φ d / (4π R³)`; `up` (from below) `∫ L cos α dΩ` with the floor radiance `L = ρ E_floor / π`; fluence `Φ / (4π R²) + ∫ L dΩ` (quadrature); far field below `Φ (1/2 − Ω/4π)`, above `Φ (1/2 + ρ Ω/4π)` |
+| V13 | Lambertian sphere source over a Lambertian disc floor, camera looking down at the floor | sphere seen directly `L = Φ / (4π² R²)`; floor at the centre and 100 mm off `L = ρ E / π`, E from the inverse square, averaged over each pixel's footprint |
 
 Beyond the suite:
 

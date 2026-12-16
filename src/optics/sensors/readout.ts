@@ -8,9 +8,9 @@
  */
 
 import { chromaticity, correlatedColourTemperature, LUMENS_PER_WATT_AT_PEAK } from '../spectra/spectra';
-import { CROSSING_SLOT, EVENT_KINDS, type EventKindKey } from '../tracer/events';
+import { CAMERA_SLOT, CROSSING_SLOT, EVENT_KINDS, type EventKindKey } from '../tracer/events';
 import type { EmissionSummary } from '../world/emission';
-import type { FarFieldSensorSpec, LightWorld, PlaneMode, PlaneSensorSpec } from '../world/types';
+import type { CameraSensorSpec, FarFieldSensorSpec, LightWorld, PlaneMode, PlaneSensorSpec } from '../world/types';
 import type { TallyAccumulator } from './accumulator';
 import type { AtlasSlot } from './atlas';
 
@@ -31,6 +31,8 @@ export interface WorldReadout {
     bookkeepingCloses: boolean;
     /** Slice crossings recorded, all slices together; not terminal, so outside the bookkeeping. */
     crossings: number;
+    /** Points the camera saw (emission points and hits with a clear line to it); outside the bookkeeping too. */
+    cameraEvents: number;
     /**
      * Luminous flux of every traced photon, whatever became of it, with its
      * standard error: the emitted flux, re-measured from the sampled
@@ -42,7 +44,24 @@ export interface WorldReadout {
     sensors: SensorReadout[];
 }
 
-export type SensorReadout = PlaneReadout | FarFieldReadout;
+export type SensorReadout = PlaneReadout | FarFieldReadout | CameraReadout;
+
+/** What a camera saw: each pixel's mean luminance and colour over its solid angle. */
+export interface CameraReadout {
+    kind: 'camera';
+    id: string;
+    width: number;
+    height: number;
+    /** Luminance per pixel, cd/m²; row-major, v rows of u pixels, row 0 at the bottom. */
+    luminance: Float64Array;
+    /** CIE XYZ per pixel in the same units (Y is the luminance), interleaved by 3. */
+    xyz: Float64Array;
+    /** Relative standard error of each pixel's luminance (Infinity when dark). */
+    relativeError: Float64Array;
+    maxLuminance: number;
+    /** The 99th percentile of the lit pixels: a filament seen directly would set any exposure to its own brightness. */
+    scaleLuminance: number;
+}
 
 interface SensorTotals {
     /** Luminous and in-band radiant flux reaching the sensor, with the standard error of the former. */
@@ -130,12 +149,16 @@ export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emis
         inFlight: accumulator.inFlight,
         bookkeepingCloses: photons > 0 && accounted === photons - accumulator.inFlight,
         crossings: accumulator.events[CROSSING_SLOT * 4],
+        cameraEvents: accumulator.events[CAMERA_SLOT * 4],
         tracedLm: lumensPerY * sumY,
         tracedLmSigma: lumensPerY * standardError(sumY, sumY2, photons),
         sensors: world.sensors.map((sensor, index) => {
             const slot = accumulator.layout.slots[index];
-            return sensor.kind === 'plane'
-                ? readPlane(accumulator, slot, sensor, emission)
+            if (sensor.kind === 'plane') {
+                return readPlane(accumulator, slot, sensor, emission);
+            }
+            return sensor.kind === 'camera'
+                ? readCamera(accumulator, slot, sensor, emission)
                 : readFarField(accumulator, slot, sensor, emission);
         }),
     };
@@ -287,6 +310,65 @@ function readFarField(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Fa
         photons,
         ...totals,
     };
+}
+
+function readCamera(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: CameraSensorSpec, emission: EmissionSummary): CameraReadout {
+    const { photons } = accumulator;
+    const { tally, squared } = sliceSlot(accumulator, slot);
+    const pixels = slot.width * slot.height;
+    // The trace weights each event by 1 / (d² Ω) with d in mm: 1e6 turns that into per m².
+    const nitsPerY = photons > 0 ? (LUMENS_PER_WATT_AT_PEAK * emission.inBandW * 1e6) / photons : 0;
+    const luminance = new Float64Array(pixels);
+    const xyz = new Float64Array(pixels * 3);
+    const relativeError = new Float64Array(pixels);
+    let maxLuminance = 0;
+    for (let pixel = 0; pixel < pixels; pixel++) {
+        const y = tally[pixel * 4 + 1];
+        luminance[pixel] = y * nitsPerY;
+        xyz[pixel * 3] = tally[pixel * 4] * nitsPerY;
+        xyz[pixel * 3 + 1] = luminance[pixel];
+        xyz[pixel * 3 + 2] = tally[pixel * 4 + 2] * nitsPerY;
+        relativeError[pixel] = y > 0 ? standardError(y, squared[pixel], photons) / y : Infinity;
+        maxLuminance = Math.max(maxLuminance, luminance[pixel]);
+    }
+    return {
+        kind: 'camera',
+        id: sensor.id,
+        width: slot.width,
+        height: slot.height,
+        luminance,
+        xyz,
+        relativeError,
+        maxLuminance,
+        scaleLuminance: litPercentile(luminance, 0.99, maxLuminance),
+    };
+}
+
+/** Mean luminance over a block of pixels, with its standard error. */
+export interface CameraBlock {
+    luminance: number;
+    luminanceSigma: number;
+}
+
+/** The mean over the `size` × `size` pixels whose lower left is (u, v). */
+export function cameraBlock(readout: CameraReadout, u: number, v: number, size: number): CameraBlock {
+    let sum = 0;
+    let variance = 0;
+    let count = 0;
+    for (let row = v; row < v + size; row++) {
+        for (let column = u; column < u + size; column++) {
+            if (row < 0 || column < 0 || row >= readout.height || column >= readout.width) {
+                throw new Error(`Pixel (${column}, ${row}) lies outside camera '${readout.id}' (${readout.width} × ${readout.height}).`);
+            }
+            const pixel = row * readout.width + column;
+            const value = readout.luminance[pixel];
+            sum += value;
+            const error = Number.isFinite(readout.relativeError[pixel]) ? value * readout.relativeError[pixel] : 0;
+            variance += error * error;
+            count += 1;
+        }
+    }
+    return { luminance: sum / count, luminanceSigma: Math.sqrt(variance) / count };
 }
 
 /** Mean intensity over a band of γ rows, all C, with its standard error. */

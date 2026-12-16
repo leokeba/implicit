@@ -22,8 +22,9 @@ export const MAX_EMITTERS = 16;
 export const MAX_PLANE_SENSORS = 6;
 /**
  * Slices (transparent planes) one world can hold: a trace pass writes a
- * segment's crossings plus a terminal event, at most OPT_EVENT_OUTPUTS (5).
- * GPUs with fewer than 8 draw buffers hold fewer (LightTracer.maxSlices).
+ * segment's crossings plus a terminal event, at most OPT_EVENT_OUTPUTS (5);
+ * a camera takes two of them (eventOutputsNeeded). GPUs with fewer than 8
+ * draw buffers hold fewer (LightTracer.eventOutputs).
  */
 export const MAX_SLICES = 4;
 /** Bins per side of one sensor; keeps the stacked atlas inside any GPU's texture limit. */
@@ -146,7 +147,7 @@ export function glossExponent(spreadDeg: number): number {
     return Math.log(0.5) / Math.log(Math.cos((spreadDeg * Math.PI) / 180));
 }
 
-export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec;
+export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec | CameraSensorSpec;
 
 /**
  * A rectangle binned u × v. `absorb`: it absorbs photons from both sides and
@@ -185,6 +186,26 @@ export interface FarFieldSensorSpec {
     cBins: number;
 }
 
+/**
+ * A pinhole camera seeing the world lit, by light tracing (OPTICS-PLAN.md
+ * Phase 4): the emission points and every diffuse or glossy hit are
+ * connected to it by a shadow ray. Each pixel holds the mean luminance
+ * (cd/m²) and colour over its solid angle. Mirrors stay dark (a pinhole
+ * cannot be reached through a perfect mirror), and sensors do not show.
+ * Axes: `forward` into the picture, `right` and `up` along its edges.
+ */
+export interface CameraSensorSpec {
+    kind: 'camera';
+    id: string;
+    position: Vec3;
+    forward: Vec3;
+    right: Vec3;
+    up: Vec3;
+    /** Vertical field of view, degrees; the horizontal one follows from the aspect of `resolution`. */
+    fovDeg: number;
+    resolution: [number, number];
+}
+
 export interface TraceSettings {
     maxBounces: number;
     /** Stop refining after this many photons. */
@@ -207,7 +228,23 @@ export interface PortalSpec {
     share: number;
 }
 
-/** Atlas width × height of a sensor's bins: u × v for planes, C × γ for the far field. */
+/** Atlas width × height of a sensor's bins: u × v for planes, C × γ for the far field, pixels for a camera. */
 export function sensorBinGrid(sensor: SensorSpec): [number, number] {
-    return sensor.kind === 'plane' ? [sensor.bins[0], sensor.bins[1]] : [sensor.cBins, sensor.gammaBins];
+    if (sensor.kind === 'plane') {
+        return [sensor.bins[0], sensor.bins[1]];
+    }
+    if (sensor.kind === 'camera') {
+        return [sensor.resolution[0], sensor.resolution[1]];
+    }
+    return [sensor.cBins, sensor.gammaBins];
+}
+
+/** Events one trace pass can write per photon, at most (trace.frag.glsl OPT_EVENT_OUTPUTS). */
+export const MAX_EVENT_OUTPUTS = 5;
+
+/** Event outputs one trace pass needs: one per slice, two with a camera, one terminal. */
+export function eventOutputsNeeded(sensors: SensorSpec[]): number {
+    const slices = sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
+    const cameras = sensors.filter((sensor) => sensor.kind === 'camera').length;
+    return slices + 2 * cameras + 1;
 }

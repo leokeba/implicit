@@ -15,10 +15,12 @@ precision highp sampler2D;
 // the slot's next one, up to uOptLaunchQuota launches. It writes up to
 // uOptEventsUsed events, each (sensor u, sensor v, event code, weight); the
 // code packs the event kind and the sensor, kind + 16 · (sensor index + 1),
-// and is -1 for no event. Crossing a transparent plane (a slice) is an event
-// that does not end the photon. A pass traces whole segments while their
-// events fit; the world uses one output per slice plus one, so each pass
-// finishes at least one segment. Launch i of slot s draws its random numbers
+// and is -1 for no event. Crossing a transparent plane (a slice) and being
+// seen by the camera are events that do not end the photon. A pass traces
+// whole segments while their events fit; the world uses one output per
+// slice, plus two with a camera (the emission point and one hit per
+// segment), plus one for the terminal event, so each pass finishes at least
+// one segment. Launch i of slot s draws its random numbers
 // as batch i, photon s of a single-pass tracer, so a world without slices
 // (every photon ends in the pass it was launched in) traces as before.
 //
@@ -40,6 +42,7 @@ const float OPT_EVENT_EMITTER = 3.0;
 const float OPT_EVENT_BOUNCES = 4.0;
 const float OPT_EVENT_LOST = 5.0;
 const float OPT_EVENT_CROSSING = 6.0;
+const float OPT_EVENT_CAMERA = 7.0;
 const float OPT_NO_EVENT = -1.0;
 
 const float OPT_PI = 3.14159265358979;
@@ -83,6 +86,16 @@ uniform vec3 uOptPlaneV[OPT_MAX_PLANES];
 uniform vec2 uOptPlaneHalfSize[OPT_MAX_PLANES];
 uniform int uOptPlaneMode[OPT_MAX_PLANES];    // 0 absorbs, 1 irradiance from the front (transparent), 2 fluence (transparent)
 uniform int uOptFarFieldSensor;               // index in the world's sensors, -1 for none
+
+// The camera (a pinhole), seen by light tracing: the emission point and each
+// diffuse or glossy hit send their light to it along a shadow ray.
+uniform int uOptCameraSensor;                 // index in the world's sensors, -1 for none
+uniform vec3 uOptCameraPos;
+uniform vec3 uOptCameraForward;
+uniform vec3 uOptCameraRight;
+uniform vec3 uOptCameraUp;
+uniform vec2 uOptCameraTan;                   // tangents of the half field of view, horizontal and vertical
+uniform float uOptCameraPixelArea;            // one pixel on the image plane at distance 1
 
 #if OPT_BODY_COUNT > 0
 // Per body. Local = rows · (p − translate), in mm; the module reads local / scale.
@@ -911,6 +924,101 @@ float optSliceWeight(int i, vec3 rd) {
     return optWeight * (mu >= 0.1 ? 1.0 / mu : 20.0);
 }
 
+// --- The camera ------------------------------------------------------------------
+// A point x whose intensity towards the camera is I (W/sr per watt of photon)
+// adds I / (d² Ω) to the pixel it projects into, Ω the pixel's solid angle,
+// A cos³θ on the image plane at distance 1: the pixel's mean radiance. d is
+// in mm here; the readout turns mm⁻² into m⁻².
+
+// Projects x into the frame: its (u, v), the direction and distance to the
+// camera, and 1 / (d² Ω). False when x lies behind the camera or outside the frame.
+bool optCameraProject(vec3 x, out vec2 uv, out vec3 toCamera, out float dist, out float gain) {
+    uv = vec2(0.0);
+    toCamera = vec3(0.0, 1.0, 0.0);
+    dist = 0.0;
+    gain = 0.0;
+    vec3 q = x - uOptCameraPos;
+    float z = dot(q, uOptCameraForward);
+    if (z <= 0.0) {
+        return false;
+    }
+    vec2 s = vec2(dot(q, uOptCameraRight), dot(q, uOptCameraUp)) / (z * uOptCameraTan);
+    if (abs(s.x) >= 1.0 || abs(s.y) >= 1.0) {
+        return false;
+    }
+    uv = s * 0.5 + 0.5;
+    dist = length(q);
+    toCamera = -q / dist;
+    float c = z / dist;
+    gain = 1.0 / (dist * dist * uOptCameraPixelArea * c * c * c);
+    return true;
+}
+
+// Whether the segment from ro to the camera is clear of emitters and bodies
+// (sensors do not show: they are instruments, not things).
+bool optCameraVisible(vec3 ro, vec3 rd, float dist, int convexSource) {
+    if (optEmittersHit(ro, rd, convexSource) < dist) {
+        return false;
+    }
+    int body;
+    float t = optTraceBodies(ro, rd, dist, body);
+    return t >= dist;
+}
+
+// The emission point seen by the camera: a Lambertian emitter's intensity
+// is cos θ / π per watt. Its weight is 1 even under portal sampling, which
+// biases only the direction.
+void optCameraFromEmitter(vec3 origin, vec3 normal, int convexSource) {
+    vec2 uv;
+    vec3 toCamera;
+    float dist;
+    float gain;
+    if (!optCameraProject(origin, uv, toCamera, dist, gain)) {
+        return;
+    }
+    float cosine = dot(normal, toCamera);
+    if (cosine <= 0.0 || !optCameraVisible(origin, toCamera, dist, convexSource)) {
+        return;
+    }
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, gain * cosine / OPT_PI);
+}
+
+#if OPT_BODY_COUNT > 0
+// A body hit seen by the camera, before the photon's fate is drawn: the
+// intensity reflected towards it is ρ times the density of the outgoing
+// direction, cos θ / π (diffuse) or (e + 1) / 2π cos^e α about the mirror
+// direction (glossy). Mirrors cannot be connected to a pinhole and stay dark.
+void optCameraFromSurface(int body, vec3 p, vec3 n, vec3 rd) {
+    vec2 uv;
+    vec3 toCamera;
+    float dist;
+    float gain;
+    if (!optCameraProject(p, uv, toCamera, dist, gain)) {
+        return;
+    }
+    float cosine = dot(n, toCamera);
+    if (cosine <= 0.0) {
+        return;
+    }
+    float density;
+    if (uOptMaterial[body] == 3) {
+        float e = uOptGlossExponent[body];
+        float alignment = dot(reflect(rd, n), toCamera);
+        density = alignment > 0.0 ? (e + 1.0) / (2.0 * OPT_PI) * pow(alignment, e) : 0.0;
+    } else {
+        density = cosine / OPT_PI;
+    }
+    if (density <= 0.0) {
+        return;
+    }
+    vec3 ro = p + n * (4.0 * OPT_HIT_EPS);
+    if (!optCameraVisible(ro, toCamera, dist, -1)) {
+        return;
+    }
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * uOptReflectance[body] * density * gain);
+}
+#endif
+
 // --- One photon ------------------------------------------------------------------
 
 void main() {
@@ -940,6 +1048,9 @@ void main() {
         rd = optEmitDirection(ro, normal);
         convexSource = optEmitterKind(source) >= 3 ? -1 : source;
         first = 0;
+        if (uOptCameraSensor >= 0) {
+            optCameraFromEmitter(ro, normal, convexSource);
+        }
     } else {
         vec4 a = texelFetch(uOptStateA, texel, 0);
         vec4 b = texelFetch(uOptStateB, texel, 0);
@@ -993,7 +1104,9 @@ void main() {
                 crossings += 1;
             }
         }
-        if (optPending + crossings + 1 > uOptEventsUsed) {
+        // A body hit may also send a camera event.
+        int cameraEvent = uOptCameraSensor >= 0 && tBody < tLimit ? 1 : 0;
+        if (optPending + crossings + cameraEvent + 1 > uOptEventsUsed) {
             optSaveState(ro, rd, lambda, bounce);
             return;
         }
@@ -1009,12 +1122,22 @@ void main() {
         if (tBody < tLimit) {
             vec3 p = ro + rd * tBody;
             int material = uOptMaterial[body];
+            vec3 n = vec3(0.0);
+            bool hasNormal = false;
+            if (uOptCameraSensor >= 0 && (material == 1 || material == 3)) {
+                n = optBodyNormal(body, p);
+                n = dot(n, rd) > 0.0 ? -n : n;
+                hasNormal = true;
+                optCameraFromSurface(body, p, n, rd);
+            }
             if (material == 0 || optRandom() >= uOptReflectance[body]) {
                 optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);
                 return;
             }
-            vec3 n = optBodyNormal(body, p);
-            n = dot(n, rd) > 0.0 ? -n : n;
+            if (!hasNormal) {
+                n = optBodyNormal(body, p);
+                n = dot(n, rd) > 0.0 ? -n : n;
+            }
             if (material == 3) {
                 rd = optPhongDirection(reflect(rd, n), uOptGlossExponent[body]);
                 if (dot(rd, n) <= 0.0) {
