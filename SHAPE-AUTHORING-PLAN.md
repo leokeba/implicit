@@ -551,9 +551,10 @@ When sampling fields directly for a check, note that the sampler clamps uniforms
 ### Later
 
 - **Node canvas view.**
-- **Shape programs as light-study bodies.**
+- **Shape programs as light-study bodies** (next, OPTICS-PLAN *Next* item 3).
   - `implicit/shape` is standalone, so a `study.ts` can import it once `study-library.ts` adds it to the study runtimes.
   - The compile happens on the core side, so optics still sees only GLSL and the import rule holds.
+  - Study bodies (reflectors, diffusers, every validation body) then get readable code and analytic bounds instead of GLSL strings.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
 - **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `bend`, `repeatLinear`, `elongate` and `offset`.
 - **A tighter twist bound:** for an exact child, |∂d/∂θ| is at most the child's own radial extent, whatever the point, which would bound a twist by the shape rather than by the frame's reach.

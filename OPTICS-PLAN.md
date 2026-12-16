@@ -1,8 +1,10 @@
 # Optics Plan (Emergent)
 
-## Status (2026-12-14)
+## Status (2026-12-16)
 
-**The light-trap benchmark (milestone L4).** The Light workbench traces the active scene (L0), from a committed `studies/<id>/study.ts` (L1), into several plane sensors and a far-field sensor, with filament, sphere, Lambertian-disc and LED-die sources, and a one-click validation suite (L2). A world now holds several bodies: the followed scene and a study's own GLSL, placed and rotated, each with its material; filaments can be coiled, shading and catching their own light; validation covers V1–V7 (L3); a world holds up to sixteen emitters, LED grids included (V8). The light-trap benchmark runs as a printable example scene and a study reporting aperture efficiency, penumbra width and coil self-absorption (L4); the study pins that scene by id with its own dimensions, so it reproduces from committed files whatever scene is open. Section 5 lists what each milestone covers and what it leaves to Phase 1. This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
+**Phase 1 (bar its lux-meter check), Phase 3 (bar the heat-load sensor) and Phase 4 are built; Phase 2 waits for prints and measurements.** The Light workbench traces committed studies (`studies/<id>/study.ts`) over the open scene, pinned scenes and study GLSL: up to sixteen emitters (filaments straight, coiled and bent, spheres, discs, LED dies and grids, emissive bodies), surface materials per region (absorber, Lambert, mirror, glossy, dielectric), media inside bodies and in the air, and plane, slice, far-field and camera sensors, run by a wavefront tracer. Studies declare checks, results, variants and sweeps; the validation suite (V1–V18) runs them all. Section 5 lists each milestone; *Next* at its end says what comes now.
+
+**Where it started.** This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
 
 It started as a brief for a separate sister app (kept in the appendix). The plan departs from that brief in three ways:
 
@@ -256,7 +258,7 @@ Each body has one material, or several through `regions()` (done, see *Per-regio
 | 1 | `absorber` | terminates photons |
 | 1 | `lambert({ reflectance })` | diffuse reflection; reflectance is a scalar or an SPD table |
 | 1 | `mirror({ reflectance })` | specular reflection |
-| 2 | `thinSheet({ reflectance, transmittance, lobe })` | for printed walls: reflect, transmit diffusely or with haze, or absorb, on either side |
+| next | `thinSheet({ reflectance, transmittance, diffusion })` | for printed walls: reflect diffusely, transmit straight through or diffusely, or absorb, on either side (see *Next*) |
 | 3 | `glossy({ reflectance, roughness })` | microfacet reflector |
 | 4 (done) | `dielectric({ ior, abbe?, interior? })`, `medium({ scatteringPerMm, absorptionPerMm, anisotropy })` | Fresnel refraction with Cauchy dispersion from the Abbe number; a homogeneous medium inside (tinted, frosted) or in the air (haze) |
 
@@ -649,6 +651,21 @@ Each item is added when a study needs it:
 - **Emissive geometry** (done, below): any body's surface glows evenly, sampled from a thin shell around it.
 - **Dielectrics with dispersion; homogeneous media** (done, below), including visible beams in haze (done, *Haze* below).
 - **Per-region materials** (done, below): a study's region function picks one of a body's materials per surface point.
+
+### Next (planned 2026-12-16)
+
+A review after Phase 4 left four limits: glass and mirrors are dark to the camera, lit haze next to the camera gives unbounded variance, media and reflectances are grey, and bodies cannot sit inside a dielectric. A profile also corrected a guess about speed: on First light, an absorbing Cell Vase traces at 21 M photons/s but a diffuse or glass one at about 1 M/s (Twisted Vase: 39 against 4.4 and 7.8). Glass is no slower than a diffuse wall; every segment costs one march of the scene's field, and Cell Vase's Voronoi field with its measured bound makes each march dear. In order:
+
+1. **Thin printed walls.** `thinSheet({ reflectance, transmittance, diffusion })`: the wall is one event. A photon reflects diffusely, crosses, or is absorbed; a crossing photon leaves the far face (found by a short march straight through the wall) either in its own direction or, for the `diffusion` share, diffusely. Angle-independent, as the calibration protocol (Phase 2) measures it at normal incidence. It is the code half of Phase 2, and it makes a lit shade visible: diffusely transmitted light connects to the camera from the far face, which a clear refraction never can. Validation V19: a source over a thin disc, far field above and below (`Φ/2 + R Φ_hit`, `Φ/2 − Φ_hit + T Φ_hit`), a plane under it (straight plus diffuse, by quadrature) and a camera under it (`T d E / π`). Later, an anisotropic lobe for the beads' vertical spread.
+2. **The camera pass.** A second pass that starts at the camera: each pixel's ray follows mirrors and dielectrics (Fresnel chosen as photons choose it) to the first rough surface, emitter or the end of the world. An emitter adds its exact radiance; a rough surface adds ρE/π from an irradiance grid that the photons fill as they trace (photon density estimation over coarse cells, biased by the cell size only). The light tracer keeps the paths the camera sees directly, the pass takes those it sees through at least one specular bounce, so nothing counts twice. In the same pass, each ray marches the haze and connects to the emitters (equiangular sampling), and the light tracer stops connecting first scatterings in the air: the near-camera specks go, and V18 no longer needs its shading disc. Stages: emitters through specular chains first (exact and cheap: a filament in a glass bulb, a source in a reflector), then the grid, then the haze. Validation: a source sphere in a mirror (`R L`), V16's floor seen through its slab (`T ρ E / π`), V18 without the disc.
+3. **Shape programs as study bodies** (SHAPE-AUTHORING-PLAN, *Later*): `implicit/shape` in study files, compiled on the core side, so reflectors, diffusers and validation bodies stop being GLSL strings and get analytic bounds.
+
+On demand or later:
+
+- **Bodies inside a dielectric:** inside, march min(−f_self, f_others) and keep the outer medium (two levels). A bulb's envelope around a filament already works, since filaments are emitters.
+- **Spectral materials:** reflectance, transmittance and medium coefficients as spectra, read at each photon's wavelength; the same tables would load measured LED spectra. Not a priority.
+- **Faster marching:** a coarse distance grid baked per value change, stepping far from surfaces by the grid (less its interpolation error) and evaluating the field only near them, so a segment's cost stops depending on the field's.
+- **Heat-load sensor** (Phase 3), study GLSL in sibling `.glsl` files, tungsten's reflectance on coils, and a study without a followed scene still shading the open scene in the viewport.
 
 ### Not planned (revisit only on a concrete need)
 
