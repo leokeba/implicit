@@ -861,9 +861,10 @@ export function farField(options: { id?: string; gammaBins?: number; cBins?: num
  * default) only orients the picture. Emitters show in mirrors, through
  * dielectric bodies and through the clear part of thin sheets (a pass from
  * the camera), and so do diffuse surfaces, read from an irradiance grid the
- * photons fill; glossy ones stay dark there. Hazy air
- * shows (medium()), and thin sheets glow with what they let through
- * diffusely. Sensors do not.
+ * photons fill; glossy ones stay dark there. Hazy air shows (medium()):
+ * the pass adds the light scattered straight from the emitters along each
+ * pixel's ray, so haze lit right around the camera stays smooth. Thin sheets
+ * glow with what they let through diffusely. Sensors do not show.
  *
  * The picture's right is up × forward, as in the viewport: the world's
  * x, z, y are the printer's X, Y, Z, so this is the right-handed view of the

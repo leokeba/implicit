@@ -322,11 +322,12 @@ export interface FarFieldSensorSpec {
 /**
  * A pinhole camera seeing the world lit, by light tracing (OPTICS-PLAN.md
  * Phase 4): the emission points, every diffuse or glossy hit, the far face
- * of every thin-sheet crossing and every scattering in hazy air are
- * connected to it by a shadow ray; a camera pass adds the emitters seen
- * through mirrors, dielectrics and clear sheets (a pinhole cannot be reached
- * through them), and the diffuse surfaces seen that way through an
- * irradiance grid the photons fill. Each pixel holds the mean luminance
+ * of every thin-sheet crossing and every scattering in hazy air but a
+ * photon's first are connected to it by a shadow ray; a camera pass adds
+ * the emitters seen through mirrors, dielectrics and clear sheets (a pinhole
+ * cannot be reached through them), the diffuse surfaces seen that way
+ * through an irradiance grid the photons fill, and the light scattered in
+ * hazy air straight from the emitters along each pixel's ray. Each pixel holds the mean luminance
  * (cd/m²) and colour over its solid angle. Glossy surfaces seen through them
  * stay dark, and sensors do not show.
  * Axes: `forward` into the picture, `right` and `up` along its edges.

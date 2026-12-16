@@ -1332,7 +1332,8 @@ void optCameraFromEmitter(vec3 origin, vec3 normal, int convexSource) {
 
 // A scattering in the air seen by the camera, before the photon's fate is
 // drawn: the intensity scattered towards it is the albedo times the phase
-// function's density in that direction.
+// function's density in that direction. Only for photons that have already
+// scattered or met a surface: the first scattering is the camera pass's.
 void optCameraFromAir(vec3 p, vec3 rd) {
     vec2 uv;
     vec3 toCamera;
@@ -1559,10 +1560,12 @@ vec3 optIrradiance(vec3 p, vec3 n, float photons, out float varianceY) {
 // one of them, it adds the emitter's radiance; reaching a Lambert surface or
 // a thin sheet's diffuse faces after one, it adds their radiance from the
 // irradiance grid (ρ E / π; a sheet R E / π on its near face and T d E / π
-// from its far one), the grid's XYZ standing for every wavelength. Everything
+// from its far one), the grid's XYZ standing for every wavelength. Along
+// every stretch of hazy air it crosses, it adds the light scattered there
+// straight from an emitter (optHazeSingle), seen directly or not. Everything
 // else the camera sees comes from the photons (light tracing to the camera);
 // a ray that meets a surface or an emitter straight away adds nothing here,
-// so no path is counted twice. Writes CIE XYZ (and Y², and the variance the
+// and photons do not show their first scattering, so no path is counted twice. Writes CIE XYZ (and Y², and the variance the
 // grid's own noise gives Y) per sample, per watt of in-band flux per mm² sr;
 // the readout divides by the samples.
 
@@ -1581,6 +1584,80 @@ vec3 optCie(float nm) {
     float z = 1.217 * optLobe(nm, 437.0, 0.0845, 0.0278)
         + 0.681 * optLobe(nm, 459.0, 0.0385, 0.0725);
     return vec3(x, y, z);
+}
+
+// Whether light leaving emitter e at y along w reaches `dist` mm on, as a
+// photon would: past the other emitters, the bodies and absorbing planes.
+bool optLightReaches(int e, vec3 y, vec3 w, float dist) {
+    int convexSource = optEmitterKind(e) >= 3 ? -1 : e;
+    if (optEmittersHit(y, w, convexSource) < dist) {
+        return false;
+    }
+    vec2 uv;
+    int sensor;
+    if (optSensorHit(y, w, uv, sensor) < dist) {
+        return false;
+    }
+    int body;
+    float t = optTraceBodies(y, w, dist, body);
+    return t >= dist;
+}
+
+// Single scattering in the air along the segment ro + t rd, 0 < t < tEnd:
+// the light that reaches a point straight from an emitter and scatters
+// towards the camera, by next-event estimation. The emitter is drawn by its
+// share of the light at λ (so the draw carries no weight), a point on it
+// area-uniform, and t by equiangular sampling about that point (pdf
+// D / ((θb − θa) r²), D the point's distance from the line), which cancels
+// the 1 / r² of its intensity. Radiance per watt per mm² sr, before the
+// throughput up to ro.
+float optHazeSingle(vec3 ro, vec3 rd, float tEnd, float lambda) {
+    float drawn = 0.0;
+    for (int k = 0; k < OPT_MAX_EMITTERS; k++) {
+        if (k >= uOptEmitterCount) {
+            break;
+        }
+        drawn += uOptEmitterInfo[k].z * optSpectrumDensity(k, lambda);
+    }
+    if (drawn <= 0.0) {
+        return 0.0;
+    }
+    float u = optRandom() * drawn;
+    int e = 0;
+    for (int k = 0; k < OPT_MAX_EMITTERS; k++) {
+        if (k >= uOptEmitterCount) {
+            break;
+        }
+        e = k;
+        u -= uOptEmitterInfo[k].z * optSpectrumDensity(k, lambda);
+        if (u < 0.0) {
+            break;
+        }
+    }
+    vec3 y;
+    vec3 normal;
+    if (!optEmit(e, y, normal)) {
+        return 0.0;
+    }
+    float along = dot(y - ro, rd);
+    float D = length(y - ro - rd * along);
+    if (D <= 1e-5) {
+        return 0.0;
+    }
+    float thetaA = atan(-along, D);
+    float thetaB = atan(tEnd - along, D);
+    float t = along + D * tan(mix(thetaA, thetaB, optRandom()));
+    vec3 x = ro + rd * t;
+    vec3 w = x - y;
+    float r = length(w);
+    w /= r;
+    float cosine = dot(normal, w);
+    if (cosine <= 0.0 || !optLightReaches(e, y, w, r)) {
+        return 0.0;
+    }
+    float sigmaT = uOptAir.x + uOptAir.y;
+    return uOptAir.x * optHgDensity(dot(w, -rd), uOptAir.z) * cosine / OPT_PI
+        * exp(-sigmaT * (t + r)) * (thetaB - thetaA) / D;
 }
 
 // A diffuse face's light from the grid, times `scale` (throughput × ρ / π), into `sum` and `variance`.
@@ -1624,6 +1701,9 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
             return sum;
         }
         float tEnd = min(tBody, tLimit);
+        if (optMedium < 0 && uOptAir.x > 0.0 && tEnd > 0.0) {
+            sum += optCie(lambda) * (throughput * optHazeSingle(ro, rd, tEnd, lambda));
+        }
         throughput *= exp(-(medium.x + medium.y) * tEnd);
 #if OPT_BODY_COUNT > 0
         if (tBody < tLimit) {
@@ -1808,8 +1888,10 @@ void main() {
             }
         }
         // A body hit, or a collision in hazy air, may also send a camera event,
-        // and a body hit an irradiance grid event.
-        int cameraEvent = uOptCameraSensor >= 0 && optMedium < 0 && (tBody < tLimit || sigmaT > 0.0) ? 1 : 0;
+        // and a body hit an irradiance grid event. A collision on the
+        // photon's first segment does not: the camera pass sees the light
+        // scattered straight from the emitters (next-event estimation).
+        int cameraEvent = uOptCameraSensor >= 0 && optMedium < 0 && (tBody < tLimit || (sigmaT > 0.0 && bounce > 0)) ? 1 : 0;
         int gridEvent = uOptIrrOn == 1 && optMedium < 0 && tBody < tLimit ? 1 : 0;
         if (optPending + crossings + cameraEvent + gridEvent + 1 > uOptEventsUsed) {
             optSaveState(ro, rd, lambda, bounce);
@@ -1830,7 +1912,7 @@ void main() {
         }
         if (tCollide < tEnd) {
             vec3 p = ro + rd * tCollide;
-            if (cameraEvent == 1) {
+            if (cameraEvent == 1 && bounce > 0) {
                 optCameraFromAir(p, rd);
             }
             if (optRandom() * sigmaT >= medium.x) {

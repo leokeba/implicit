@@ -1,24 +1,19 @@
-import { cylinder, rotate } from 'implicit/shape';
-import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, glslBody, measure, medium, plane, planeReadout, planeSensor, shapeBody, sphereSource, whiteLed, type CameraSensorSpec, type Vec3 } from 'implicit/study';
+import { absorber, analytic, camera, cameraReadout, cameraSensor, defineStudy, glslBody, measure, medium, plane, planeReadout, planeSensor, sphereSource, whiteLed, type CameraSensorSpec, type Vec3 } from 'implicit/study';
 
 // Validation V18 (OPTICS-PLAN.md section 6): hazy air. A small isotropic
 // source hangs in air that scatters (Henyey-Greenstein, forward g) and
-// absorbs, inside a black sphere that ends every path. One bounce is allowed
-// (maxBounces 0), so every collision ends the photon after the camera has
-// seen it: what is measured is exactly single scattering.
+// absorbs, inside a black sphere that ends every path. No bounce is allowed
+// (maxBounces 0), so every collision ends the photon: what is measured is
+// exactly single scattering.
 //
 // - Under the source, a plane receives only the light that crossed the
 //   haze: E = Φ d e^(−σt ρ) / (4π ρ³), ρ the distance from the source.
 // - The camera sees the lit haze: along each pixel's ray from the camera,
 //   L = ∫ σs p(θ) (Φ / 4π r²) e^(−σt r) e^(−σt s) ds, r the distance from the
 //   source, θ the angle the light turns there towards the camera and s the
-//   distance on to it; averaged over each pixel by 3 × 3 rays.
-//
-// Haze lit right next to a camera gives its pixels unbounded variance (the
-// pixel gain grows as 1 / d²), so a small black disc between the source and
-// the camera shades the camera's surroundings (and hides the source), and
-// the camera looks past it at the haze around the source: each pixel's ray
-// starts in unlit air.
+//   distance on to it; averaged over each pixel by 3 × 3 rays. The camera
+//   pass gives all of it (next-event estimation along each pixel's ray),
+//   lit haze right next to the camera included.
 const SHELL_GLSL = `
 float field(vec3 p) {
     return uRadiusMm - length(p);
@@ -27,18 +22,7 @@ float field(vec3 p) {
 
 const SHELL_MM = 400;
 
-const DISC_Z_MM = 200;
-const DISC_RADIUS_MM = 15;
 const CAMERA_AT: Vec3 = [0, 0, 300];
-
-/** Whether the disc shades x from the source at the origin (its face towards the source). */
-function shaded(x: Vec3): boolean {
-    const face = DISC_Z_MM - 0.5;
-    if (x[2] <= face) {
-        return false;
-    }
-    return Math.hypot(x[0], x[1]) * (face / x[2]) < DISC_RADIUS_MM;
-}
 
 /** Henyey-Greenstein's density per steradian at cos θ. */
 function phase(cos: number, g: number): number {
@@ -61,7 +45,7 @@ function hazeLuminance(origin: Vec3, ray: Vec3, intensityCd: number, scatteringP
         const r = Math.hypot(...x);
         // The light travels from the source along x / r, then back along -ray to the camera.
         const cos = -(x[0] * ray[0] + x[1] * ray[1] + x[2] * ray[2]) / r;
-        const illuminance = shaded(x) ? 0 : intensityCd / (r * 1e-3) ** 2;
+        const illuminance = intensityCd / (r * 1e-3) ** 2;
         total += scatteringPerMm * 1e3 * phase(cos, g) * illuminance * Math.exp(-extinctionPerMm * (r + s)) * ds * 1e-3;
     }
     return total;
@@ -104,13 +88,6 @@ export default defineStudy({
                     uniforms: { uRadiusMm: SHELL_MM },
                     boundsMm: { min: [-SHELL_MM - 2, -SHELL_MM - 2, -SHELL_MM - 2], max: [SHELL_MM + 2, SHELL_MM + 2, SHELL_MM + 2] },
                     material: absorber(),
-                }),
-                shapeBody({
-                    id: 'shade',
-                    shape: rotate(cylinder({ radius: DISC_RADIUS_MM, halfHeight: 0.5 }), { x: 90 }),
-                    boundsMm: { min: [-DISC_RADIUS_MM - 1, -DISC_RADIUS_MM - 1, -1], max: [DISC_RADIUS_MM + 1, DISC_RADIUS_MM + 1, 1] },
-                    material: absorber(),
-                    transform: { translateMm: [0, 0, DISC_Z_MM] },
                 }),
             ],
             emitters: [sphereSource({ center: [0, 0, 0], radiusMm: 0.2, spectrum: whiteLed(4000), power: { luminousLm: 1000 } })],
