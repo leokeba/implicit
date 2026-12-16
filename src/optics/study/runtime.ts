@@ -25,6 +25,7 @@ import { lineProfile, type LineProfile, type PlanePointMm } from '../sensors/pro
 import { BAND_MIN_NM, BAND_BINS, cieY } from '../spectra/spectra';
 import { emissionSpectrum, type EmissionSummary } from '../world/emission';
 import {
+    bodySurfaceMaterials,
     cauchyCoefficients,
     eventOutputsNeeded,
     glossExponent,
@@ -478,6 +479,20 @@ export function dielectric(options: { ior: number; abbe?: number; interior?: Med
 }
 
 /**
+ * A thin translucent wall, for printed walls and sheets (a followedScene or
+ * pinnedScene with form 'printed', a glslBody with shellMm): each face
+ * reflects diffusely (`reflectance`) or lets the light through
+ * (`transmittance`, both shares of the light that hits it, at most 1
+ * together; the rest is absorbed). Light through leaves the far face in its
+ * own direction, or diffusely for the `diffusion` share (0 clear, 1 opal).
+ * Angle-independent, as measured at normal incidence. The camera sees the
+ * diffuse parts on both faces, but not light passing straight through.
+ */
+export function thinSheet(options: { reflectance: number; transmittance: number; diffusion?: number }): SurfaceMaterial {
+    return { kind: 'thinSheet', reflectance: options.reflectance, transmittance: options.transmittance, diffusion: options.diffusion ?? 1 };
+}
+
+/**
  * A homogeneous medium, per millimetre: `scatteringPerMm` (Henyey-Greenstein
  * with `anisotropy` g, −1 back to 1 forward, 0 even) and `absorptionPerMm`.
  * Haze in a room is around 1e-5–1e-4 per mm; frosted solids are 0.1–10.
@@ -808,7 +823,8 @@ export function farField(options: { id?: string; gammaBins?: number; cBins?: num
  * over its solid angle. `fovDeg` is the vertical field of view; `up` (+Y by
  * default) only orients the picture. Mirrors and dielectric bodies stay
  * dark and hide what is behind them: a pinhole cannot be reached through a
- * perfect mirror or a refraction. Hazy air shows (medium()). Sensors do not.
+ * perfect mirror or a refraction. Hazy air shows (medium()), and thin
+ * sheets glow with what they let through diffusely. Sensors do not.
  *
  * The picture's right is up × forward, as in the viewport: the world's
  * x, z, y are the printer's X, Y, Z, so this is the right-handed view of the
@@ -1215,6 +1231,16 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
         ids.add(body.id);
         const material = normalizeBodyMaterial(body.material, label);
         materials += material.kind === 'regions' ? material.materials.length : 1;
+        const surfaces = bodySurfaceMaterials(material);
+        if (surfaces.some((surface) => surface.kind === 'thinSheet')) {
+            const sheet = body.source?.kind === 'glsl' ? body.source.shellMm !== null : body.source?.form === 'printed';
+            if (!sheet) {
+                throw new Error(`${label}: thinSheet() is for walls: a scene read as 'printed', or a glslBody with shellMm.`);
+            }
+            if (surfaces.some((surface) => surface.kind === 'dielectric')) {
+                throw new Error(`${label}: a body is either a dielectric or a thin sheet, not both.`);
+            }
+        }
         requireVec(body.transform?.translateMm, `${label}: transform.translateMm`);
         requireVec(body.transform?.rotateDeg, `${label}: transform.rotateDeg`);
         requireRange(body.lipschitz, 1, 64, `${label}: lipschitz`);
@@ -1294,8 +1320,17 @@ function normalizeMedium(input: MediumSpec | undefined, label: string): MediumSp
 }
 
 function normalizeSurfaceMaterial(material: SurfaceMaterial | undefined, label: string): SurfaceMaterial {
-    if (!material || !['absorber', 'lambert', 'mirror', 'glossy', 'dielectric'].includes(material.kind)) {
-        throw new Error(`${label} must come from absorber(), lambert(), mirror(), glossy() or dielectric().`);
+    if (!material || !['absorber', 'lambert', 'mirror', 'glossy', 'dielectric', 'thinSheet'].includes(material.kind)) {
+        throw new Error(`${label} must come from absorber(), lambert(), mirror(), glossy(), dielectric() or thinSheet().`);
+    }
+    if (material.kind === 'thinSheet') {
+        requireRange(material.reflectance, 0, 1, `${label}.reflectance`);
+        requireRange(material.transmittance, 0, 1, `${label}.transmittance`);
+        requireRange(material.diffusion, 0, 1, `${label}.diffusion`);
+        if (material.reflectance + material.transmittance > 1 + 1e-9) {
+            throw new Error(`${label}: reflectance and transmittance add up to ${material.reflectance + material.transmittance}; together they are at most 1.`);
+        }
+        return { kind: 'thinSheet', reflectance: material.reflectance, transmittance: material.transmittance, diffusion: material.diffusion };
     }
     if (material.kind === 'dielectric') {
         requireRange(material.ior, 1.0001, 4, `${label}.ior`);

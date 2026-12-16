@@ -258,7 +258,7 @@ Each body has one material, or several through `regions()` (done, see *Per-regio
 | 1 | `absorber` | terminates photons |
 | 1 | `lambert({ reflectance })` | diffuse reflection; reflectance is a scalar or an SPD table |
 | 1 | `mirror({ reflectance })` | specular reflection |
-| next | `thinSheet({ reflectance, transmittance, diffusion })` | for printed walls: reflect diffusely, transmit straight through or diffusely, or absorb, on either side (see *Next*) |
+| 2 (done) | `thinSheet({ reflectance, transmittance, diffusion })` | for printed walls: reflect diffusely, transmit straight through or diffusely, or absorb, on either side (see *Thin printed walls* in section 5) |
 | 3 | `glossy({ reflectance, roughness })` | microfacet reflector |
 | 4 (done) | `dielectric({ ior, abbe?, interior? })`, `medium({ scatteringPerMm, absorptionPerMm, anisotropy })` | Fresnel refraction with Cauchy dispersion from the Abbe number; a homogeneous medium inside (tinted, frosted) or in the air (haze) |
 
@@ -574,6 +574,14 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Variance near the camera:** a scattering at distance d adds `1 / d²` to its pixel, so lit haze right around the camera gives that pixel unbounded variance: rare, very bright specks that never average out. It is the light tracer's usual weakness, and a reason to keep the camera in shade or out of the beam when measuring with it.
 - **Validation:** V18 hangs a small source in haze inside a black sphere, one bounce only, so the light is exactly single-scattered: a plane below checks the transmitted `Φ d e^(−σt ρ) / 4π ρ³`, and the camera, shaded by a small black disc, checks the luminance of the lit haze in two directions against a quadrature along each pixel's rays.
 
+### Thin printed walls (done, 2026-12-16)
+
+- **The material:** `thinSheet({ reflectance, transmittance, diffusion })` makes a wall one event on either face: the photon reflects diffusely (R), crosses (T), or is absorbed. A crossing photon leaves the far face, found by a short march straight through the wall along the normal, in its own direction, or diffusely for the `diffusion` share (0 clear, 1 opal). Angle-independent, as the calibration protocol measures it at normal incidence; the measured values will fill it. Only on walls: a scene read as `printed`, or a `glslBody` with `shellMm`. A hit on a wall's cut edge, where no far face lies within a few wall thicknesses, is counted as lost (V19: 8 in a million).
+- **Camera:** the face on the camera's side shows, the near one by its diffuse reflection (`R cos θ / π`), the far one by its diffuse transmission (`T d cos θ / π` from the exit point), so a shade lit from inside glows in the picture. Light passing straight through stays dark, like glass.
+- **First light:** the material **Translucent wall** (reflectance, transmittance and diffusion of the wall). A Twisted Vase lit from inside traces at 5 M photons/s with the camera, its ribs showing in the glow.
+- **Not yet:** the beads spread the light they let through more vertically than around; an anisotropic lobe can follow once a printed swatch is measured.
+- **Validation:** V19 hangs a source over a wide thin sheet: the far field above (`Φ/2 + R Φ_hit`) and below (`Φ/2 − Φ_hit + T Φ_hit`) to 1e-4 of the flux, a slice under it (the straight part as from a source H + D above, plus the glowing underside by quadrature) and the underside's luminance `T d E / π` through a camera.
+
 ### Surface restarts (fixed, 2026-12-16)
 
 A photon leaving a surface (a bounce, a refraction, a camera connection, an emissive body's launch) restarted 4 × 0.002 mm off it. A hit may lie up to 0.002 L mm off the surface, so on a field with L above about 3 the restart could find the same surface at once: a second bounce in one place, or a refraction whose inside march ended where it began and sent the photon on as if it had left. `optSurfaceOffset` restarts at 0.002 (3L + 1) mm, never past the middle of a sheet; unchanged at L = 1, so V1–V18 trace the same photons. Glass on Cell Vase (L about 4.8) in First light: the bounce-limit share fell from 1.2 % to 0.3 %, the light back on the filament from 2.0 % to 0.8 %, and the run went from 0.97 to 1.9 M photons/s.
@@ -628,7 +636,7 @@ Exit criteria:
 
 The geometry most of Leo's designs actually have: thin translucent vase-mode walls around a bulb.
 
-- `form: 'printed'` bodies (sheets) end to end, with the `thinSheet` material.
+- `form: 'printed'` bodies (sheets) end to end, with the `thinSheet` material (done, *Thin printed walls* below; its values still to be measured).
 - A **calibration protocol** for printed material, stored as `optical-materials/<id>.json`:
   1. print a flat-ish swatch with the same filament and line width
   2. measure with a lux meter the source alone, then through the swatch (total transmittance)
@@ -660,7 +668,7 @@ Each item is added when a study needs it:
 
 A review after Phase 4 left four limits: glass and mirrors are dark to the camera, lit haze next to the camera gives unbounded variance, media and reflectances are grey, and bodies cannot sit inside a dielectric. A profile also corrected a guess about speed: on First light, an absorbing Cell Vase traces at 21 M photons/s but a diffuse or glass one at about 1 M/s (Twisted Vase: 39 against 4.4 and 7.8). Glass is no slower than a diffuse wall; every segment costs one march of the scene's field, and Cell Vase's Voronoi field with its measured bound makes each march dear. In order:
 
-1. **Thin printed walls.** `thinSheet({ reflectance, transmittance, diffusion })`: the wall is one event. A photon reflects diffusely, crosses, or is absorbed; a crossing photon leaves the far face (found by a short march straight through the wall) either in its own direction or, for the `diffusion` share, diffusely. Angle-independent, as the calibration protocol (Phase 2) measures it at normal incidence. It is the code half of Phase 2, and it makes a lit shade visible: diffusely transmitted light connects to the camera from the far face, which a clear refraction never can. Validation V19: a source over a thin disc, far field above and below (`Φ/2 + R Φ_hit`, `Φ/2 − Φ_hit + T Φ_hit`), a plane under it (straight plus diffuse, by quadrature) and a camera under it (`T d E / π`). Later, an anisotropic lobe for the beads' vertical spread.
+1. **Thin printed walls** (done, *Thin printed walls* above).
 2. **The camera pass.** A second pass that starts at the camera: each pixel's ray follows mirrors and dielectrics (Fresnel chosen as photons choose it) to the first rough surface, emitter or the end of the world. An emitter adds its exact radiance; a rough surface adds ρE/π from an irradiance grid that the photons fill as they trace (photon density estimation over coarse cells, biased by the cell size only). The light tracer keeps the paths the camera sees directly, the pass takes those it sees through at least one specular bounce, so nothing counts twice. In the same pass, each ray marches the haze and connects to the emitters (equiangular sampling), and the light tracer stops connecting first scatterings in the air: the near-camera specks go, and V18 no longer needs its shading disc. Stages: emitters through specular chains first (exact and cheap: a filament in a glass bulb, a source in a reflector), then the grid, then the haze. Validation: a source sphere in a mirror (`R L`), V16's floor seen through its slab (`T ρ E / π`), V18 without the disc.
 3. **Shape programs as study bodies** (SHAPE-AUTHORING-PLAN, *Later*): `implicit/shape` in study files, compiled on the core side, so reflectors, diffusers and validation bodies stop being GLSL strings and get analytic bounds.
 
@@ -703,6 +711,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V16 | Lambertian disc over a wide slab of absorbing, dispersive glass | per λ and angle, reflected `R + (1 − R)² R τ² / (1 − R² τ²)` and transmitted `(1 − R)² τ / (1 − R² τ²)`, τ = e^(−a t / cos θt), integrated over the disc's cosine law and averaged over the spectrum |
 | V17 | Isotropic source inside a dispersive glass block painted black but for its top | escaping `½ ∫₀^θc (1 − R(θ)) sin θ dθ`, averaged over the spectrum |
 | V18 | Small isotropic source in scattering, absorbing air inside a black sphere, single scattering only; a plane below and a camera shaded by a small disc | plane `Φ d e^(−σt ρ) / (4π ρ³)`; haze luminance `∫ σs p(θ) Φ e^(−σt (r + s)) / (4π r²) ds` along each pixel's rays (3 × 3 per pixel), p Henyey-Greenstein |
+| V19 | Small isotropic source over a wide thin sheet (R, T, diffusion d); far field, a slice under it and a camera under it | far field above `Φ/2 + R Φ_hit`, below `Φ/2 − Φ_hit + T Φ_hit` (Φ_hit from the square's solid angle); slice centre `T (1 − d) Φ (H + D) / 4π (H + D)³` plus the underside's glow `(1/π) ∫ M sin ψ cos ψ dψ dφ`, M = T d E_top; underside luminance `T d E_top / π` |
 
 Beyond the suite:
 

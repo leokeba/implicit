@@ -53,7 +53,15 @@ export type SurfaceMaterial =
      * reflected beyond the critical angle, and crosses the `interior` medium
      * inside (null: clear).
      */
-    | { kind: 'dielectric'; ior: number; abbe: number | null; interior: MediumSpec | null };
+    | { kind: 'dielectric'; ior: number; abbe: number | null; interior: MediumSpec | null }
+    /**
+     * A thin translucent wall (a printed vase wall, paper, opal sheet) as one
+     * event on either face: the photon reflects diffusely with probability
+     * `reflectance`, crosses with `transmittance` (leaving the far face
+     * straight on, or diffusely for the `diffusion` share), and is absorbed
+     * otherwise. Angle-independent. Only on sheets and printed walls.
+     */
+    | { kind: 'thinSheet'; reflectance: number; transmittance: number; diffusion: number };
 
 /**
  * A homogeneous medium: light travelling through it is scattered at
@@ -270,8 +278,9 @@ export interface FarFieldSensorSpec {
 
 /**
  * A pinhole camera seeing the world lit, by light tracing (OPTICS-PLAN.md
- * Phase 4): the emission points, every diffuse or glossy hit and every
- * scattering in hazy air are connected to it by a shadow ray. Each pixel
+ * Phase 4): the emission points, every diffuse or glossy hit, the far face
+ * of every thin-sheet crossing and every scattering in hazy air are
+ * connected to it by a shadow ray. Each pixel
  * holds the mean luminance (cd/m²) and colour over its solid angle. Mirrors
  * and dielectric bodies stay dark (a pinhole cannot be reached through a
  * perfect mirror or a refraction), and sensors do not show.

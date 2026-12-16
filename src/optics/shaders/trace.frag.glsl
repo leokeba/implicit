@@ -136,9 +136,10 @@ uniform float uOptFloorThickness[OPT_BODY_COUNT];  // printed wall only, 0 = ope
 // uOptBodyMaterialBase; its region function (optBodyRegion) picks one.
 uniform int uOptBodyMaterialBase[OPT_BODY_COUNT];
 uniform int uOptBodyMaterialCount[OPT_BODY_COUNT];
-uniform int uOptMaterial[OPT_MAX_MATERIALS];          // 0 absorber, 1 lambert, 2 mirror, 3 glossy, 4 dielectric
+uniform int uOptMaterial[OPT_MAX_MATERIALS];          // 0 absorber, 1 lambert, 2 mirror, 3 glossy, 4 dielectric, 5 thin sheet
 uniform float uOptReflectance[OPT_MAX_MATERIALS];
 uniform float uOptGlossExponent[OPT_MAX_MATERIALS];   // glossy: e of the cos^e lobe
+uniform vec2 uOptTransmission[OPT_MAX_MATERIALS];     // thin sheet: transmittance, and the share of it leaving diffusely
 uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
 // What fills a body with a dielectric surface: its index n(λ) = x + y / λ²
 // (λ in µm; x = 0 for an opaque body) and its medium (per mm: scattering,
@@ -1057,6 +1058,19 @@ void optCrossInterface(int body, vec3 p, inout vec3 ro, inout vec3 rd, float lam
     optMedium = entering ? body : -1;
 }
 
+// --- Thin sheets ------------------------------------------------------------------
+
+// The far face of body i's wall behind p, n the near face's normal (facing
+// out of the wall): marched straight through along -n. False when it is not
+// found within a few wall thicknesses (a hit on a wall's cut edge).
+bool optSheetExit(int i, vec3 p, vec3 n, out vec3 exit) {
+    float offset = optSurfaceOffset(i);
+    vec3 start = p - n * offset;
+    float t = optTraceInside(i, start, -n, 8.0 * uOptShellHalfThickness[i] + 1.0);
+    exit = start - n * max(t, 0.0);
+    return t >= 0.0 && t < OPT_INF;
+}
+
 // --- Emissive bodies --------------------------------------------------------------
 // A point drawn uniformly from the shell |f| / |∇f| < ε around the surface
 // and moved onto it along the gradient is area-uniform on the surface: for a
@@ -1285,6 +1299,29 @@ void optCameraFromSurface(int body, int material, vec3 p, vec3 n, vec3 rd) {
     }
     optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * uOptReflectance[material] * density * gain * optAirTransmittance(dist));
 }
+
+// A thin sheet's far face seen by the camera: the diffusely transmitted
+// share leaves it as from a Lambertian surface, T d cos θ / π. (Its near
+// face reflects like a Lambertian one, through optCameraFromSurface.)
+void optCameraFromSheet(int body, int material, vec3 exit, vec3 nOut) {
+    vec2 uv;
+    vec3 toCamera;
+    float dist;
+    float gain;
+    if (!optCameraProject(exit, uv, toCamera, dist, gain)) {
+        return;
+    }
+    float cosine = dot(nOut, toCamera);
+    vec2 transmission = uOptTransmission[material];
+    if (cosine <= 0.0 || transmission.x * transmission.y <= 0.0) {
+        return;
+    }
+    vec3 ro = exit + nOut * optSurfaceOffset(body);
+    if (!optCameraVisible(ro, toCamera, dist, -1)) {
+        return;
+    }
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * transmission.x * transmission.y * cosine / OPT_PI * gain * optAirTransmittance(dist));
+}
 #endif
 
 // --- One photon ------------------------------------------------------------------
@@ -1442,6 +1479,42 @@ void main() {
             int material = uOptMaterial[slot];
             if (material == 4) {
                 optCrossInterface(body, p, ro, rd, lambda);
+                continue;
+            }
+            if (material == 5) {
+                vec3 n = optBodyNormal(body, p);
+                n = dot(n, rd) > 0.0 ? -n : n;
+                vec3 exit;
+                bool through = optSheetExit(body, p, n, exit);
+                // The camera sees the face on its side: the near one by
+                // reflection, the far one by diffuse transmission.
+                if (cameraEvent == 1) {
+                    if (dot(uOptCameraPos - p, n) > 0.0) {
+                        optCameraFromSurface(body, slot, p, n, rd);
+                    } else if (through) {
+                        optCameraFromSheet(body, slot, exit, -n);
+                    }
+                }
+                float u = optRandom();
+                float reflectance = uOptReflectance[slot];
+                vec2 transmission = uOptTransmission[slot];
+                if (u < reflectance) {
+                    rd = optCosineDirection(n);
+                    ro = p + n * optSurfaceOffset(body);
+                    continue;
+                }
+                if (u >= reflectance + transmission.x) {
+                    optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);
+                    return;
+                }
+                if (!through) {
+                    optEnd(vec2(0.0), OPT_EVENT_LOST, -1, lambda);
+                    return;
+                }
+                if (optRandom() < transmission.y) {
+                    rd = optCosineDirection(-n);
+                }
+                ro = exit - n * optSurfaceOffset(body);
                 continue;
             }
             vec3 n = vec3(0.0);

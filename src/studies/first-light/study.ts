@@ -1,4 +1,4 @@
-import { absorber, defineStudy, dielectric, emissiveBody, farField, filament, followedScene, glossy, lambert, led, medium, mirror, plane, planck, slice, sphereSource, whiteLed, type EmitterSpec, type SensorSpec, type Vec3 } from 'implicit/study';
+import { absorber, defineStudy, dielectric, emissiveBody, farField, filament, followedScene, glossy, lambert, led, medium, mirror, plane, planck, slice, sphereSource, thinSheet, whiteLed, type EmitterSpec, type SensorSpec, type Vec3 } from 'implicit/study';
 
 // The brief's light-trap benchmark with the scene workbench supplying the
 // enclosure: one source inside (or near) the followed scene, one receiver
@@ -9,9 +9,12 @@ export default defineStudy({
 
     params: {
         bodyForm: { default: 0, options: ['Printed wall', 'Solid', 'Nothing'], label: 'Scene as', section: 'Body', description: 'Printed wall: the vase-mode bead around the surface, clipped to the print height, plus solid bottom layers if any.' },
-        material: { default: 0, options: ['Absorber', 'Diffuse (Lambert)', 'Mirror', 'Glossy', 'Glass'], label: 'Material', section: 'Body' },
+        material: { default: 0, options: ['Absorber', 'Diffuse (Lambert)', 'Mirror', 'Glossy', 'Glass', 'Translucent wall'], label: 'Material', section: 'Body', description: 'Translucent wall: the printed wall as a thin sheet that reflects, lets light through or absorbs it (printed walls only).' },
         reflectance: { default: 0.8, min: 0, max: 1, step: 0.01, label: 'Reflectance', section: 'Body', description: 'Used by the diffuse, mirror and glossy materials.' },
         glossSpreadDeg: { default: 10, min: 0.5, max: 60, step: 0.5, unit: '°', label: 'Gloss spread', section: 'Body', description: 'Glossy: how far from the mirror direction the reflection falls to half.' },
+        wallReflectance: { default: 0.3, min: 0, max: 1, step: 0.01, label: 'Wall reflectance', section: 'Body', description: 'Translucent wall: the share of the light hitting it that it sends back, diffusely.' },
+        wallTransmittance: { default: 0.5, min: 0, max: 1, step: 0.01, label: 'Wall transmittance', section: 'Body', description: 'Translucent wall: the share it lets through. With the reflectance at most 1; the rest is absorbed.' },
+        wallDiffusion: { default: 0.9, min: 0, max: 1, step: 0.01, label: 'Wall diffusion', section: 'Body', description: 'Translucent wall: the share of the light through that leaves diffusely (0 clear, 1 opal).' },
         glassIor: { default: 1.49, min: 1.05, max: 2.5, step: 0.01, label: 'Glass index', section: 'Body', description: 'Glass: refractive index at 587.6 nm (acrylic 1.49, PETG 1.57, polycarbonate 1.59, crown glass 1.52).' },
         glassAbbe: { default: 58, min: 10, max: 100, step: 1, label: 'Glass Abbe number', section: 'Body', description: 'Glass: dispersion; lower spreads colours more (acrylic 58, polycarbonate 30).' },
         frostPerMm: { default: 0, min: 0, max: 20, step: 0.1, unit: '/mm', label: 'Frost', section: 'Body', description: 'Glass: scattering inside it, per mm; 0 is clear. A printed translucent wall is a few per mm.' },
@@ -62,6 +65,7 @@ export default defineStudy({
         Mirror: { material: 2 },
         Glossy: { material: 3 },
         Glass: { material: 4, maxBounces: 32 },
+        Translucent: { material: 5, maxBounces: 32 },
     },
     sweeps: {
         temperature: { param: 'temperatureK', values: [2000, 2400, 2700, 3000, 3300], with: { photonBudgetM: 20 } },
@@ -121,7 +125,9 @@ export default defineStudy({
                             abbe: params.glassAbbe,
                             interior: params.frostPerMm > 0 ? medium({ scatteringPerMm: params.frostPerMm, anisotropy: 0.7 }) : undefined,
                         })
-                        : absorber();
+                        : params.material === 5
+                            ? thinSheet({ reflectance: params.wallReflectance, transmittance: params.wallTransmittance, diffusion: params.wallDiffusion })
+                            : absorber();
 
         const sectionNormal: Vec3 = params.section === 1 ? [0, 0, 1] : params.section === 2 ? [1, 0, 0] : [0, 1, 0];
         const section: SensorSpec[] = params.section === 0 ? [] : [slice({

@@ -503,6 +503,7 @@ export class LightTracer {
                 uniforms.set1i(slot('uOptMaterial'), MATERIAL_CODES[material.kind]);
                 uniforms.set1f(slot('uOptReflectance'), material.kind === 'absorber' || material.kind === 'dielectric' ? 0 : material.reflectance);
                 uniforms.set1f(slot('uOptGlossExponent'), material.kind === 'glossy' ? glossExponent(material.spreadDeg) : 0);
+                uniforms.set2f(slot('uOptTransmission'), material.kind === 'thinSheet' ? material.transmittance : 0, material.kind === 'thinSheet' ? material.diffusion : 0);
                 materialBase += 1;
             }
             uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
@@ -945,7 +946,7 @@ function requireObject<T>(value: T | null, what: string): T {
 }
 
 /** uOptMaterial in trace.frag.glsl. */
-const MATERIAL_CODES: Record<SurfaceMaterial['kind'], number> = { absorber: 0, lambert: 1, mirror: 2, glossy: 3, dielectric: 4 };
+const MATERIAL_CODES: Record<SurfaceMaterial['kind'], number> = { absorber: 0, lambert: 1, mirror: 2, glossy: 3, dielectric: 4, thinSheet: 5 };
 
 /** uOptPlaneMode in trace.frag.glsl. */
 const PLANE_MODE_CODES: Record<PlaneSensorSpec['mode'], number> = { absorb: 0, irradiance: 1, fluence: 2 };
