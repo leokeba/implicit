@@ -83,7 +83,7 @@ uniform int uOptEmitterCount;
 uniform vec4 uOptEmitterA[OPT_MAX_EMITTERS];     // xyz: tube or coil axis start, sphere / disc / arc centre; w: wire, sphere or disc radius
 uniform vec4 uOptEmitterB[OPT_MAX_EMITTERS];     // xyz: tube or coil axis end, arc start direction; w: coil or arc, radius of the wire's centreline
 uniform vec4 uOptEmitterN[OPT_MAX_EMITTERS];     // xyz: disc front, arc sweep direction; w: coil, axial advance per turn; arc, sweep (rad)
-uniform vec4 uOptEmitterInfo[OPT_MAX_EMITTERS];  // x: kind (0 tube, 1 sphere, 2 disc, 3 coil, 4 arc, 5 body surface); y: cumulative share of the flux
+uniform vec4 uOptEmitterInfo[OPT_MAX_EMITTERS];  // x: kind (0 tube, 1 sphere, 2 disc, 3 coil, 4 arc, 5 body surface); y: cumulative share of the flux; z: own share; w: emitting area, mm² (0: not seen by the camera pass)
 // A body surface (kind 5) packs A: its cell grid's origin (body-local mm) and
 // cell size; B: the grid's cells per axis and the shell half-width ε; N: the
 // first entry and count of its cells in uOptSurfaceCells, and the body.
@@ -117,6 +117,12 @@ uniform vec3 uOptCameraRight;
 uniform vec3 uOptCameraUp;
 uniform vec2 uOptCameraTan;                   // tangents of the half field of view, horizontal and vertical
 uniform float uOptCameraPixelArea;            // one pixel on the image plane at distance 1
+// The camera pass: one sample per camera pixel, for what the camera sees
+// through mirrors, dielectrics and thin sheets (light tracing cannot reach
+// a pinhole through them).
+uniform int uOptCameraPass;
+uniform int uOptCameraPassIndex;              // keys the pass's random numbers
+uniform ivec2 uOptCameraSize;                 // pixels
 
 #if OPT_BODY_COUNT > 0
 // Per body. Local = rows · (p − translate), in mm; the module reads local / scale.
@@ -348,6 +354,16 @@ float optSampleWavelength(int e) {
     float c1 = texelFetch(uOptSpectrumCdf, ivec2(lo + 1, e), 0).r;
     float f = c1 > c0 ? clamp((u - c0) / (c1 - c0), 0.0, 1.0) : 0.5;
     return uOptBandMinNm + float(lo) + f;
+}
+
+// Emitter e's spectral density at λ (per nm): its CDF's step over the 1 nm bin.
+float optSpectrumDensity(int e, float lambda) {
+    float x = lambda - uOptBandMinNm;
+    if (x < 0.0 || x >= float(uOptBandBins)) {
+        return 0.0;
+    }
+    int bin = int(x);
+    return texelFetch(uOptSpectrumCdf, ivec2(bin + 1, e), 0).r - texelFetch(uOptSpectrumCdf, ivec2(bin, e), 0).r;
 }
 
 int optEmitterKind(int e) {
@@ -786,6 +802,56 @@ float optEmittersHit(vec3 ro, vec3 rd, int convexSource) {
         }
     }
     return best;
+}
+
+// The nearest emitter hit and which one it is (-1 for none).
+float optNearestEmitter(vec3 ro, vec3 rd, out int which) {
+    float best = OPT_INF;
+    which = -1;
+    for (int e = 0; e < OPT_MAX_EMITTERS; e++) {
+        if (e >= uOptEmitterCount) {
+            break;
+        }
+        float t = optEmitterHit(e, ro, rd);
+        if (t < best) {
+            best = t;
+            which = e;
+        }
+    }
+    return best;
+}
+
+// The radiance a ray along rd sees on emitter e at x, at a wavelength drawn
+// as photons draw theirs (emitter by its share, then its spectrum): per watt
+// of the world's in-band flux, per mm² sr. A Lambertian emitter of flux P
+// and area A has radiance P / (π A); at λ that is its share times its
+// density over the density λ was drawn with. Only emitting surfaces shine:
+// a tube's side (not its rounded ends), a disc's front. A body surface does
+// not show here yet (its area is not known on the GPU).
+float optEmitterRadiance(int e, vec3 x, vec3 rd, float lambda) {
+    vec4 info = uOptEmitterInfo[e];
+    if (info.w <= 0.0) {
+        return 0.0;
+    }
+    int kind = optEmitterKind(e);
+    if (kind == 2 && dot(rd, uOptEmitterN[e].xyz) >= 0.0) {
+        return 0.0;
+    }
+    if (kind == 0) {
+        vec3 axis = uOptEmitterB[e].xyz - uOptEmitterA[e].xyz;
+        float along = dot(x - uOptEmitterA[e].xyz, axis) / dot(axis, axis);
+        if (along <= 0.0 || along >= 1.0) {
+            return 0.0;
+        }
+    }
+    float drawn = 0.0;
+    for (int k = 0; k < OPT_MAX_EMITTERS; k++) {
+        if (k >= uOptEmitterCount) {
+            break;
+        }
+        drawn += uOptEmitterInfo[k].z * optSpectrumDensity(k, lambda);
+    }
+    return drawn > 0.0 ? info.z * optSpectrumDensity(e, lambda) / drawn / (OPT_PI * info.w) : 0.0;
 }
 
 // The emission direction: Lambertian about `normal`, or with a portal, a
@@ -1324,12 +1390,129 @@ void optCameraFromSheet(int body, int material, vec3 exit, vec3 nOut) {
 }
 #endif
 
+// --- The camera pass -------------------------------------------------------------
+// One sample per camera pixel: a ray from the pinhole through a random point
+// of the pixel, at a wavelength drawn as photons draw theirs, follows mirrors
+// (weighted by their reflectance), dielectric surfaces (reflected or refracted
+// by Fresnel's odds, as photons are; radiance scales by (n₁/n₂)² across a
+// refraction) and the straight part of thin sheets (T (1 − d)), losing what
+// the media it crosses scatter or absorb. Reaching an emitter after at least
+// one of them, it adds the emitter's radiance. Everything else the camera
+// sees comes from the photons (light tracing to the camera); a ray that
+// meets a rough surface, or an emitter straight away, adds nothing here, so
+// no path is counted twice. Writes CIE XYZ (and Y²) per sample, per watt of
+// in-band flux per mm² sr; the readout divides by the samples.
+
+// CIE 1931 colour matching, Wyman-Sloan-Shirley fit (as splat.vert.glsl and spectra.ts).
+float optLobe(float x, float mu, float invLow, float invHigh) {
+    float t = (x - mu) * (x < mu ? invLow : invHigh);
+    return exp(-0.5 * t * t);
+}
+
+vec3 optCie(float nm) {
+    float x = 0.362 * optLobe(nm, 442.0, 0.0624, 0.0374)
+        + 1.056 * optLobe(nm, 599.8, 0.0264, 0.0323)
+        - 0.065 * optLobe(nm, 501.1, 0.0490, 0.0382);
+    float y = 0.821 * optLobe(nm, 568.8, 0.0213, 0.0247)
+        + 0.286 * optLobe(nm, 530.9, 0.0613, 0.0322);
+    float z = 1.217 * optLobe(nm, 437.0, 0.0845, 0.0278)
+        + 0.681 * optLobe(nm, 459.0, 0.0385, 0.0725);
+    return vec3(x, y, z);
+}
+
+float optCameraSample(vec2 pixel, out float lambda) {
+    lambda = optSampleWavelength(optPickEmitter());
+    vec2 s = (pixel + vec2(optRandom(), optRandom())) / vec2(uOptCameraSize) * 2.0 - 1.0;
+    vec3 rd = normalize(uOptCameraForward + uOptCameraRight * (s.x * uOptCameraTan.x) + uOptCameraUp * (s.y * uOptCameraTan.y));
+    vec3 ro = uOptCameraPos;
+    float throughput = 1.0;
+    int specular = 0;
+#if OPT_BODY_COUNT > 0
+    optMedium = optMediumAt(ro);
+#endif
+    for (int bounce = 0; bounce <= uOptMaxBounces; bounce++) {
+        int emitter;
+        float tEmitter = optNearestEmitter(ro, rd, emitter);
+        float tLimit = min(tEmitter, optWorldExit(ro, rd));
+        int body = -1;
+        float tBody = OPT_INF;
+        vec4 medium = uOptAir;
+#if OPT_BODY_COUNT > 0
+        if (optMedium >= 0) {
+            body = optMedium;
+            tBody = optTraceInside(optMedium, ro, rd, tLimit);
+            medium = uOptBodyMedium[optMedium];
+        } else {
+            tBody = optTraceBodies(ro, rd, tLimit, body);
+        }
+#endif
+        if (tBody < 0.0) {
+            return 0.0;
+        }
+        float tEnd = min(tBody, tLimit);
+        throughput *= exp(-(medium.x + medium.y) * tEnd);
+#if OPT_BODY_COUNT > 0
+        if (tBody < tLimit) {
+            vec3 p = ro + rd * tBody;
+            int slot = optSurfaceMaterial(body, p);
+            int material = uOptMaterial[slot];
+            if (material == 2) {
+                vec3 n = optBodyNormal(body, p);
+                n = dot(n, rd) > 0.0 ? -n : n;
+                throughput *= uOptReflectance[slot];
+                rd = reflect(rd, n);
+                ro = p + n * optSurfaceOffset(body);
+            } else if (material == 4) {
+                int before = optMedium;
+                float index = optBodyIndex(body, lambda);
+                optCrossInterface(body, p, ro, rd, lambda);
+                if (optMedium != before) {
+                    // Light runs the other way: out of the body when the ray enters it.
+                    throughput *= before < 0 ? 1.0 / (index * index) : index * index;
+                }
+            } else if (material == 5) {
+                vec3 n = optBodyNormal(body, p);
+                n = dot(n, rd) > 0.0 ? -n : n;
+                vec3 exit;
+                if (!optSheetExit(body, p, n, exit)) {
+                    return 0.0;
+                }
+                vec2 transmission = uOptTransmission[slot];
+                throughput *= transmission.x * (1.0 - transmission.y);
+                ro = exit - n * optSurfaceOffset(body);
+            } else {
+                return 0.0;
+            }
+            specular += 1;
+            if (throughput <= 0.0) {
+                return 0.0;
+            }
+            continue;
+        }
+#endif
+        if (emitter >= 0 && tEmitter <= tLimit && specular > 0) {
+            return throughput * optEmitterRadiance(emitter, ro + rd * tEmitter, rd, lambda);
+        }
+        return 0.0;
+    }
+    return 0.0;
+}
+
 // --- One photon ------------------------------------------------------------------
 
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     if (uOptCellPass == 1) {
         outStateA = vec4(optCellActive(texel.y * OPT_CELL_PASS_WIDTH + texel.x), 0.0, 0.0, 0.0);
+        return;
+    }
+    if (uOptCameraPass == 1) {
+        optState = optPcg(uint(uOptSeed) ^ optPcg(uint(uOptCameraPassIndex) ^ optPcg(uint(texel.y * uOptCameraSize.x + texel.x) + 0x85ebca6bu)));
+        float lambda;
+        float radiance = optCameraSample(vec2(texel), lambda);
+        vec3 xyz = optCie(lambda) * radiance;
+        outStateA = vec4(xyz, 1.0);
+        outStateB = vec4(xyz.y * xyz.y, 0.0, 0.0, 0.0);
         return;
     }
     uint photon = uint(texel.y * uOptGridWidth + texel.x);

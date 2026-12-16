@@ -189,6 +189,12 @@ const FOLD_INTERVAL_MS = 250;
 /** Keep float32 tallies far below 2^24 between folds: at most this many passes' worth of launches. */
 const MAX_PHOTONS_PER_FOLD = 4_000_000;
 const MAX_PASSES_PER_FRAME = 48;
+/**
+ * One camera pass (a sample per camera pixel through mirrors, dielectrics
+ * and thin sheets) per this many trace passes, counted up to the photon
+ * quota so a run's sample count does not depend on frame timing.
+ */
+const CAMERA_PASS_EVERY = 4;
 /** Submitted frames of trace work allowed in flight before backing off. */
 const MAX_FRAMES_IN_FLIGHT = 3;
 const DEFAULT_STUDY_ID = 'first-light';
@@ -230,6 +236,8 @@ export class LightSession {
     private accumulator: TallyAccumulator | null = null;
     /** Trace passes submitted in this run, and since the last fold. */
     private passesIssued = 0;
+    /** Camera passes run so far: one per CAMERA_PASS_EVERY trace passes, up to the photon quota, so a run's count is fixed. */
+    private cameraPassesIssued = 0;
     private passesSinceFold = 0;
     private lastFoldMs = 0;
     private runStartMs = 0;
@@ -1098,7 +1106,8 @@ export class LightSession {
         if (!this.world || !this.tracer) {
             return;
         }
-        this.accumulator = new TallyAccumulator(layoutAtlas(this.world.sensors));
+        const camera = this.world.sensors.find((sensor) => sensor.kind === 'camera');
+        this.accumulator = new TallyAccumulator(layoutAtlas(this.world.sensors), camera?.kind === 'camera' ? camera.resolution[0] * camera.resolution[1] : 0);
         if (this.job && this.study?.id === this.job.studyId) {
             this.jobRunStarted = true;
         }
@@ -1106,6 +1115,7 @@ export class LightSession {
         this.tracer.resetPhotons();
         this.tracer.clearMap();
         this.passesIssued = 0;
+        this.cameraPassesIssued = 0;
         this.passesSinceFold = 0;
         this.lastFoldMs = performance.now();
         this.runStartMs = this.lastFoldMs;
@@ -1209,9 +1219,15 @@ export class LightSession {
                 }
                 const passes = multiPass ? this.passesPerFrame : Math.max(0, Math.min(this.passesPerFrame, quota - this.passesIssued));
                 if (passes > 0) {
-                    tracer.trace({ world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius, emitterInBandW: this.emission?.emitterInBandW ?? [] }, passes, quota);
+                    const frame = { world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius, emitterInBandW: this.emission?.emitterInBandW ?? [] };
+                    tracer.trace(frame, passes, quota);
                     this.passesIssued += passes;
                     this.passesSinceFold += passes;
+                    const cameraPasses = Math.floor(Math.min(this.passesIssued, quota) / CAMERA_PASS_EVERY) - this.cameraPassesIssued;
+                    if (cameraPasses > 0 && world.sensors.some((sensor) => sensor.kind === 'camera')) {
+                        tracer.traceCamera(frame, this.cameraPassesIssued, cameraPasses);
+                        this.cameraPassesIssued += cameraPasses;
+                    }
                     tracer.markSubmitted();
                 }
             }

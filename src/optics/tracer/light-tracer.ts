@@ -29,7 +29,7 @@ import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName, regionUniformName } from '../world/compose';
-import { arcPoints, bodyInterior, cauchyCoefficients, eventOutputsNeeded, glossExponent, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type EmitterSpec, type LightWorld, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
+import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type EmitterSpec, type LightWorld, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -135,6 +135,11 @@ export class LightTracer {
     /** Every emissive body's cells that can hold shell points, R32F, in turn. */
     private readonly surfaceCellsTexture: WebGLTexture;
     private cellPass: { target: FloatTarget; fbo: WebGLFramebuffer } | null = null;
+    /**
+     * The camera pass's sums, camera-sized: (ΣX, ΣY, ΣZ, samples) and
+     * (ΣY², -, -, -) per pixel, cleared at every fold like the atlas.
+     */
+    private cameraSums: { targets: [FloatTarget, FloatTarget]; fbo: WebGLFramebuffer } | null = null;
     /** The world and program the cell lists were made for, and the lists per emitter index. */
     private surfaceFor: { world: LightWorld; programKey: string | null } | null = null;
     private surfaceCells = new Map<number, SurfaceCells>();
@@ -309,6 +314,11 @@ export class LightTracer {
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.countersFbo);
         gl.clearBufferfv(gl.COLOR, 0, zero);
+        if (this.cameraSums) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.cameraSums.fbo);
+            gl.clearBufferfv(gl.COLOR, 0, zero);
+            gl.clearBufferfv(gl.COLOR, 1, zero);
+        }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
 
@@ -407,6 +417,64 @@ export class LightTracer {
         gl.flush();
     }
 
+    /**
+     * Runs `count` camera passes, numbered from `firstIndex` (which keys their
+     * random numbers): one sample per pixel of the world's camera each, for
+     * what it sees through mirrors, dielectrics and thin sheets.
+     */
+    public traceCamera(frame: TraceFrame, firstIndex: number, count: number): void {
+        const gl = this.gl;
+        const uniforms = this.traceUniforms;
+        const sensor = frame.world.sensors.find((candidate) => candidate.kind === 'camera');
+        if (!this.traceProgram || !uniforms || !sensor || sensor.kind !== 'camera' || count <= 0) {
+            return;
+        }
+        const [width, height] = sensor.resolution;
+        if (!this.cameraSums || this.cameraSums.targets[0].width !== width || this.cameraSums.targets[0].height !== height) {
+            this.releaseCameraSums();
+            const targets: [FloatTarget, FloatTarget] = [this.createFloatTarget(width, height), this.createFloatTarget(width, height)];
+            this.cameraSums = { targets, fbo: this.createFramebuffer(targets) };
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.cameraSums.fbo);
+            gl.clearBufferfv(gl.COLOR, 0, new Float32Array(4));
+            gl.clearBufferfv(gl.COLOR, 1, new Float32Array(4));
+        }
+        this.prepareSurfaces(frame, uniforms);
+        gl.bindVertexArray(this.emptyVao);
+        gl.useProgram(this.traceProgram);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.spectrumTexture);
+        gl.activeTexture(gl.TEXTURE0 + TRACE_SURFACE_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D, this.surfaceCellsTexture);
+        this.bindTraceUniforms(uniforms, frame);
+        uniforms.set1i('uOptCameraPass', 1);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.cameraSums.fbo);
+        gl.viewport(0, 0, width, height);
+        gl.enable(gl.BLEND);
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        for (let index = 0; index < count; index++) {
+            uniforms.set1i('uOptCameraPassIndex', firstIndex + index);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
+        uniforms.set1i('uOptCameraPass', 0);
+        gl.disable(gl.BLEND);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.bindVertexArray(null);
+        gl.flush();
+    }
+
+    private releaseCameraSums(): void {
+        if (!this.cameraSums) {
+            return;
+        }
+        this.gl.deleteFramebuffer(this.cameraSums.fbo);
+        for (const target of this.cameraSums.targets) {
+            this.gl.deleteTexture(target.texture);
+        }
+        this.cameraSums = null;
+    }
+
     private setSplatTarget(mode: number, width: number, height: number): void {
         this.splatUniforms.set1i('uMode', mode);
         const location = this.splatUniforms.location('uTargetSize');
@@ -426,6 +494,7 @@ export class LightTracer {
         uniforms.set1i('uOptBandBins', BAND_BINS);
 
         uniforms.set1i('uOptCellPass', 0);
+        uniforms.set1i('uOptCameraPass', 0);
         uniforms.set1i('uOptSurfaceCells', TRACE_SURFACE_UNIT);
         uniforms.set1i('uOptEmitterCount', emitters.length);
         const { portal } = trace;
@@ -456,6 +525,10 @@ export class LightTracer {
                 uniforms.set3f('uOptCameraUp', ...sensor.up);
                 uniforms.set2f('uOptCameraTan', tanU, tanV);
                 uniforms.set1f('uOptCameraPixelArea', ((2 * tanU) / width) * ((2 * tanV) / height));
+                const size = uniforms.location('uOptCameraSize');
+                if (size !== null) {
+                    this.gl.uniform2i(size, width, height);
+                }
                 return;
             }
             uniforms.set1i(`uOptPlaneSensor[${planes}]`, index);
@@ -659,6 +732,20 @@ export class LightTracer {
             inFlight += slots[slot * 4] >= 0 ? 1 : 0;
         }
         into.add(tally, tallySquared, counters, launched, inFlight);
+        if (this.cameraSums && into.camera) {
+            const { width: cameraWidth, height: cameraHeight } = this.cameraSums.targets[0];
+            if (cameraWidth * cameraHeight * 4 === into.camera.tally.length) {
+                const sums = new Float32Array(cameraWidth * cameraHeight * 4);
+                const squares = new Float32Array(cameraWidth * cameraHeight * 4);
+                gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.cameraSums.fbo);
+                gl.readBuffer(gl.COLOR_ATTACHMENT0);
+                gl.readPixels(0, 0, cameraWidth, cameraHeight, gl.RGBA, gl.FLOAT, sums);
+                gl.readBuffer(gl.COLOR_ATTACHMENT1);
+                gl.readPixels(0, 0, cameraWidth, cameraHeight, gl.RGBA, gl.FLOAT, squares);
+                gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+                into.addCamera(sums, squares);
+            }
+        }
         this.clearTallies();
     }
 
@@ -862,6 +949,7 @@ export class LightTracer {
         gl.deleteProgram(this.splatProgram);
         gl.deleteProgram(this.overlayProgram);
         this.releaseAtlas();
+        this.releaseCameraSums();
         if (this.cellPass) {
             gl.deleteTexture(this.cellPass.target.texture);
             gl.deleteFramebuffer(this.cellPass.fbo);
@@ -972,6 +1060,8 @@ function packEmitters(emitters: EmitterSpec[], inBandW: number[], surfaces: Map<
         const o = 4 * index;
         cumulative += Math.max(0, inBandW[index] ?? 0);
         info[o + 1] = total > 0 ? cumulative / total : (index + 1) / emitters.length;
+        info[o + 2] = total > 0 ? Math.max(0, inBandW[index] ?? 0) / total : 1 / emitters.length;
+        info[o + 3] = emittingAreaMm2(emitter) ?? 0;
         if (emitter.kind === 'surface') {
             info[o] = 5;
             const cells = surfaces.get(index);

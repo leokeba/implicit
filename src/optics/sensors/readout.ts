@@ -322,13 +322,27 @@ function readCamera(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Came
     const xyz = new Float64Array(pixels * 3);
     const relativeError = new Float64Array(pixels);
     let maxLuminance = 0;
+    // The camera pass's samples (what is seen through mirrors, dielectrics
+    // and thin sheets), each per watt of in-band flux per mm² sr: their mean,
+    // added to what the photons brought.
+    const pass = accumulator.camera;
+    const nitsPerSampleY = LUMENS_PER_WATT_AT_PEAK * emission.inBandW * 1e6;
     for (let pixel = 0; pixel < pixels; pixel++) {
         const y = tally[pixel * 4 + 1];
+        let sigma = standardError(y, squared[pixel], photons) * nitsPerY;
         luminance[pixel] = y * nitsPerY;
         xyz[pixel * 3] = tally[pixel * 4] * nitsPerY;
-        xyz[pixel * 3 + 1] = luminance[pixel];
         xyz[pixel * 3 + 2] = tally[pixel * 4 + 2] * nitsPerY;
-        relativeError[pixel] = y > 0 ? standardError(y, squared[pixel], photons) / y : Infinity;
+        const samples = pass ? pass.tally[pixel * 4 + 3] : 0;
+        if (pass && samples > 0) {
+            const scale = nitsPerSampleY / samples;
+            luminance[pixel] += pass.tally[pixel * 4 + 1] * scale;
+            xyz[pixel * 3] += pass.tally[pixel * 4] * scale;
+            xyz[pixel * 3 + 2] += pass.tally[pixel * 4 + 2] * scale;
+            sigma = Math.hypot(sigma, standardError(pass.tally[pixel * 4 + 1], pass.squared[pixel], samples) * scale);
+        }
+        xyz[pixel * 3 + 1] = luminance[pixel];
+        relativeError[pixel] = luminance[pixel] > 0 ? sigma / luminance[pixel] : Infinity;
         maxLuminance = Math.max(maxLuminance, luminance[pixel]);
     }
     return {

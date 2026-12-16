@@ -471,8 +471,8 @@ export function glossy(options: { reflectance: number; spreadDeg: number }): Sur
  * polycarbonate 30), `interior` an optional medium() inside: absorption for
  * tinted glass, scattering for frosted or opal material. Photons inside a
  * body see only its surface: keep other bodies out of a dielectric one.
- * The camera cannot see through it (a pinhole is not reached through a
- * refraction), nor its reflections.
+ * The camera sees emitters through it and in its reflections (the camera
+ * pass), but not yet the rough surfaces behind it.
  */
 export function dielectric(options: { ior: number; abbe?: number; interior?: MediumSpec }): SurfaceMaterial {
     return { kind: 'dielectric', ior: options.ior, abbe: options.abbe ?? null, interior: options.interior ?? null };
@@ -821,10 +821,11 @@ export function farField(options: { id?: string; gammaBins?: number; cBins?: num
  * A pinhole camera at `position` looking at `target`, seeing the world lit
  * by light tracing: each pixel holds the mean luminance (cd/m²) and colour
  * over its solid angle. `fovDeg` is the vertical field of view; `up` (+Y by
- * default) only orients the picture. Mirrors and dielectric bodies stay
- * dark and hide what is behind them: a pinhole cannot be reached through a
- * perfect mirror or a refraction. Hazy air shows (medium()), and thin
- * sheets glow with what they let through diffusely. Sensors do not.
+ * default) only orients the picture. Emitters show in mirrors, through
+ * dielectric bodies and through the clear part of thin sheets (a pass from
+ * the camera); rough surfaces seen through them stay dark for now. Hazy air
+ * shows (medium()), and thin sheets glow with what they let through
+ * diffusely. Sensors do not.
  *
  * The picture's right is up × forward, as in the viewport: the world's
  * x, z, y are the printer's X, Y, Z, so this is the right-handed view of the

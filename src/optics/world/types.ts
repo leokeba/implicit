@@ -218,6 +218,33 @@ export type EmitterSpec =
      */
     | (EmitterBase & { kind: 'surface'; body: string });
 
+/**
+ * The area an emitter's light leaves from, mm²: its radiance is P / (π A).
+ * A tube's side, a disc's front, a wire's surface along its centreline;
+ * null for a body surface, whose area is not known in advance.
+ */
+export function emittingAreaMm2(emitter: EmitterSpec): number | null {
+    if (emitter.kind === 'surface') {
+        return null;
+    }
+    const wire = (length: number) => 2 * Math.PI * emitter.radiusMm * length;
+    switch (emitter.kind) {
+        case 'tube':
+            return wire(Math.hypot(emitter.b[0] - emitter.a[0], emitter.b[1] - emitter.a[1], emitter.b[2] - emitter.a[2]));
+        case 'helix': {
+            const axis = Math.hypot(emitter.b[0] - emitter.a[0], emitter.b[1] - emitter.a[1], emitter.b[2] - emitter.a[2]);
+            // Each turn runs 2π R around while advancing one pitch.
+            return wire(axis * Math.hypot((2 * Math.PI * emitter.coilRadiusMm) / emitter.pitchMm, 1));
+        }
+        case 'arc':
+            return wire((emitter.arcRadiusMm * emitter.sweepDeg * Math.PI) / 180);
+        case 'sphere':
+            return 4 * Math.PI * emitter.radiusMm ** 2;
+        case 'disc':
+            return Math.PI * emitter.radiusMm ** 2;
+    }
+}
+
 /** Emissive bodies one world can hold (each samples its own cell list). */
 export const MAX_SURFACE_EMITTERS = 4;
 
@@ -280,10 +307,11 @@ export interface FarFieldSensorSpec {
  * A pinhole camera seeing the world lit, by light tracing (OPTICS-PLAN.md
  * Phase 4): the emission points, every diffuse or glossy hit, the far face
  * of every thin-sheet crossing and every scattering in hazy air are
- * connected to it by a shadow ray. Each pixel
- * holds the mean luminance (cd/m²) and colour over its solid angle. Mirrors
- * and dielectric bodies stay dark (a pinhole cannot be reached through a
- * perfect mirror or a refraction), and sensors do not show.
+ * connected to it by a shadow ray; a camera pass adds the emitters seen
+ * through mirrors, dielectrics and clear sheets (a pinhole cannot be reached
+ * through them). Each pixel holds the mean luminance (cd/m²) and colour over
+ * its solid angle. Rough surfaces seen through them stay dark for now, and
+ * sensors do not show.
  * Axes: `forward` into the picture, `right` and `up` along its edges.
  */
 export interface CameraSensorSpec {
