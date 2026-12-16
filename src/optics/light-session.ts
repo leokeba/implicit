@@ -981,9 +981,9 @@ export class LightSession {
         this.tracer.requestTraceProgram(traceProgramKey(programs, this.tracer.eventOutputs), composeTraceFragmentSource(programs, this.tracer.eventOutputs));
 
         try {
-            const needed = eventOutputsNeeded(world.sensors);
+            const needed = eventOutputsNeeded(world);
             if (needed > this.tracer.eventOutputs) {
-                throw new Error(`This world's slices and camera need ${needed} event outputs per trace pass; this GPU offers ${this.tracer.eventOutputs} (each slice takes one, a camera two, and one is always kept).`);
+                throw new Error(`This world's slices and camera need ${needed} event outputs per trace pass; this GPU offers ${this.tracer.eventOutputs} (each slice takes one, a camera two, its irradiance grid one, and one is always kept).`);
             }
             this.tracer.setAtlasLayout(layoutAtlas(world.sensors));
         } catch (error) {
@@ -1210,7 +1210,7 @@ export class LightSession {
             // otherwise some photons need more passes, and the run goes on
             // until a fold finds every slot finished.
             const quota = Math.ceil(world.trace.photonBudget / PHOTONS_PER_BATCH);
-            const multiPass = eventOutputsNeeded(world.sensors) > 1;
+            const multiPass = eventOutputsNeeded(world) > 1;
             if (pending >= MAX_FRAMES_IN_FLIGHT) {
                 this.passesPerFrame = Math.max(1, Math.floor(this.passesPerFrame * 0.75));
             } else {

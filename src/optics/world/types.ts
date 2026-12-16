@@ -26,7 +26,8 @@ export const MAX_PLANE_SENSORS = 6;
 /**
  * Slices (transparent planes) one world can hold: a trace pass writes a
  * segment's crossings plus a terminal event, at most OPT_EVENT_OUTPUTS (5);
- * a camera takes two of them (eventOutputsNeeded). GPUs with fewer than 8
+ * a camera takes two of them, and its irradiance grid one more
+ * (eventOutputsNeeded). GPUs with fewer than 8
  * draw buffers hold fewer (LightTracer.eventOutputs).
  */
 export const MAX_SLICES = 4;
@@ -324,9 +325,10 @@ export interface FarFieldSensorSpec {
  * of every thin-sheet crossing and every scattering in hazy air are
  * connected to it by a shadow ray; a camera pass adds the emitters seen
  * through mirrors, dielectrics and clear sheets (a pinhole cannot be reached
- * through them). Each pixel holds the mean luminance (cd/m²) and colour over
- * its solid angle. Rough surfaces seen through them stay dark for now, and
- * sensors do not show.
+ * through them), and the diffuse surfaces seen that way through an
+ * irradiance grid the photons fill. Each pixel holds the mean luminance
+ * (cd/m²) and colour over its solid angle. Glossy surfaces seen through them
+ * stay dark, and sensors do not show.
  * Axes: `forward` into the picture, `right` and `up` along its edges.
  */
 export interface CameraSensorSpec {
@@ -377,9 +379,28 @@ export function sensorBinGrid(sensor: SensorSpec): [number, number] {
 /** Events one trace pass can write per photon, at most (trace.frag.glsl OPT_EVENT_OUTPUTS). */
 export const MAX_EVENT_OUTPUTS = 5;
 
-/** Event outputs one trace pass needs: one per slice, two with a camera, one terminal. */
-export function eventOutputsNeeded(sensors: SensorSpec[]): number {
-    const slices = sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
-    const cameras = sensors.filter((sensor) => sensor.kind === 'camera').length;
-    return slices + 2 * cameras + 1;
+/**
+ * Whether the camera pass needs the irradiance grid (trace.frag.glsl, "The
+ * irradiance grid"): a camera, a surface it sees through or in (a mirror, a
+ * dielectric, a thin sheet's clear share), and a diffuse surface it can see
+ * that way (Lambert, a thin sheet's diffuse faces).
+ */
+export function irradianceGridNeeded(world: Pick<LightWorld, 'bodies' | 'sensors'>): boolean {
+    if (!world.sensors.some((sensor) => sensor.kind === 'camera')) {
+        return false;
+    }
+    const surfaces = world.bodies.flatMap((body) => bodySurfaceMaterials(body.material));
+    const specular = surfaces.some((surface) => surface.kind === 'mirror'
+        || surface.kind === 'dielectric'
+        || (surface.kind === 'thinSheet' && surface.transmittance * (1 - surface.diffusion) > 0));
+    const diffuse = surfaces.some((surface) => surface.kind === 'lambert'
+        || (surface.kind === 'thinSheet' && (surface.reflectance > 0 || surface.transmittance * surface.diffusion > 0)));
+    return specular && diffuse;
+}
+
+/** Event outputs one trace pass needs: one per slice, two with a camera, one for the irradiance grid, one terminal. */
+export function eventOutputsNeeded(world: Pick<LightWorld, 'bodies' | 'sensors'>): number {
+    const slices = world.sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
+    const cameras = world.sensors.filter((sensor) => sensor.kind === 'camera').length;
+    return slices + 2 * cameras + (irradianceGridNeeded(world) ? 1 : 0) + 1;
 }

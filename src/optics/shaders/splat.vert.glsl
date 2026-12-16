@@ -4,10 +4,12 @@ precision highp int;
 precision highp sampler2D;
 
 // Splat pass: one point per event output of each photon, no vertex buffers.
-// The point lands on its sensor's bin in the atlas (uMode 0) or on its event
-// kind's counter (uMode 1), and additive float blending accumulates the
-// channels there, each scaled by the event's weight (the photon's weight, 1
-// unless a portal biased emission; a fluence slice divides it by |cos θ|).
+// The point lands on its sensor's bin in the atlas (uMode 0), on its event
+// kind's counter (uMode 1), or in the irradiance grid (uMode 2: a grid event
+// on its patch, a terminal event on one of the ended-photon counters after
+// the patches), and additive float blending accumulates the channels there,
+// each scaled by the event's weight (the photon's weight, 1 unless a portal
+// biased emission; a fluence slice divides it by |cos θ|).
 
 #define OPT_MAX_SENSORS 8
 
@@ -19,12 +21,19 @@ uniform int uMode;
 uniform int uSensorCount;
 uniform vec4 uSensorSlot[OPT_MAX_SENSORS];   // x, y, width, height in atlas texels
 uniform int uCounterRows;
+uniform int uIrrPatches;    // the grid's patches; its ended-photon counters follow them
+uniform int uIrrWidth;      // texels per row of the grid target
 
 out vec4 vTally;
 out vec4 vTallySquared;
 
 // Keep in step with EVENT_SENSOR_STRIDE in tracer/events.ts.
 const int OPT_SENSOR_STRIDE = 16;
+// Keep in step with trace.frag.glsl: the last terminal kind, the grid's kind, its counters.
+const int OPT_LAST_TERMINAL = 6;
+const int OPT_EVENT_GRID = 9;
+const int OPT_IRR_COUNTERS = 64;
+const int OPT_COUNTER_KINDS = 9;
 
 // CIE 1931 colour matching, Wyman-Sloan-Shirley fit (same as spectra.ts).
 float optLobe(float x, float mu, float invLow, float invHigh) {
@@ -66,7 +75,28 @@ void main() {
     vec3 xyz = optCie(texelFetch(uState, texel, 0).w);
 
     vec2 cell;
-    if (uMode == 1) {
+    if (uMode == 2) {
+        int texelIndex;
+        if (kind == OPT_EVENT_GRID) {
+            // The patch index travels in u; it is exact well past any grid's size.
+            texelIndex = int(event.x + 0.5);
+            float y = xyz.y * weight;
+            vTally = vec4(xyz * weight, y * y);
+        } else if (kind <= OPT_LAST_TERMINAL) {
+            // One ended photon, on a counter of its own so no float32 texel counts them all.
+            texelIndex = uIrrPatches + photon % OPT_IRR_COUNTERS;
+            vTally = vec4(1.0, 0.0, 0.0, 0.0);
+        } else {
+            optHidePoint();
+            return;
+        }
+        vTallySquared = vec4(0.0);
+        cell = vec2(float(texelIndex % uIrrWidth), float(texelIndex / uIrrWidth));
+    } else if (uMode == 1) {
+        if (kind >= OPT_COUNTER_KINDS) {
+            optHidePoint();
+            return;
+        }
         // Spread over rows so no float32 texel sums a whole batch.
         cell = vec2(float(kind), float(photon % uCounterRows));
         // Count, ΣY, ΣY², Σw: the count closes the bookkeeping exactly, Σw estimates the share.

@@ -22,20 +22,23 @@ export class TallyAccumulator {
 
     /**
      * The camera pass's sums, when the world has a camera: per pixel ΣX, ΣY,
-     * ΣZ and the sample count (interleaved by 4), and ΣY². Its samples are
-     * normalized by their own count, not by the photons.
+     * ΣZ and the sample count (interleaved by 4), ΣY², and the sum of the
+     * variances the irradiance grid's noise gives each sample's Y. Its
+     * samples are normalized by their own count, not by the photons.
      */
-    public readonly camera: { tally: Float64Array; squared: Float64Array } | null;
+    public readonly camera: { tally: Float64Array; squared: Float64Array; gridVariance: Float64Array } | null;
 
     constructor(public readonly layout: AtlasLayout, cameraPixels = 0) {
         const texels = layout.width * layout.height;
         this.tally = new Float64Array(texels * 4);
         this.tallySquared = new Float64Array(texels);
         this.events = new Float64Array(EVENT_COUNTER_SLOTS * 4);
-        this.camera = cameraPixels > 0 ? { tally: new Float64Array(cameraPixels * 4), squared: new Float64Array(cameraPixels) } : null;
+        this.camera = cameraPixels > 0
+            ? { tally: new Float64Array(cameraPixels * 4), squared: new Float64Array(cameraPixels), gridVariance: new Float64Array(cameraPixels) }
+            : null;
     }
 
-    /** Adds a fold of the camera pass's targets: (ΣX, ΣY, ΣZ, samples) and (ΣY², -, -, -) per pixel. */
+    /** Adds a fold of the camera pass's targets: (ΣX, ΣY, ΣZ, samples) and (ΣY², Σ grid variance, -, -) per pixel. */
     public addCamera(sums: Float32Array, squares: Float32Array): void {
         if (!this.camera) {
             return;
@@ -45,6 +48,7 @@ export class TallyAccumulator {
         }
         for (let pixel = 0; pixel < this.camera.squared.length; pixel++) {
             this.camera.squared[pixel] += squares[pixel * 4];
+            this.camera.gridVariance[pixel] += squares[pixel * 4 + 1];
         }
     }
 

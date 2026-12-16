@@ -508,8 +508,8 @@ export function glossy(options: { reflectance: number; spreadDeg: number }): Sur
  * polycarbonate 30), `interior` an optional medium() inside: absorption for
  * tinted glass, scattering for frosted or opal material. Photons inside a
  * body see only its surface: keep other bodies out of a dielectric one.
- * The camera sees emitters through it and in its reflections (the camera
- * pass), but not yet the rough surfaces behind it.
+ * The camera sees emitters and diffuse surfaces through it and in its
+ * reflections (the camera pass), but not glossy ones.
  */
 export function dielectric(options: { ior: number; abbe?: number; interior?: MediumSpec }): SurfaceMaterial {
     return { kind: 'dielectric', ior: options.ior, abbe: options.abbe ?? null, interior: options.interior ?? null };
@@ -523,7 +523,7 @@ export function dielectric(options: { ior: number; abbe?: number; interior?: Med
  * together; the rest is absorbed). Light through leaves the far face in its
  * own direction, or diffusely for the `diffusion` share (0 clear, 1 opal).
  * Angle-independent, as measured at normal incidence. The camera sees the
- * diffuse parts on both faces, but not light passing straight through.
+ * diffuse parts on both faces, and what lies behind the clear part.
  */
 export function thinSheet(options: { reflectance: number; transmittance: number; diffusion?: number }): SurfaceMaterial {
     return { kind: 'thinSheet', reflectance: options.reflectance, transmittance: options.transmittance, diffusion: options.diffusion ?? 1 };
@@ -860,7 +860,8 @@ export function farField(options: { id?: string; gammaBins?: number; cBins?: num
  * over its solid angle. `fovDeg` is the vertical field of view; `up` (+Y by
  * default) only orients the picture. Emitters show in mirrors, through
  * dielectric bodies and through the clear part of thin sheets (a pass from
- * the camera); rough surfaces seen through them stay dark for now. Hazy air
+ * the camera), and so do diffuse surfaces, read from an irradiance grid the
+ * photons fill; glossy ones stay dark there. Hazy air
  * shows (medium()), and thin sheets glow with what they let through
  * diffusely. Sensors do not.
  *
@@ -1219,10 +1220,14 @@ export function normalizeStudyWorld(input: unknown): LightWorld {
             throw new Error(`emissiveBody(): there is no body '${surface.body}'${bodies.length > 0 ? ` (bodies: ${bodies.map((body) => body.id).join(', ')})` : ''}.`);
         }
     }
+    const sensors = normalizeSensors(world.sensors);
+    if (eventOutputsNeeded({ bodies, sensors }) > MAX_EVENT_OUTPUTS) {
+        throw new Error(`A camera that sees diffuse surfaces through mirrors, glass or clear sheets also needs room for its irradiance grid: with it, a world holds at most ${MAX_SLICES - 3} slices.`);
+    }
     return {
         bodies,
         emitters,
-        sensors: normalizeSensors(world.sensors),
+        sensors,
         air: world.air === undefined ? null : normalizeMedium(world.air, 'air'),
         trace: normalizeTrace(world.trace),
     };
@@ -1588,7 +1593,7 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
     if (cameras > 1) {
         throw new Error('A world holds at most one camera.');
     }
-    if (eventOutputsNeeded(normalized) > MAX_EVENT_OUTPUTS) {
+    if (eventOutputsNeeded({ bodies: [], sensors: normalized }) > MAX_EVENT_OUTPUTS) {
         throw new Error(`A camera takes the room of two slices: with one, a world holds at most ${MAX_SLICES - 2} slices.`);
     }
     return normalized;

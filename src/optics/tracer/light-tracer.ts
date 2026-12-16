@@ -29,7 +29,7 @@ import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName, regionUniformName } from '../world/compose';
-import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type EmitterSpec, type LightWorld, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
+import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, irradianceGridNeeded, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type EmitterSpec, type LightWorld, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -51,6 +51,25 @@ const CELL_PASS_WIDTH = 512;
 const SURFACE_CELL_WIDTH = 1024;
 /** The shell's half-width ε, in cells. */
 const SHELL_EPS_CELLS = 0.2;
+
+/**
+ * The irradiance grid (trace.frag.glsl, "The irradiance grid"): at most this
+ * many patches (cells × 6 normal bins), in a target IRRADIANCE_WIDTH wide
+ * (OPT_IRR_WIDTH), followed by IRRADIANCE_COUNTERS ended-photon counters
+ * (OPT_IRR_COUNTERS). 2²¹ patches of RGBA32F are 32 MB.
+ */
+const IRRADIANCE_PATCHES = 1 << 21;
+const IRRADIANCE_WIDTH = 2048;
+const IRRADIANCE_COUNTERS = 64;
+
+/** The irradiance grid over the bodies' box: cubic cells, `dims` of them. */
+interface IrradianceLayout {
+    origin: Vec3;
+    cell: number;
+    dims: [number, number, number];
+    patches: number;
+    rows: number;
+}
 
 /** An emissive body's grid and where its cells sit in the cell list. */
 interface SurfaceCells {
@@ -140,6 +159,12 @@ export class LightTracer {
      * (ΣY², -, -, -) per pixel, cleared at every fold like the atlas.
      */
     private cameraSums: { targets: [FloatTarget, FloatTarget]; fbo: WebGLFramebuffer } | null = null;
+    /**
+     * The irradiance grid's sums, kept for the whole run (cleared with the
+     * photons, not at folds: the camera pass reads them on the GPU), and the
+     * layout they were made for; null when the world needs no grid.
+     */
+    private irradiance: { layout: IrradianceLayout; target: FloatTarget; fbo: WebGLFramebuffer } | null = null;
     /** The world and program the cell lists were made for, and the lists per emitter index. */
     private surfaceFor: { world: LightWorld; programKey: string | null } | null = null;
     private surfaceCells = new Map<number, SurfaceCells>();
@@ -324,13 +349,17 @@ export class LightTracer {
 
     // --- Trace and splat -------------------------------------------------------
 
-    /** Ends every slot's photon and zeroes its launches: a new run starts from photon 0. */
+    /** Ends every slot's photon and zeroes its launches and the irradiance grid: a new run starts from photon 0. */
     public resetPhotons(): void {
         const gl = this.gl;
         const ended = new Float32Array([-1, 0, 0, 0]);
         for (const framebuffer of this.passFbos) {
             gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
             gl.clearBufferfv(gl.COLOR, 2, ended);
+        }
+        if (this.irradiance) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.irradiance.fbo);
+            gl.clearBufferfv(gl.COLOR, 0, new Float32Array(4));
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         this.passCount = 0;
@@ -345,9 +374,10 @@ export class LightTracer {
             return;
         }
         this.prepareSurfaces(frame, uniforms);
+        const irradiance = this.prepareIrradiance(frame);
         // A pass fits a launch's camera event and one segment's events, so it
         // finishes at least one segment of every live photon.
-        const eventsUsed = Math.min(this.eventOutputs, eventOutputsNeeded(frame.world.sensors));
+        const eventsUsed = Math.min(this.eventOutputs, eventOutputsNeeded(frame.world));
 
         const splat = this.splatUniforms;
         gl.useProgram(this.splatProgram);
@@ -359,6 +389,8 @@ export class LightTracer {
         splat.set1i('uGridWidth', PHOTON_GRID);
         splat.set1i('uEvents', SPLAT_EVENTS_UNIT);
         splat.set1i('uState', SPLAT_STATE_UNIT);
+        splat.set1i('uIrrPatches', irradiance?.layout.patches ?? 0);
+        splat.set1i('uIrrWidth', IRRADIANCE_WIDTH);
         gl.activeTexture(gl.TEXTURE0 + SPLAT_EVENTS_UNIT);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.events);
 
@@ -408,6 +440,13 @@ export class LightTracer {
             gl.viewport(0, 0, EVENT_COUNTER_SLOTS, COUNTER_ROWS);
             this.setSplatTarget(1, EVENT_COUNTER_SLOTS, COUNTER_ROWS);
             gl.drawArrays(gl.POINTS, 0, points);
+
+            if (irradiance) {
+                gl.bindFramebuffer(gl.FRAMEBUFFER, irradiance.fbo);
+                gl.viewport(0, 0, IRRADIANCE_WIDTH, irradiance.layout.rows);
+                this.setSplatTarget(2, IRRADIANCE_WIDTH, irradiance.layout.rows);
+                gl.drawArrays(gl.POINTS, 0, points);
+            }
         }
 
         gl.disable(gl.BLEND);
@@ -439,6 +478,7 @@ export class LightTracer {
             gl.clearBufferfv(gl.COLOR, 1, new Float32Array(4));
         }
         this.prepareSurfaces(frame, uniforms);
+        this.prepareIrradiance(frame);
         gl.bindVertexArray(this.emptyVao);
         gl.useProgram(this.traceProgram);
         gl.activeTexture(gl.TEXTURE0);
@@ -462,6 +502,61 @@ export class LightTracer {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.bindVertexArray(null);
         gl.flush();
+    }
+
+    /**
+     * Sizes the irradiance grid for this frame's world: cubic cells over the
+     * bodies' box, as many as IRRADIANCE_PATCHES allows. (Re)allocates and
+     * clears it when the layout changes; null, and released, when the world
+     * needs no grid.
+     */
+    private prepareIrradiance(frame: TraceFrame): { layout: IrradianceLayout; target: FloatTarget; fbo: WebGLFramebuffer } | null {
+        const gl = this.gl;
+        const bounds = frame.bodiesBounds;
+        if (!bounds || !irradianceGridNeeded(frame.world)) {
+            this.releaseIrradiance();
+            return null;
+        }
+        const extent = [0, 1, 2].map((axis) => Math.max(1e-3, bounds.max[axis] - bounds.min[axis]));
+        const cells = Math.floor(IRRADIANCE_PATCHES / 6);
+        let cell = Math.cbrt((extent[0] * extent[1] * extent[2]) / cells);
+        let dims = extent.map((length) => Math.max(1, Math.ceil(length / cell))) as [number, number, number];
+        while (dims[0] * dims[1] * dims[2] > cells) {
+            cell *= 1.02;
+            dims = extent.map((length) => Math.max(1, Math.ceil(length / cell))) as [number, number, number];
+        }
+        const patches = dims[0] * dims[1] * dims[2] * 6;
+        const layout: IrradianceLayout = {
+            origin: [...bounds.min],
+            cell,
+            dims,
+            patches,
+            rows: Math.ceil((patches + IRRADIANCE_COUNTERS) / IRRADIANCE_WIDTH),
+        };
+        if (this.irradiance && JSON.stringify(this.irradiance.layout) === JSON.stringify(layout)) {
+            return this.irradiance;
+        }
+        const rows = this.irradiance?.target.height;
+        if (this.irradiance && rows === layout.rows) {
+            this.irradiance.layout = layout;
+        } else {
+            this.releaseIrradiance();
+            const target = this.createFloatTarget(IRRADIANCE_WIDTH, layout.rows);
+            this.irradiance = { layout, target, fbo: this.createFramebuffer([target]) };
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.irradiance.fbo);
+        gl.clearBufferfv(gl.COLOR, 0, new Float32Array(4));
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return this.irradiance;
+    }
+
+    private releaseIrradiance(): void {
+        if (!this.irradiance) {
+            return;
+        }
+        this.gl.deleteFramebuffer(this.irradiance.fbo);
+        this.gl.deleteTexture(this.irradiance.target.texture);
+        this.irradiance = null;
     }
 
     private releaseCameraSums(): void {
@@ -496,6 +591,24 @@ export class LightTracer {
         uniforms.set1i('uOptCellPass', 0);
         uniforms.set1i('uOptCameraPass', 0);
         uniforms.set1i('uOptSurfaceCells', TRACE_SURFACE_UNIT);
+
+        // The irradiance grid, read by the camera pass on its own unit.
+        const irradiance = this.irradiance;
+        uniforms.set1i('uOptIrrOn', irradiance ? 1 : 0);
+        uniforms.set1i('uOptIrrTally', TRACE_IRRADIANCE_UNIT);
+        this.gl.activeTexture(this.gl.TEXTURE0 + TRACE_IRRADIANCE_UNIT);
+        this.gl.bindTexture(this.gl.TEXTURE_2D, irradiance?.target.texture ?? null);
+        this.gl.activeTexture(this.gl.TEXTURE0);
+        if (irradiance) {
+            const { layout } = irradiance;
+            uniforms.set3f('uOptIrrOrigin', ...layout.origin);
+            uniforms.set1f('uOptIrrCell', layout.cell);
+            const dims = uniforms.location('uOptIrrDims');
+            if (dims !== null) {
+                this.gl.uniform3i(dims, ...layout.dims);
+            }
+            uniforms.set1i('uOptIrrPatches', layout.patches);
+        }
         uniforms.set1i('uOptEmitterCount', emitters.length);
         const { portal } = trace;
         uniforms.set4f('uOptPortal', portal?.center[0] ?? 0, portal?.center[1] ?? 0, portal?.center[2] ?? 0, portal?.radiusMm ?? 0);
@@ -950,6 +1063,7 @@ export class LightTracer {
         gl.deleteProgram(this.overlayProgram);
         this.releaseAtlas();
         this.releaseCameraSums();
+        this.releaseIrradiance();
         if (this.cellPass) {
             gl.deleteTexture(this.cellPass.target.texture);
             gl.deleteFramebuffer(this.cellPass.fbo);
@@ -1042,6 +1156,7 @@ const PLANE_MODE_CODES: Record<PlaneSensorSpec['mode'], number> = { absorb: 0, i
 /** Texture units: the trace pass reads the spectrum on 0 and the previous state on 1–3; the splat reads the events and the new state. */
 const TRACE_STATE_UNIT = 1;
 const TRACE_SURFACE_UNIT = 6;
+const TRACE_IRRADIANCE_UNIT = 7;
 const SPLAT_EVENTS_UNIT = 4;
 const SPLAT_STATE_UNIT = 5;
 

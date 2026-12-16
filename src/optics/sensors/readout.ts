@@ -58,6 +58,11 @@ export interface CameraReadout {
     xyz: Float64Array;
     /** Relative standard error of each pixel's luminance (Infinity when dark). */
     relativeError: Float64Array;
+    /**
+     * The part of `relativeError` that pixels seeing the same irradiance grid
+     * cell share (the camera pass's reads of it); 0 elsewhere.
+     */
+    sharedError: Float64Array;
     maxLuminance: number;
     /** The 99th percentile of the lit pixels: a filament seen directly would set any exposure to its own brightness. */
     scaleLuminance: number;
@@ -321,10 +326,14 @@ function readCamera(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Came
     const luminance = new Float64Array(pixels);
     const xyz = new Float64Array(pixels * 3);
     const relativeError = new Float64Array(pixels);
+    const sharedError = new Float64Array(pixels);
     let maxLuminance = 0;
     // The camera pass's samples (what is seen through mirrors, dielectrics
     // and thin sheets), each per watt of in-band flux per mm² sr: their mean,
-    // added to what the photons brought.
+    // added to what the photons brought. What they read from the irradiance
+    // grid carries the grid's noise, which every sample of a pixel, and the
+    // pixels seeing the same cell, share: its σ is the mean of the samples'
+    // grid variances, not divided down by their count.
     const pass = accumulator.camera;
     const nitsPerSampleY = LUMENS_PER_WATT_AT_PEAK * emission.inBandW * 1e6;
     for (let pixel = 0; pixel < pixels; pixel++) {
@@ -334,15 +343,18 @@ function readCamera(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Came
         xyz[pixel * 3] = tally[pixel * 4] * nitsPerY;
         xyz[pixel * 3 + 2] = tally[pixel * 4 + 2] * nitsPerY;
         const samples = pass ? pass.tally[pixel * 4 + 3] : 0;
+        let shared = 0;
         if (pass && samples > 0) {
             const scale = nitsPerSampleY / samples;
             luminance[pixel] += pass.tally[pixel * 4 + 1] * scale;
             xyz[pixel * 3] += pass.tally[pixel * 4] * scale;
             xyz[pixel * 3 + 2] += pass.tally[pixel * 4 + 2] * scale;
             sigma = Math.hypot(sigma, standardError(pass.tally[pixel * 4 + 1], pass.squared[pixel], samples) * scale);
+            shared = Math.sqrt(Math.max(0, pass.gridVariance[pixel]) / samples) * nitsPerSampleY;
         }
         xyz[pixel * 3 + 1] = luminance[pixel];
-        relativeError[pixel] = luminance[pixel] > 0 ? sigma / luminance[pixel] : Infinity;
+        relativeError[pixel] = luminance[pixel] > 0 ? Math.hypot(sigma, shared) / luminance[pixel] : Infinity;
+        sharedError[pixel] = luminance[pixel] > 0 ? shared / luminance[pixel] : 0;
         maxLuminance = Math.max(maxLuminance, luminance[pixel]);
     }
     return {
@@ -353,6 +365,7 @@ function readCamera(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Came
         luminance,
         xyz,
         relativeError,
+        sharedError,
         maxLuminance,
         scaleLuminance: litPercentile(luminance, 0.99, maxLuminance),
     };
@@ -368,6 +381,9 @@ export interface CameraBlock {
 export function cameraBlock(readout: CameraReadout, u: number, v: number, size: number): CameraBlock {
     let sum = 0;
     let variance = 0;
+    // The irradiance grid's share of the error adds up pixel by pixel, as
+    // if the block saw one cell: averaging does not reduce it.
+    let shared = 0;
     let count = 0;
     for (let row = v; row < v + size; row++) {
         for (let column = u; column < u + size; column++) {
@@ -378,11 +394,13 @@ export function cameraBlock(readout: CameraReadout, u: number, v: number, size: 
             const value = readout.luminance[pixel];
             sum += value;
             const error = Number.isFinite(readout.relativeError[pixel]) ? value * readout.relativeError[pixel] : 0;
-            variance += error * error;
+            const common = value * readout.sharedError[pixel];
+            variance += Math.max(0, error * error - common * common);
+            shared += common;
             count += 1;
         }
     }
-    return { luminance: sum / count, luminanceSigma: Math.sqrt(variance) / count };
+    return { luminance: sum / count, luminanceSigma: Math.hypot(Math.sqrt(variance), shared) / count };
 }
 
 /** Mean intensity over a band of γ rows, all C, with its standard error. */
