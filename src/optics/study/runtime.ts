@@ -28,6 +28,7 @@ import {
     glossExponent,
     MAX_BODIES,
     MAX_EMITTERS,
+    MAX_MATERIALS,
     MAX_PLANE_SENSORS,
     MAX_SENSOR_BINS,
     MAX_EVENT_OUTPUTS,
@@ -43,8 +44,10 @@ import {
     type PlaneSensorSpec,
     type PortalSpec,
     type PowerSpec,
+    type RegionMaterials,
     type SensorSpec,
     type SpectrumSpec,
+    type SurfaceMaterial,
     type TraceSettings,
 } from '../world/types';
 import { clampStudyParam, type StudyParamSpec } from './params';
@@ -66,8 +69,10 @@ export type {
     PlaneSensorSpec,
     PortalSpec,
     PowerSpec,
+    RegionMaterials,
     SensorSpec,
     SpectrumSpec,
+    SurfaceMaterial,
     TraceSettings,
 } from '../world/types';
 
@@ -429,16 +434,16 @@ export function glslBody(options: {
     };
 }
 
-export function absorber(): BodyMaterial {
+export function absorber(): SurfaceMaterial {
     return { kind: 'absorber' };
 }
 
 /** Diffuse reflection; photons survive each bounce with probability `reflectance`. */
-export function lambert(options: { reflectance: number }): BodyMaterial {
+export function lambert(options: { reflectance: number }): SurfaceMaterial {
     return { kind: 'lambert', reflectance: options.reflectance };
 }
 
-export function mirror(options: { reflectance: number }): BodyMaterial {
+export function mirror(options: { reflectance: number }): SurfaceMaterial {
     return { kind: 'mirror', reflectance: options.reflectance };
 }
 
@@ -446,8 +451,28 @@ export function mirror(options: { reflectance: number }): BodyMaterial {
  * Glossy reflection: a lobe about the mirror direction whose intensity
  * halves `spreadDeg` away from it (a few degrees: polished; tens: satin).
  */
-export function glossy(options: { reflectance: number; spreadDeg: number }): BodyMaterial {
+export function glossy(options: { reflectance: number; spreadDeg: number }): SurfaceMaterial {
     return { kind: 'glossy', reflectance: options.reflectance, spreadDeg: options.spreadDeg };
+}
+
+/**
+ * Several materials on one body. `glsl` (GLSL ES 3.00, functions and consts
+ * only) defines `int <entry>(vec3 p)` (default `region`), p in the body's
+ * local mm: where the body is placed, before any scene scale. Each surface
+ * point takes `materials[region]`; an index outside the list clamps to it.
+ * `uniforms` are floats the function reads by name. For example, a shade
+ * painted black below 20 mm:
+ *
+ *     regions({ glsl: 'int region(vec3 p) { return p.y < 20.0 ? 1 : 0; }', materials: [lambert({ reflectance: 0.8 }), absorber()] })
+ */
+export function regions(options: { glsl: string; entry?: string; uniforms?: Record<string, number>; materials: SurfaceMaterial[] }): RegionMaterials {
+    return {
+        kind: 'regions',
+        glsl: options.glsl,
+        entry: options.entry ?? 'region',
+        uniforms: { ...(options.uniforms ?? {}) },
+        materials: [...options.materials],
+    };
 }
 
 
@@ -1087,7 +1112,8 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
     }
     const ids = new Set<string>();
     let scenes = 0;
-    return bodies.map((body, index) => {
+    let materials = 0;
+    const normalized = bodies.map((body, index): BodySpec => {
         if (!body || typeof body !== 'object' || !body.source) {
             throw new Error(`bodies[${index}] must come from followedScene(), pinnedScene() or glslBody().`);
         }
@@ -1099,22 +1125,14 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
             throw new Error(`Two bodies share the id '${body.id}'.`);
         }
         ids.add(body.id);
-        const material = body.material;
-        if (!material || !['absorber', 'lambert', 'mirror', 'glossy'].includes(material.kind)) {
-            throw new Error(`${label}: material must come from absorber(), lambert(), mirror() or glossy().`);
-        }
-        if (material.kind !== 'absorber') {
-            requireRange(material.reflectance, 0, 1, `${label}: material.reflectance`);
-        }
-        if (material.kind === 'glossy') {
-            requireRange(material.spreadDeg, 0.1, 80, `${label}: material.spreadDeg`);
-        }
+        const material = normalizeBodyMaterial(body.material, label);
+        materials += material.kind === 'regions' ? material.materials.length : 1;
         requireVec(body.transform?.translateMm, `${label}: transform.translateMm`);
         requireVec(body.transform?.rotateDeg, `${label}: transform.rotateDeg`);
         requireRange(body.lipschitz, 1, 64, `${label}: lipschitz`);
         const common = {
             id: body.id,
-            material: { ...material },
+            material,
             transform: { translateMm: [...body.transform.translateMm] as Vec3, rotateDeg: [...body.transform.rotateDeg] as Vec3 },
             lipschitz: body.lipschitz,
         };
@@ -1171,6 +1189,48 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
             },
         };
     });
+    if (materials > MAX_MATERIALS) {
+        throw new Error(`A world holds at most ${MAX_MATERIALS} surface materials over all bodies and regions (got ${materials}).`);
+    }
+    return normalized;
+}
+
+function normalizeSurfaceMaterial(material: SurfaceMaterial | undefined, label: string): SurfaceMaterial {
+    if (!material || !['absorber', 'lambert', 'mirror', 'glossy'].includes(material.kind)) {
+        throw new Error(`${label} must come from absorber(), lambert(), mirror() or glossy().`);
+    }
+    if (material.kind !== 'absorber') {
+        requireRange(material.reflectance, 0, 1, `${label}.reflectance`);
+    }
+    if (material.kind === 'glossy') {
+        requireRange(material.spreadDeg, 0.1, 80, `${label}.spreadDeg`);
+    }
+    return { ...material };
+}
+
+function normalizeBodyMaterial(material: BodyMaterial | undefined, label: string): BodyMaterial {
+    if (material?.kind !== 'regions') {
+        return normalizeSurfaceMaterial(material, `${label}: material`);
+    }
+    if (typeof material.glsl !== 'string' || !material.glsl.trim()) {
+        throw new Error(`${label}: regions() needs glsl source.`);
+    }
+    if (/^\s*(#version|uniform\b|void\s+main\b)/m.test(material.glsl)) {
+        throw new Error(`${label}: regions() glsl holds functions and consts only (no #version, uniform or main); pass values as uniforms.`);
+    }
+    if (typeof material.entry !== 'string' || !/^[A-Za-z_]\w*$/.test(material.entry)) {
+        throw new Error(`${label}: regions() entry must be the name of a GLSL function.`);
+    }
+    if (!Array.isArray(material.materials) || material.materials.length < 1) {
+        throw new Error(`${label}: regions() needs at least one material.`);
+    }
+    return {
+        kind: 'regions',
+        glsl: material.glsl,
+        entry: material.entry,
+        uniforms: normalizeUniforms(material.uniforms, `${label}: regions()`),
+        materials: material.materials.map((surface, index) => normalizeSurfaceMaterial(surface, `${label}: regions() materials[${index}]`)),
+    };
 }
 
 function normalizeEmitters(emitters: EmitterSpec[] | undefined): EmitterSpec[] {

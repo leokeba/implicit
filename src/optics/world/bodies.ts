@@ -6,7 +6,7 @@
 
 import type { StepBands } from '../../core/gl/step-bands';
 import type { GeometryBounds, GeometryModule, Vec3 } from '../geometry/contract';
-import type { BodyMaterial, BodySource, BodySpec } from './types';
+import { bodySurfaceMaterials, type BodyMaterial, type BodySource, type BodySpec, type SurfaceMaterial } from './types';
 
 /** Resolves a pinned scene's module (the geometry library, on the core side). */
 export type PinnedSceneResolver = (source: Extract<BodySource, { kind: 'pinnedScene' }>) => GeometryModule;
@@ -24,6 +24,8 @@ export interface BodyProgram {
     uniformNames: string[];
     /** vec4 array uniforms: name and element count. */
     uniformArrays: Array<{ name: string; length: number }>;
+    /** The study's region function, when the body has several materials. */
+    region: { glsl: string; entry: string; uniformNames: string[] } | null;
 }
 
 export interface TraceBody {
@@ -49,6 +51,10 @@ export interface TraceBody {
     /** World-to-local rotation, as rows. */
     rows: [Vec3, Vec3, Vec3];
     material: BodyMaterial;
+    /** The surface materials in region order (one without regions). */
+    materials: SurfaceMaterial[];
+    /** The region function's uniform values by their own names. */
+    regionUniforms: Record<string, number>;
     lipschitz: number;
     /** The bound per height band in module units (gl/step-bands.ts), or null to use `lipschitz` throughout. */
     lipschitzBands: StepBands | null;
@@ -69,6 +75,15 @@ export function resolveBodies(bodies: BodySpec[], scene: GeometryModule | null, 
 }
 
 function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: PinnedSceneResolver): TraceBody {
+    const { material } = body;
+    const region = material.kind === 'regions'
+        ? { glsl: material.glsl, entry: material.entry, uniformNames: Object.keys(material.uniforms).sort() }
+        : null;
+    const surfaces = {
+        material,
+        materials: bodySurfaceMaterials(material),
+        regionUniforms: material.kind === 'regions' ? material.uniforms : {},
+    };
     const rotation = rotationMatrix(body.transform.rotateDeg);
     const rows: [Vec3, Vec3, Vec3] = [
         [rotation[0][0], rotation[1][0], rotation[2][0]],
@@ -106,6 +121,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
                 uniformArrays: Object.entries(scene.uniformArrays)
                     .map(([name, values]) => ({ name, length: Math.max(1, Math.ceil(values.length / 4)) }))
                     .sort((left, right) => left.name.localeCompare(right.name)),
+                region,
             },
             uniforms: scene.uniforms,
             uniformArrays: scene.uniformArrays,
@@ -117,7 +133,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
             worldBounds: place(localBounds),
             translateMm: body.transform.translateMm,
             rows,
-            material: body.material,
+            ...surfaces,
             // The study's bound and the scene's own, whichever is larger.
             lipschitz: Math.max(body.lipschitz, scene.lipschitz),
             lipschitzBands: scene.lipschitzBands && {
@@ -133,7 +149,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
         id: body.id,
         followsScene: false,
         sceneTitle: null,
-        program: { label: `study body '${body.id}'`, glsl: source.glsl, entry: source.entry, uniformNames: Object.keys(source.uniforms).sort(), uniformArrays: [] },
+        program: { label: `study body '${body.id}'`, glsl: source.glsl, entry: source.entry, uniformNames: Object.keys(source.uniforms).sort(), uniformArrays: [], region },
         uniforms: source.uniforms,
         uniformArrays: {},
         unitsToMm: 1,
@@ -144,7 +160,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, pinned: Pinne
         worldBounds: place(source.boundsMm),
         translateMm: body.transform.translateMm,
         rows,
-        material: body.material,
+        ...surfaces,
         lipschitz: body.lipschitz,
         lipschitzBands: null,
         provenance: `glsl ${hashText(source.glsl)} ${JSON.stringify(source.uniforms)}`,

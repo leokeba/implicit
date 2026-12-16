@@ -249,7 +249,7 @@ Filaments are tungsten (`tungsten(T)`, see *Spectral tungsten* in section 5): sl
 
 ### 4.7 Materials
 
-Each body has one material in v1. Per-region materials come later, through an optional `material` function in the contract, only when needed.
+Each body has one material, or several through `regions()` (done, see *Per-region materials* in section 5): the study's region function picks one per surface point.
 
 | Phase | Material | Model |
 | --- | --- | --- |
@@ -542,6 +542,13 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Panel:** the picture is sRGB from XYZ, with no white balance, exposed so the 99th-percentile luminance is white at 0 EV, plus an EV slider. It shows a pixel's luminance on hover, exports as PNG, and its pixels export as CSV (luminance, XYZ, error). The viewport overlay draws the camera's frustum.
 - **Validation:** V13 checks a Lambertian sphere seen directly (`Φ / 4π²R²`) and a lit Lambertian floor at two points (`ρE/π`, averaged over each pixel's footprint), at the speed of a world without a camera. V1–V12 trace exactly as before.
 
+### Per-region materials (done, 2026-12-16)
+
+- **The material:** `regions({ glsl, entry?, uniforms?, materials })` gives one body several surface materials. The study's GLSL defines `int region(vec3 p)`, p in the body's local mm (placed, before any scene scale), and each surface point takes `materials[region]`, clamped to the list. It reads float uniforms by name, like a `glslBody`, so moving a boundary never recompiles.
+- **Why in the study, not the contract:** the plan had an optional `material` function on the geometry contract. Materials are optics, and the same scene is printed in different filaments and lit in different studies, so the region function lives with the study and works on every body source alike: a followed scene, a pinned one or study GLSL. A scene can still grow named parts the region function reads later, if a design needs them.
+- **Tracer:** a world holds up to 16 surface materials over all bodies (`MAX_MATERIALS`). Each body has a base and a count in the material arrays; the composer splices the region functions (prefixed per body) into `optBodyRegion(body, local)`, evaluated only at hits on a body with more than one material.
+- **Validation:** V14 is V13 with the floor split at x = 0 into a light and a dark half, each checked through the camera.
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -618,7 +625,7 @@ Each item is added when a study needs it:
 - **"Seen" camera** (done, below): light tracing to camera. Each scattering vertex is connected to the camera with a shadow ray and splatted into an image, plus a direct view of emitters. The result is physically lit views of the fixture and of the patterns it throws, from the same kernel.
 - **Emissive geometry modules** (arbitrary emissive surfaces), via a precomputed area-weighted surface point set.
 - **Dielectrics with dispersion; homogeneous media,** including visible beams in haze.
-- **Per-region materials,** via an optional `material` function in the geometry contract.
+- **Per-region materials** (done, below): a study's region function picks one of a body's materials per surface point.
 
 ### Not planned (revisit only on a concrete need)
 
@@ -646,6 +653,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V11 | Lambertian disc facing down onto a wide glossy floor | reflected flux (far field's upper half plus light back on the disc) = ρ Φ ∫ (1 − loss(θ)) 2 sin θ cos θ dθ, with loss(θ) the share of the lobe under the surface, by quadrature |
 | V12 | Small isotropic sphere over a Lambertian disc floor, three slices between them, far field | `down` (irradiance from above) `Φ d / (4π R³)`; `up` (from below) `∫ L cos α dΩ` with the floor radiance `L = ρ E_floor / π`; fluence `Φ / (4π R²) + ∫ L dΩ` (quadrature); far field below `Φ (1/2 − Ω/4π)`, above `Φ (1/2 + ρ Ω/4π)` |
 | V13 | Lambertian sphere source over a Lambertian disc floor, camera looking down at the floor | sphere seen directly `L = Φ / (4π² R²)`; floor at the centre and 100 mm off `L = ρ E / π`, E from the inverse square, averaged over each pixel's footprint |
+| V14 | V13 with the floor split by a region function into two reflectances | each half 80 mm off the centre `L = ρ E / π` with its own ρ |
 
 Beyond the suite:
 

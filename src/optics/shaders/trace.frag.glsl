@@ -55,6 +55,7 @@ const float OPT_COIL_EPS = 1e-4;   // mm, hit tolerance on the coil's wire
 const int OPT_COIL_STEPS = 160;
 #define OPT_MAX_PLANES 6
 #define OPT_MAX_EMITTERS 16
+#define OPT_MAX_MATERIALS 16
 
 uniform int uOptSeed;
 uniform int uOptLaunchQuota;    // photons each slot launches in the run
@@ -111,9 +112,13 @@ uniform vec3 uOptBodyWorldMax[OPT_BODY_COUNT];
 uniform int uOptBodyForm[OPT_BODY_COUNT];          // 0 solid, 1 printed wall, 2 sheet
 uniform float uOptShellHalfThickness[OPT_BODY_COUNT];
 uniform float uOptFloorThickness[OPT_BODY_COUNT];  // printed wall only, 0 = open bottom
-uniform int uOptMaterial[OPT_BODY_COUNT];          // 0 absorber, 1 lambert, 2 mirror, 3 glossy
-uniform float uOptReflectance[OPT_BODY_COUNT];
-uniform float uOptGlossExponent[OPT_BODY_COUNT];   // glossy: e of the cos^e lobe
+// A body's surface materials are uOptBodyMaterialCount entries from
+// uOptBodyMaterialBase; its region function (optBodyRegion) picks one.
+uniform int uOptBodyMaterialBase[OPT_BODY_COUNT];
+uniform int uOptBodyMaterialCount[OPT_BODY_COUNT];
+uniform int uOptMaterial[OPT_MAX_MATERIALS];          // 0 absorber, 1 lambert, 2 mirror, 3 glossy
+uniform float uOptReflectance[OPT_MAX_MATERIALS];
+uniform float uOptGlossExponent[OPT_MAX_MATERIALS];   // glossy: e of the cos^e lobe
 uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
 // Per height band of the module's bounds (gl/step-bands.ts), module units:
 // (minY, band height), and per band (1 / L, cap below, cap above, 0).
@@ -868,6 +873,15 @@ float optWorldStep(vec3 p, vec3 rd, out int body) {
     return best;
 }
 
+// The surface material at p (world mm) on body i: its region's entry.
+int optSurfaceMaterial(int i, vec3 p) {
+    if (uOptBodyMaterialCount[i] <= 1) {
+        return uOptBodyMaterialBase[i];
+    }
+    int region = clamp(optBodyRegion(i, optBodyLocal(i, p)), 0, uOptBodyMaterialCount[i] - 1);
+    return uOptBodyMaterialBase[i] + region;
+}
+
 vec3 optBodyNormal(int i, vec3 p) {
     const float h = 0.002;
     const vec2 k = vec2(1.0, -1.0);
@@ -988,7 +1002,7 @@ void optCameraFromEmitter(vec3 origin, vec3 normal, int convexSource) {
 // intensity reflected towards it is ρ times the density of the outgoing
 // direction, cos θ / π (diffuse) or (e + 1) / 2π cos^e α about the mirror
 // direction (glossy). Mirrors cannot be connected to a pinhole and stay dark.
-void optCameraFromSurface(int body, vec3 p, vec3 n, vec3 rd) {
+void optCameraFromSurface(int material, vec3 p, vec3 n, vec3 rd) {
     vec2 uv;
     vec3 toCamera;
     float dist;
@@ -1001,8 +1015,8 @@ void optCameraFromSurface(int body, vec3 p, vec3 n, vec3 rd) {
         return;
     }
     float density;
-    if (uOptMaterial[body] == 3) {
-        float e = uOptGlossExponent[body];
+    if (uOptMaterial[material] == 3) {
+        float e = uOptGlossExponent[material];
         float alignment = dot(reflect(rd, n), toCamera);
         density = alignment > 0.0 ? (e + 1.0) / (2.0 * OPT_PI) * pow(alignment, e) : 0.0;
     } else {
@@ -1015,7 +1029,7 @@ void optCameraFromSurface(int body, vec3 p, vec3 n, vec3 rd) {
     if (!optCameraVisible(ro, toCamera, dist, -1)) {
         return;
     }
-    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * uOptReflectance[body] * density * gain);
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * uOptReflectance[material] * density * gain);
 }
 #endif
 
@@ -1121,16 +1135,17 @@ void main() {
 #if OPT_BODY_COUNT > 0
         if (tBody < tLimit) {
             vec3 p = ro + rd * tBody;
-            int material = uOptMaterial[body];
+            int slot = optSurfaceMaterial(body, p);
+            int material = uOptMaterial[slot];
             vec3 n = vec3(0.0);
             bool hasNormal = false;
             if (uOptCameraSensor >= 0 && (material == 1 || material == 3)) {
                 n = optBodyNormal(body, p);
                 n = dot(n, rd) > 0.0 ? -n : n;
                 hasNormal = true;
-                optCameraFromSurface(body, p, n, rd);
+                optCameraFromSurface(slot, p, n, rd);
             }
-            if (material == 0 || optRandom() >= uOptReflectance[body]) {
+            if (material == 0 || optRandom() >= uOptReflectance[slot]) {
                 optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);
                 return;
             }
@@ -1139,7 +1154,7 @@ void main() {
                 n = dot(n, rd) > 0.0 ? -n : n;
             }
             if (material == 3) {
-                rd = optPhongDirection(reflect(rd, n), uOptGlossExponent[body]);
+                rd = optPhongDirection(reflect(rd, n), uOptGlossExponent[slot]);
                 if (dot(rd, n) <= 0.0) {
                     // The lobe reached under the surface: absorbed there.
                     optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);

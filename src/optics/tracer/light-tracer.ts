@@ -28,8 +28,8 @@ import type { TallyAccumulator } from '../sensors/accumulator';
 import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
-import { bodyUniformName } from '../world/compose';
-import { arcPoints, eventOutputsNeeded, glossExponent, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type BodyMaterial, type EmitterSpec, type LightWorld, type PlaneSensorSpec } from '../world/types';
+import { bodyUniformName, regionUniformName } from '../world/compose';
+import { arcPoints, eventOutputsNeeded, glossExponent, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type EmitterSpec, type LightWorld, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -434,9 +434,13 @@ export class LightTracer {
         uniforms.set1i('uOptFarFieldSensor', farField);
         uniforms.set1i('uOptCameraSensor', camera);
 
+        let materialBase = 0;
         bodies.forEach((body, index) => {
             for (const [name, value] of Object.entries(body.uniforms)) {
                 uniforms.set1f(bodyUniformName(index, name), value);
+            }
+            for (const [name, value] of Object.entries(body.regionUniforms)) {
+                uniforms.set1f(regionUniformName(index, name), value);
             }
             for (const [name, values] of Object.entries(body.uniformArrays)) {
                 uniforms.set4fv(bodyUniformName(index, name), new Float32Array(values));
@@ -454,10 +458,15 @@ export class LightTracer {
             uniforms.set1i(at('uOptBodyForm'), body.form);
             uniforms.set1f(at('uOptShellHalfThickness'), body.halfThicknessMm);
             uniforms.set1f(at('uOptFloorThickness'), body.floorMm);
-            const { material } = body;
-            uniforms.set1i(at('uOptMaterial'), MATERIAL_CODES[material.kind]);
-            uniforms.set1f(at('uOptReflectance'), material.kind === 'absorber' ? 0 : material.reflectance);
-            uniforms.set1f(at('uOptGlossExponent'), material.kind === 'glossy' ? glossExponent(material.spreadDeg) : 0);
+            uniforms.set1i(at('uOptBodyMaterialBase'), materialBase);
+            uniforms.set1i(at('uOptBodyMaterialCount'), body.materials.length);
+            for (const material of body.materials) {
+                const slot = (name: string): string => `${name}[${materialBase}]`;
+                uniforms.set1i(slot('uOptMaterial'), MATERIAL_CODES[material.kind]);
+                uniforms.set1f(slot('uOptReflectance'), material.kind === 'absorber' ? 0 : material.reflectance);
+                uniforms.set1f(slot('uOptGlossExponent'), material.kind === 'glossy' ? glossExponent(material.spreadDeg) : 0);
+                materialBase += 1;
+            }
             uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
             const bandRange = stepBandRange(body.lipschitzBands);
             uniforms.set2f(at('uOptStepBandRange'), bandRange.minY, bandRange.height);
@@ -790,7 +799,7 @@ function requireObject<T>(value: T | null, what: string): T {
 }
 
 /** uOptMaterial in trace.frag.glsl. */
-const MATERIAL_CODES: Record<BodyMaterial['kind'], number> = { absorber: 0, lambert: 1, mirror: 2, glossy: 3 };
+const MATERIAL_CODES: Record<SurfaceMaterial['kind'], number> = { absorber: 0, lambert: 1, mirror: 2, glossy: 3 };
 
 /** uOptPlaneMode in trace.frag.glsl. */
 const PLANE_MODE_CODES: Record<PlaneSensorSpec['mode'], number> = { absorb: 0, irradiance: 1, fluence: 2 };

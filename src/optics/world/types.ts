@@ -32,7 +32,8 @@ export const MAX_SENSOR_BINS = 512;
 
 export type BodyFormRequest = 'printed' | 'solid';
 
-export type BodyMaterial =
+/** What one surface does with the light that hits it. */
+export type SurfaceMaterial =
     | { kind: 'absorber' }
     | { kind: 'lambert'; reflectance: number }
     | { kind: 'mirror'; reflectance: number }
@@ -43,6 +44,31 @@ export type BodyMaterial =
      * reflects a little less than `reflectance`.
      */
     | { kind: 'glossy'; reflectance: number; spreadDeg: number };
+
+/**
+ * Several materials on one body: the study's GLSL ES 3.00 function
+ * `int <entry>(vec3 p)` names the region of each surface point, p in the
+ * body's local mm (placed, before any module scale), and region k takes
+ * `materials[k]` (indices outside the list clamp to it). The function reads
+ * the float `uniforms` by name, like a glslBody.
+ */
+export interface RegionMaterials {
+    kind: 'regions';
+    glsl: string;
+    entry: string;
+    uniforms: Record<string, number>;
+    materials: SurfaceMaterial[];
+}
+
+export type BodyMaterial = SurfaceMaterial | RegionMaterials;
+
+/** Surface materials one world can hold, over all bodies and regions (OPT_MAX_MATERIALS in trace.frag.glsl). */
+export const MAX_MATERIALS = 16;
+
+/** A body's surface materials in region order: one, or one per region. */
+export function bodySurfaceMaterials(material: BodyMaterial): SurfaceMaterial[] {
+    return material.kind === 'regions' ? material.materials : [material];
+}
 
 /**
  * A body's placement: local coordinates (mm) are rotated by `rotateDeg`

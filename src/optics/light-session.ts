@@ -1188,19 +1188,20 @@ export class LightSession {
             // in flight, and back off once the queue is full, so the GPU stays
             // busy without the UI falling behind.
             const pending = tracer.pendingSubmissions();
-            // Each slot launches its share of the budget. Without slices every
-            // photon ends in the pass that launched it, so `quota` passes run
-            // the budget exactly; with slices some photons need more passes,
-            // and the run goes on until a fold finds every slot finished.
+            // Each slot launches its share of the budget. When a photon writes
+            // only its terminal event (no slices, no camera) it ends in the
+            // pass that launched it, so `quota` passes run the budget exactly;
+            // otherwise some photons need more passes, and the run goes on
+            // until a fold finds every slot finished.
             const quota = Math.ceil(world.trace.photonBudget / PHOTONS_PER_BATCH);
-            const slices = world.sensors.some((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb');
+            const multiPass = eventOutputsNeeded(world.sensors) > 1;
             if (pending >= MAX_FRAMES_IN_FLIGHT) {
                 this.passesPerFrame = Math.max(1, Math.floor(this.passesPerFrame * 0.75));
             } else {
                 if (pending < MAX_FRAMES_IN_FLIGHT - 1) {
                     this.passesPerFrame = Math.min(MAX_PASSES_PER_FRAME, Math.max(this.passesPerFrame + 1, Math.ceil(this.passesPerFrame * 1.25)));
                 }
-                const passes = slices ? this.passesPerFrame : Math.max(0, Math.min(this.passesPerFrame, quota - this.passesIssued));
+                const passes = multiPass ? this.passesPerFrame : Math.max(0, Math.min(this.passesPerFrame, quota - this.passesIssued));
                 if (passes > 0) {
                     tracer.trace({ world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius, emitterInBandW: this.emission?.emitterInBandW ?? [] }, passes, quota);
                     this.passesIssued += passes;

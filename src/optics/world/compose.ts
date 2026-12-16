@@ -23,6 +23,16 @@ export function bodyUniformName(index: number, name: string): string {
     return prefixedName(bodyPrefix(index), name);
 }
 
+/** The prefix of body `index`'s region function and its uniforms. */
+function regionPrefix(index: number): string {
+    return `or${index}`;
+}
+
+/** The name a body's region-function uniform has in the composed shader. */
+export function regionUniformName(index: number, name: string): string {
+    return prefixedName(regionPrefix(index), name);
+}
+
 /** `eventOutputs`: events one pass writes per photon (the tracer's, set by the GPU's draw buffers). */
 export function composeTraceFragmentSource(bodies: BodyProgram[], eventOutputs: number): string {
     const index = traceFragmentTemplate.indexOf(GEOMETRY_TOKEN);
@@ -39,7 +49,8 @@ export function composeTraceFragmentSource(bodies: BodyProgram[], eventOutputs: 
 export function traceProgramKey(bodies: BodyProgram[], eventOutputs: number): string {
     return `${eventOutputs}\n` + bodies.map((body) => {
         const arrays = body.uniformArrays.map((array) => `${array.name}[${array.length}]`).join(',');
-        return `${body.entry}\n${body.uniformNames.join(',')}\n${arrays}\n${body.glsl}`;
+        const region = body.region ? `\n${body.region.entry}\n${body.region.uniformNames.join(',')}\n${body.region.glsl}` : '';
+        return `${body.entry}\n${body.uniformNames.join(',')}\n${arrays}\n${body.glsl}${region}`;
     }).join('\n\u0000\n') || 'empty';
 }
 
@@ -49,6 +60,7 @@ function composeGeometryBlock(bodies: BodyProgram[]): string {
         return lines.join('\n');
     }
     const dispatch: string[] = [];
+    const regions: string[] = [];
     bodies.forEach((body, index) => {
         const prefix = bodyPrefix(index);
         const renamed = prefixGlslSymbols(body.glsl, prefix, [...body.uniformNames, ...body.uniformArrays.map((array) => array.name)]);
@@ -60,12 +72,28 @@ function composeGeometryBlock(bodies: BodyProgram[]): string {
             renamed.source,
         );
         dispatch.push(`    if (body == ${index}) { return ${renamed.rename(body.entry)}(p); }`);
+        if (body.region) {
+            const region = prefixGlslSymbols(body.region.glsl, regionPrefix(index), body.region.uniformNames);
+            lines.push(
+                '',
+                `// Body ${index}: its region function`,
+                ...body.region.uniformNames.map((name) => `uniform float ${region.rename(name)};`),
+                region.source,
+            );
+            regions.push(`    if (body == ${index}) { return int(${region.rename(body.region.entry)}(local)); }`);
+        }
     });
     lines.push(
         '',
         'float optModuleField(int body, vec3 p) {',
         ...dispatch,
         '    return 1e30;',
+        '}',
+        '',
+        '// The region of a surface point, local mm (0 for a body with one material).',
+        'int optBodyRegion(int body, vec3 local) {',
+        ...regions,
+        '    return 0;',
         '}',
     );
     return lines.join('\n');
