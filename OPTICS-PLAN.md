@@ -565,6 +565,13 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Camera:** a pinhole is not reached through a refraction, so dielectric bodies stay dark and hide what is behind them, like mirrors.
 - **Validation:** V16 puts a Lambertian disc over a slab of tinted, dispersive glass and checks the reflected and transmitted light against Fresnel summed over the internal bounces, both to about 10⁻⁴ of the flux. V17 puts a source inside a glass block painted black but for its top and checks the escape cone, `½ ∫ (1 − R) sin θ dθ` up to the critical angle, which moves by tens of σ if the index ignores the photon's wavelength. Both average over the spectrum with `analytic.luminousAverage`.
 
+### Haze (done, 2026-12-16)
+
+- **The air:** a world's `air: medium({ scatteringPerMm, absorptionPerMm, anisotropy })` fills everything outside the bodies (a dielectric body's own interior still decides what is inside it). Photons fly free through it the same way as inside a body: a collision before the segment ends absorbs or scatters by Henyey-Greenstein. Room haze is about 10⁻⁵–10⁻⁴ per mm, stage haze ten times that. **First light** has it as **Haze** (per metre, g = 0.6), next to its **Glass** material (index, Abbe number, frost inside).
+- **Camera:** every connection to the camera through hazy air is attenuated by `e^(−σt d)`, and a scattering in the air is itself connected: its intensity towards the camera is the albedo times the phase function at the turning angle, so beams show. Haze inside a body does not show (the body's surface stands between it and the pinhole, like glass).
+- **Variance near the camera:** a scattering at distance d adds `1 / d²` to its pixel, so lit haze right around the camera gives that pixel unbounded variance: rare, very bright specks that never average out. It is the light tracer's usual weakness, and a reason to keep the camera in shade or out of the beam when measuring with it.
+- **Validation:** V18 hangs a small source in haze inside a black sphere, one bounce only, so the light is exactly single-scattered: a plane below checks the transmitted `Φ d e^(−σt ρ) / 4π ρ³`, and the camera, shaded by a small black disc, checks the luminance of the lit haze in two directions against a quadrature along each pixel's rays.
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -640,7 +647,7 @@ Each item is added when a study needs it:
 
 - **"Seen" camera** (done, below): light tracing to camera. Each scattering vertex is connected to the camera with a shadow ray and splatted into an image, plus a direct view of emitters. The result is physically lit views of the fixture and of the patterns it throws, from the same kernel.
 - **Emissive geometry** (done, below): any body's surface glows evenly, sampled from a thin shell around it.
-- **Dielectrics with dispersion; homogeneous media** (done, below), including visible beams in haze.
+- **Dielectrics with dispersion; homogeneous media** (done, below), including visible beams in haze (done, *Haze* below).
 - **Per-region materials** (done, below): a study's region function picks one of a body's materials per surface point.
 
 ### Not planned (revisit only on a concrete need)
@@ -673,6 +680,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V15 | A glowing torus and a glowing box (absorbers), camera | luminance `L = Φ / (π A)` on the top and front of each, A = 4π² R r and 2 (ab + bc + ca) |
 | V16 | Lambertian disc over a wide slab of absorbing, dispersive glass | per λ and angle, reflected `R + (1 − R)² R τ² / (1 − R² τ²)` and transmitted `(1 − R)² τ / (1 − R² τ²)`, τ = e^(−a t / cos θt), integrated over the disc's cosine law and averaged over the spectrum |
 | V17 | Isotropic source inside a dispersive glass block painted black but for its top | escaping `½ ∫₀^θc (1 − R(θ)) sin θ dθ`, averaged over the spectrum |
+| V18 | Small isotropic source in scattering, absorbing air inside a black sphere, single scattering only; a plane below and a camera shaded by a small disc | plane `Φ d e^(−σt ρ) / (4π ρ³)`; haze luminance `∫ σs p(θ) Φ e^(−σt (r + s)) / (4π r²) ds` along each pixel's rays (3 × 3 per pixel), p Henyey-Greenstein |
 
 Beyond the suite:
 

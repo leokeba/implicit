@@ -1,4 +1,4 @@
-import { absorber, defineStudy, emissiveBody, farField, filament, followedScene, glossy, lambert, led, mirror, plane, planck, slice, sphereSource, whiteLed, type EmitterSpec, type SensorSpec, type Vec3 } from 'implicit/study';
+import { absorber, defineStudy, dielectric, emissiveBody, farField, filament, followedScene, glossy, lambert, led, medium, mirror, plane, planck, slice, sphereSource, whiteLed, type EmitterSpec, type SensorSpec, type Vec3 } from 'implicit/study';
 
 // The brief's light-trap benchmark with the scene workbench supplying the
 // enclosure: one source inside (or near) the followed scene, one receiver
@@ -9,9 +9,12 @@ export default defineStudy({
 
     params: {
         bodyForm: { default: 0, options: ['Printed wall', 'Solid', 'Nothing'], label: 'Scene as', section: 'Body', description: 'Printed wall: the vase-mode bead around the surface, clipped to the print height, plus solid bottom layers if any.' },
-        material: { default: 0, options: ['Absorber', 'Diffuse (Lambert)', 'Mirror', 'Glossy'], label: 'Material', section: 'Body' },
+        material: { default: 0, options: ['Absorber', 'Diffuse (Lambert)', 'Mirror', 'Glossy', 'Glass'], label: 'Material', section: 'Body' },
         reflectance: { default: 0.8, min: 0, max: 1, step: 0.01, label: 'Reflectance', section: 'Body', description: 'Used by the diffuse, mirror and glossy materials.' },
         glossSpreadDeg: { default: 10, min: 0.5, max: 60, step: 0.5, unit: '°', label: 'Gloss spread', section: 'Body', description: 'Glossy: how far from the mirror direction the reflection falls to half.' },
+        glassIor: { default: 1.49, min: 1.05, max: 2.5, step: 0.01, label: 'Glass index', section: 'Body', description: 'Glass: refractive index at 587.6 nm (acrylic 1.49, PETG 1.57, polycarbonate 1.59, crown glass 1.52).' },
+        glassAbbe: { default: 58, min: 10, max: 100, step: 1, label: 'Glass Abbe number', section: 'Body', description: 'Glass: dispersion; lower spreads colours more (acrylic 58, polycarbonate 30).' },
+        frostPerMm: { default: 0, min: 0, max: 20, step: 0.1, unit: '/mm', label: 'Frost', section: 'Body', description: 'Glass: scattering inside it, per mm; 0 is clear. A printed translucent wall is a few per mm.' },
 
         sourceKind: { default: 0, options: ['Straight filament', 'Small sphere', 'LED die', 'Coiled filament', 'Bent filament', 'LED grid', 'The scene glows'], label: 'Source', section: 'Source', description: 'The scene glows: its surface emits evenly, with the LED\'s spectrum and flux (both faces of a printed wall).' },
         sourceX: { default: 0, min: -500, max: 500, step: 0.5, unit: 'mm', label: 'Offset X', section: 'Source', description: 'From the centre of the scene bounds.' },
@@ -43,7 +46,9 @@ export default defineStudy({
         sectionSizeMm: { default: 300, min: 10, max: 3000, step: 10, unit: 'mm', label: 'Size', section: 'Section' },
         sectionBins: { default: 128, min: 16, max: 512, step: 16, label: 'Bins', section: 'Section' },
 
-        maxBounces: { default: 8, min: 1, max: 64, step: 1, label: 'Max bounces', section: 'Trace' },
+        hazePerM: { default: 0, min: 0, max: 5, step: 0.01, unit: '/m', label: 'Haze', section: 'Air', description: 'Scattering in the air, per metre (forward, g = 0.6): beams show to the camera. 0 is clear air; a smoky room is around 0.1.' },
+
+        maxBounces: { default: 8, min: 1, max: 64, step: 1, label: 'Max bounces', section: 'Trace', description: 'Glass and frost bounce a lot: raise it for them.' },
         photonBudgetM: { default: 100, min: 1, max: 5000, step: 1, unit: 'M', label: 'Photon budget', section: 'Trace' },
         seed: { default: 1, min: 0, max: 100000, step: 1, label: 'Seed', section: 'Trace' },
         lipschitz: { default: 1, min: 1, max: 8, step: 0.1, label: 'Lipschitz bound', section: 'Trace', description: 'Raise for scenes whose field overestimates distance (warps, smooth unions, noise); steps shrink by the same factor.' },
@@ -56,6 +61,7 @@ export default defineStudy({
         Diffuse: { material: 1 },
         Mirror: { material: 2 },
         Glossy: { material: 3 },
+        Glass: { material: 4, maxBounces: 32 },
     },
     sweeps: {
         temperature: { param: 'temperatureK', values: [2000, 2400, 2700, 3000, 3300], with: { photonBudgetM: 20 } },
@@ -109,7 +115,13 @@ export default defineStudy({
                 ? mirror({ reflectance: params.reflectance })
                 : params.material === 3
                     ? glossy({ reflectance: params.reflectance, spreadDeg: params.glossSpreadDeg })
-                    : absorber();
+                    : params.material === 4
+                        ? dielectric({
+                            ior: params.glassIor,
+                            abbe: params.glassAbbe,
+                            interior: params.frostPerMm > 0 ? medium({ scatteringPerMm: params.frostPerMm, anisotropy: 0.7 }) : undefined,
+                        })
+                        : absorber();
 
         const sectionNormal: Vec3 = params.section === 1 ? [0, 0, 1] : params.section === 2 ? [1, 0, 0] : [0, 1, 0];
         const section: SensorSpec[] = params.section === 0 ? [] : [slice({
@@ -135,6 +147,7 @@ export default defineStudy({
                 ...section,
                 farField(),
             ],
+            air: params.hazePerM > 0 ? medium({ scatteringPerMm: params.hazePerM / 1000, anisotropy: 0.6 }) : undefined,
             trace: {
                 maxBounces: params.maxBounces,
                 photonBudget: params.photonBudgetM * 1e6,
