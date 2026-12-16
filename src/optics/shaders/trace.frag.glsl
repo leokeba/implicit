@@ -920,6 +920,18 @@ float optBodyStep(int i, vec3 p, vec3 rd) {
     return stepLen;
 }
 
+// How far off body i's surface a path restarts. The march calls a point a
+// hit when its field over L is below OPT_HIT_EPS, so a hit may lie up to
+// OPT_HIT_EPS L off the surface, on either side: a restart nearer than that
+// finds the same surface again at once (a second bounce in one place, or a
+// crossing that never enters). 4 OPT_HIT_EPS for an exact distance; never
+// past the middle of a sheet or printed wall.
+float optSurfaceOffset(int i) {
+    float offset = OPT_HIT_EPS * (3.0 / uOptStepScale[i] + 1.0);
+    float h = uOptShellHalfThickness[i];
+    return uOptBodyForm[i] != 0 && h > 0.0 ? min(offset, h) : offset;
+}
+
 // The shortest safe step over the bodies, and the body it belongs to: a body
 // whose world box is farther than the best so far cannot be nearer, so its
 // (possibly costly) field is skipped.
@@ -1037,11 +1049,11 @@ void optCrossInterface(int body, vec3 p, inout vec3 ro, inout vec3 rd, float lam
     }
     if (optRandom() < reflectance) {
         rd = reflect(rd, facing);
-        ro = p + facing * (4.0 * OPT_HIT_EPS);
+        ro = p + facing * optSurfaceOffset(body);
         return;
     }
     rd = normalize(eta * rd + (eta * cosI - cosT) * facing);
-    ro = p - facing * (4.0 * OPT_HIT_EPS);
+    ro = p - facing * optSurfaceOffset(body);
     optMedium = entering ? body : -1;
 }
 
@@ -1083,7 +1095,7 @@ bool optEmitSurface(int e, out vec3 origin, out vec3 normal) {
         vec3 n = normalize(optBodyLocalGradient(body, surface));
         normal = normalize(optBodyWorldDirection(body, n));
         // Just off the surface, so the photon's first march leaves it.
-        origin = optBodyWorld(body, surface) + normal * (4.0 * OPT_HIT_EPS);
+        origin = optBodyWorld(body, surface) + normal * optSurfaceOffset(body);
         return true;
     }
     return false;
@@ -1244,7 +1256,7 @@ void optCameraFromAir(vec3 p, vec3 rd) {
 // direction, cos θ / π (diffuse) or (e + 1) / 2π cos^e α about the mirror
 // direction (glossy). Mirrors and dielectric surfaces cannot be connected to
 // a pinhole and stay dark.
-void optCameraFromSurface(int material, vec3 p, vec3 n, vec3 rd) {
+void optCameraFromSurface(int body, int material, vec3 p, vec3 n, vec3 rd) {
     vec2 uv;
     vec3 toCamera;
     float dist;
@@ -1267,7 +1279,7 @@ void optCameraFromSurface(int material, vec3 p, vec3 n, vec3 rd) {
     if (density <= 0.0) {
         return;
     }
-    vec3 ro = p + n * (4.0 * OPT_HIT_EPS);
+    vec3 ro = p + n * optSurfaceOffset(body);
     if (!optCameraVisible(ro, toCamera, dist, -1)) {
         return;
     }
@@ -1438,7 +1450,7 @@ void main() {
                 n = optBodyNormal(body, p);
                 n = dot(n, rd) > 0.0 ? -n : n;
                 hasNormal = true;
-                optCameraFromSurface(slot, p, n, rd);
+                optCameraFromSurface(body, slot, p, n, rd);
             }
             if (material == 0 || optRandom() >= uOptReflectance[slot]) {
                 optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);
@@ -1458,7 +1470,7 @@ void main() {
             } else {
                 rd = material == 2 ? reflect(rd, n) : optCosineDirection(n);
             }
-            ro = p + n * (4.0 * OPT_HIT_EPS);
+            ro = p + n * optSurfaceOffset(body);
             continue;
         }
 #endif

@@ -574,6 +574,10 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Variance near the camera:** a scattering at distance d adds `1 / d²` to its pixel, so lit haze right around the camera gives that pixel unbounded variance: rare, very bright specks that never average out. It is the light tracer's usual weakness, and a reason to keep the camera in shade or out of the beam when measuring with it.
 - **Validation:** V18 hangs a small source in haze inside a black sphere, one bounce only, so the light is exactly single-scattered: a plane below checks the transmitted `Φ d e^(−σt ρ) / 4π ρ³`, and the camera, shaded by a small black disc, checks the luminance of the lit haze in two directions against a quadrature along each pixel's rays.
 
+### Surface restarts (fixed, 2026-12-16)
+
+A photon leaving a surface (a bounce, a refraction, a camera connection, an emissive body's launch) restarted 4 × 0.002 mm off it. A hit may lie up to 0.002 L mm off the surface, so on a field with L above about 3 the restart could find the same surface at once: a second bounce in one place, or a refraction whose inside march ended where it began and sent the photon on as if it had left. `optSurfaceOffset` restarts at 0.002 (3L + 1) mm, never past the middle of a sheet; unchanged at L = 1, so V1–V18 trace the same photons. Glass on Cell Vase (L about 4.8) in First light: the bounce-limit share fell from 1.2 % to 0.3 %, the light back on the filament from 2.0 % to 0.8 %, and the run went from 0.97 to 1.9 M photons/s.
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -665,6 +669,7 @@ On demand or later:
 - **Bodies inside a dielectric:** inside, march min(−f_self, f_others) and keep the outer medium (two levels). A bulb's envelope around a filament already works, since filaments are emitters.
 - **Spectral materials:** reflectance, transmittance and medium coefficients as spectra, read at each photon's wavelength; the same tables would load measured LED spectra. Not a priority.
 - **Faster marching:** a coarse distance grid baked per value change, stepping far from surfaces by the grid (less its interpolation error) and evaluating the field only near them, so a segment's cost stops depending on the field's.
+- **Hit tolerance in distance:** the march calls a point a hit when its field over L is below 0.002 mm, so on a field with L > 1 every body is fattened by up to 0.002 L mm: V4 run with L = 8 declared loses 0.27 % of its port flux (−6.6σ), the port's edge moving in by 0.016 mm. Testing the field itself (refining the last steps with the local gradient) would fix it at the cost of a few steps per hit. Restarts off a surface already account for it (`optSurfaceOffset`, below).
 - **Heat-load sensor** (Phase 3), study GLSL in sibling `.glsl` files, tungsten's reflectance on coils, and a study without a followed scene still shading the open scene in the viewport.
 
 ### Not planned (revisit only on a concrete need)
