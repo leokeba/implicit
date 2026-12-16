@@ -15,7 +15,10 @@ export class TallyAccumulator {
     public readonly tallySquared: Float64Array;
     /** Per event kind: photon count, ΣwY, Σ(wY)² and Σw (interleaved by 4). */
     public readonly events: Float64Array;
+    /** Photons launched so far, the N of every estimate. */
     public photons = 0;
+    /** Launched photons that have not ended yet: their remaining events are still to come. */
+    public inFlight = 0;
 
     constructor(public readonly layout: AtlasLayout) {
         const texels = layout.width * layout.height;
@@ -28,7 +31,7 @@ export class TallyAccumulator {
      * `counters` is the EVENT_COUNTER_SLOTS × COUNTER_ROWS target: photons
      * are spread over its rows so no float32 texel sums a whole batch.
      */
-    public add(tally: Float32Array, tallySquared: Float32Array, counters: Float32Array, photons: number): void {
+    public add(tally: Float32Array, tallySquared: Float32Array, counters: Float32Array, launched: number, inFlight: number): void {
         for (let index = 0; index < this.tally.length; index++) {
             this.tally[index] += tally[index];
         }
@@ -43,6 +46,7 @@ export class TallyAccumulator {
                 }
             }
         }
-        this.photons += photons;
+        this.photons = launched;
+        this.inFlight = inFlight;
     }
 }

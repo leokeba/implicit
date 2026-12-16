@@ -3,15 +3,16 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 
-// Splat pass: one point per photon, no vertex buffers. The point lands on
-// its sensor's bin in the atlas (uMode 0) or on its event kind's counter
-// (uMode 1), and additive float blending accumulates the channels there,
-// each scaled by the photon's weight (1 unless a portal biased emission).
+// Splat pass: one point per event output of each photon, no vertex buffers.
+// The point lands on its sensor's bin in the atlas (uMode 0) or on its event
+// kind's counter (uMode 1), and additive float blending accumulates the
+// channels there, each scaled by the event's weight (the photon's weight, 1
+// unless a portal biased emission; a fluence slice divides it by |cos θ|).
 
 #define OPT_MAX_SENSORS 8
 
-uniform sampler2D uEvents;
-uniform sampler2D uWeights;
+uniform highp sampler2DArray uEvents;   // one layer per event output: (u, v, code, weight)
+uniform sampler2D uState;               // the pass's photon state A: w is the wavelength
 uniform int uGridWidth;
 uniform ivec2 uTargetSize;
 uniform int uMode;
@@ -49,19 +50,25 @@ void optHidePoint() {
 }
 
 void main() {
-    ivec2 texel = ivec2(gl_VertexID % uGridWidth, gl_VertexID / uGridWidth);
-    vec4 event = texelFetch(uEvents, texel, 0);
-    float weight = texelFetch(uWeights, texel, 0).x;
+    int photons = uGridWidth * uGridWidth;
+    int photon = gl_VertexID % photons;
+    ivec2 texel = ivec2(photon % uGridWidth, photon / uGridWidth);
+    vec4 event = texelFetch(uEvents, ivec3(texel, gl_VertexID / photons), 0);
+    gl_PointSize = 1.0;
+    if (event.z < 0.0) {
+        optHidePoint();
+        return;
+    }
+    float weight = event.w;
     int code = int(event.z + 0.5);
     int kind = code % OPT_SENSOR_STRIDE;
     int sensor = code / OPT_SENSOR_STRIDE - 1;
-    vec3 xyz = optCie(event.w);
-    gl_PointSize = 1.0;
+    vec3 xyz = optCie(texelFetch(uState, texel, 0).w);
 
     vec2 cell;
     if (uMode == 1) {
         // Spread over rows so no float32 texel sums a whole batch.
-        cell = vec2(float(kind), float(gl_VertexID % uCounterRows));
+        cell = vec2(float(kind), float(photon % uCounterRows));
         // Count, ΣY, ΣY², Σw: the count closes the bookkeeping exactly, Σw estimates the share.
         float y = xyz.y * weight;
         vTally = vec4(1.0, y, y * y, weight);

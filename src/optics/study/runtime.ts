@@ -26,12 +26,14 @@ import {
     MAX_EMITTERS,
     MAX_PLANE_SENSORS,
     MAX_SENSOR_BINS,
+    MAX_SLICES,
     type BodyMaterial,
     type BodySpec,
     type BodyTransform,
     type EmitterSpec,
     type FarFieldSensorSpec,
     type LightWorld,
+    type PlaneMode,
     type PlaneSensorSpec,
     type PortalSpec,
     type PowerSpec,
@@ -53,6 +55,7 @@ export type {
     EmitterSpec,
     FarFieldSensorSpec,
     LightWorld,
+    PlaneMode,
     PlaneSensorSpec,
     PortalSpec,
     PowerSpec,
@@ -106,7 +109,7 @@ export interface StudyWorldInput {
      * chosen in proportion to its in-band flux.
      */
     emitters: EmitterSpec[];
-    /** Up to four plane() sensors and at most one farField(), with distinct ids. */
+    /** Up to six plane() and slice() sensors (at most four slices) and at most one farField(), with distinct ids. */
     sensors: SensorSpec[];
     trace?: Partial<TraceSettings>;
 }
@@ -651,12 +654,38 @@ export function lambertDisc(options: { center: Vec3; normal: Vec3; radiusMm: num
     };
 }
 
+interface PlaneOptions {
+    id?: string;
+    center: Vec3;
+    normal: Vec3;
+    sizeMm: [number, number];
+    bins: [number, number];
+}
+
 /**
- * An absorbing rectangle, binned u × v. Axes follow from the normal: on
- * floors and ceilings u is +X and v is +Z; on walls u is horizontal and v
- * points up.
+ * An absorbing rectangle, binned u × v: the illuminance of the light reaching
+ * it from either side. Axes follow from the normal: on floors and ceilings u
+ * is +X and v is +Z; on walls u is horizontal and v points up.
  */
-export function plane(options: { id?: string; center: Vec3; normal: Vec3; sizeMm: [number, number]; bins: [number, number] }): PlaneSensorSpec {
+export function plane(options: PlaneOptions): PlaneSensorSpec {
+    return planeSpec(options, 'absorb', options.id ?? 'receiver');
+}
+
+/**
+ * A transparent rectangle, binned like plane(): photons cross it and go on,
+ * so they can register on it, on other slices and on a sensor behind it.
+ * `fluence` (the default) maps the fluence rate of the light crossing it
+ * either way: the light through each point from all directions, per unit of
+ * cross-section, the quantity a cross-section through a fixture shows.
+ * `irradiance` records the illuminance of the light crossing it from its
+ * front (the side `normal` faces), as a plane there would without its
+ * shadow.
+ */
+export function slice(options: PlaneOptions & { measure?: Exclude<PlaneMode, 'absorb'> }): PlaneSensorSpec {
+    return planeSpec(options, options.measure ?? 'fluence', options.id ?? 'slice');
+}
+
+function planeSpec(options: PlaneOptions, mode: PlaneMode, id: string): PlaneSensorSpec {
     const normal = normalize(options.normal, 'plane normal');
     let uAxis: Vec3;
     let vAxis: Vec3;
@@ -669,7 +698,8 @@ export function plane(options: { id?: string; center: Vec3; normal: Vec3; sizeMm
     }
     return {
         kind: 'plane',
-        id: options.id ?? 'receiver',
+        id,
+        mode,
         center: [...options.center],
         normal,
         uAxis,
@@ -827,6 +857,23 @@ export const measure = {
 // --- Reference formulas for checks -------------------------------------------------
 
 export const analytic = {
+    /**
+     * The average over the readout's centre bins of a quantity depending on
+     * the distance r (mm) from the plane's centre, each bin sampled 4 × 4:
+     * the analytic counterpart of `centreLux` for any E(r).
+     */
+    centreAverage(sensor: PlaneSensorSpec, valueAt: (rMm: number) => number): number {
+        return planeCentreAverage(sensor, valueAt);
+    },
+    /**
+     * Mean fluence rate over the readout's centre bins of a slice whose centre
+     * lies `distanceMm` from a small isotropic source, along its normal:
+     * φ(r) = Φv / (4π (d² + r²)), the flux a small sphere there intercepts per
+     * unit of its cross-section.
+     */
+    isotropicCentreFluence(luminousLm: number, sensor: PlaneSensorSpec, distanceMm: number): number {
+        return planeCentreAverage(sensor, (rMm) => luminousLm / (4 * Math.PI * (distanceMm ** 2 + rMm ** 2) * 1e-6));
+    },
     /**
      * Mean illuminance over the readout's centre bins of a plane facing a
      * small isotropic source at `distanceMm`: E(r) = Φv d / (4π (d² + r²)^{3/2}).
@@ -1148,6 +1195,7 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
     }
     const ids = new Set<string>();
     let planes = 0;
+    let slices = 0;
     let farFields = 0;
     const normalized = sensors.map((sensor) => {
         if (!sensor || typeof sensor !== 'object' || typeof sensor.id !== 'string' || !sensor.id) {
@@ -1159,6 +1207,7 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
         ids.add(sensor.id);
         if (sensor.kind === 'plane') {
             planes += 1;
+            slices += sensor.mode === 'absorb' ? 0 : 1;
             return normalizePlane(sensor);
         }
         if (sensor.kind === 'farField') {
@@ -1170,7 +1219,10 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
         throw new Error(`Unknown sensor kind '${String((sensor as { kind?: unknown }).kind)}'.`);
     });
     if (planes > MAX_PLANE_SENSORS) {
-        throw new Error(`A world holds at most ${MAX_PLANE_SENSORS} plane sensors (got ${planes}).`);
+        throw new Error(`A world holds at most ${MAX_PLANE_SENSORS} plane and slice sensors (got ${planes}).`);
+    }
+    if (slices > MAX_SLICES) {
+        throw new Error(`A world holds at most ${MAX_SLICES} slices (got ${slices}).`);
     }
     if (farFields > 1) {
         throw new Error('A world holds at most one far-field sensor.');
@@ -1180,6 +1232,9 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
 
 function normalizePlane(sensor: PlaneSensorSpec): PlaneSensorSpec {
     const label = `plane '${sensor.id}'`;
+    if (!['absorb', 'irradiance', 'fluence'].includes(sensor.mode)) {
+        throw new Error(`${label} mode must be 'absorb', 'irradiance' or 'fluence'; build it with plane() or slice().`);
+    }
     requireVec(sensor.center, `${label} centre`);
     requireVec(sensor.normal, `${label} normal`);
     requireVec(sensor.uAxis, `${label} u axis`);

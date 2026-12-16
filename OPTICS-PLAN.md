@@ -272,7 +272,7 @@ Every photon leaves the emitter carrying weight 1 (or `p_cos / p_mix` under port
 | `plane` (rect or disc, absorbing) | `u × v` grid, area `A` | `E = (Φ/N) Σw / A` [W/m²], `Ev = 683 (Φ/N) Σ wV(λ) / A` [lx] |
 | `farField` (photons escaping the world bounds) | photometric C-γ grid, uniform in γ (0° straight down) × C (C0 along +X, C90 along +Z), as in luminaire datasheets | `I = (Φ/N) Σw / ΔΩ` [W/sr], `Iv` [cd], with `ΔΩ = ΔC (cos γ₀ − cos γ₁)` |
 | `bodySurface` (Phase 2) | cylindrical (angle, height) over a body; natural for vases | incident / transmitted flux density on the wall |
-| `slice` (Phase 3, transparent) | grid on a plane photons pass through | fluence-like crossing density (cross-sections) |
+| `slice` (transparent, done) | grid on a plane photons pass through | `fluence`: fluence rate `φ = (Φ/N) Σ w/|cos θ| / A` (cross-sections); `irradiance`: `E` from the front side only |
 
 - **Accumulated channels per bin:** `ΣX, ΣY, ΣZ` (CIE 1931 colour matching functions, with `ȳ = V`), `Σw` (radiometric), and `ΣY²` (for error).
 - **Error per bin:** relative standard error `≈ sqrt(ΣY² − (ΣY)²/N) / ΣY`. The UI shows it as an overlay and as a maximum or median over the map. "Done" is reaching an error target, not a photon count.
@@ -296,7 +296,7 @@ Other parts of the pipeline:
 - **Progressive refinement:** any study, geometry or parameter change resets accumulation. Low photon counts are the preview while editing; refinement continues when idle until the error target or a photon budget is reached.
 - **Determinism:** the same study, geometry hashes, seed and photon count give the same result on the same GPU and driver.
 
-**Wavefront upgrade (Phase 3):** transparent sensors and camera splats need several events per photon. The trace pass then becomes one segment per pass, with photon state in ping-pong `RGBA32F` textures and a splat after each pass. This upgrade waits until those features need it.
+**Wavefront (done, 2026-12-16):** slices need several events per photon, so the trace pass runs over persistent photon slots. Each slot's state (position and wavelength, direction and weight, next segment with launch and pass counts) lives in ping-pong `RGBA32F` targets. A pass resumes the slot's photon, or launches its next one once it has ended, and writes up to five events into the layers of an event texture. A splat follows every pass. The details are under "Wavefront tracer" in section 5.
 
 ### 4.10 Studies
 
@@ -514,6 +514,21 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Side by side:** pick a figure (any of the run figures a result record holds), and the table lists it per run with its difference from the first run, in combined σ when both carry one. A sweep plots the figure against the swept value with its ±σ band (`SeriesPlot.svelte`, which also draws the line profile). The difference map shows B − A for any two runs on a plane sensor, in lux or in combined σ (clamped at ±5σ), on a diverging ramp, with the share of lit bins that differ by more than 3σ (`sensors/difference.ts`). **Download comparison JSON** saves the base overrides and each run's params, photons and figures.
 - Examples: light-trap compares its three sources and sweeps the aperture 4–24 mm (aimed at the neck, 100 M photons each; about 35 s for the six runs); first-light compares the body's four materials and sweeps the filament temperature.
 
+### Wavefront tracer (done, 2026-12-16)
+
+- **Slices:** `slice({ id, center, normal, sizeMm, bins, measure })` is a transparent plane sensor (`PlaneSensorSpec.mode`; `plane()` is mode `absorb`). Photons cross it and go on, so one photon can register on several slices, on several crossings of each, and then on an absorbing plane or the far field.
+  - `fluence` (the default) records each crossing weighted by `1/|cos θ|`: the fluence rate, the light through a point from all directions per unit of cross-section, which is what a cross-section through a fixture should show. Below `|cos θ| = 0.1` a crossing counts 20 times its weight. That is the mean of `1/|cos θ|` over that band for evenly arriving light, the usual surface-crossing estimator, and it keeps grazing crossings from blowing up the variance.
+  - `irradiance` records only crossings from the front: what a plane there would receive, without its shadow.
+  - A world holds up to six planes, at most four of them slices (fewer on GPUs with fewer than 8 draw buffers; the session says so).
+- **Persistent slots:** the 128 × 128 trace target is a set of photon slots, and a trace pass resumes or launches every slot's photon.
+  - A pass traces whole segments while their crossings plus a terminal event fit in the world's event outputs (slices + 1, at most 5). A segment that doesn't fit is retraced in the next pass; tracing draws no random numbers.
+  - Each slot launches `ceil(budget / 16384)` photons. Launch i of slot s draws its random numbers as batch i, photon s of the single-pass tracer, so a world without slices traces exactly as before, one batch per pass. V1–V11 and the light-trap record reproduce to the last digit.
+  - Running a fixed `maxBounces + 1` passes per batch instead cost 75 % of the throughput on a cheap world. Slots never waste a pass: the first-light study with a section through an absorbing scene runs at 35 M photons/s against 40 without it.
+- **Counting:** N is the slots' launches, read back with the tallies at each fold, together with the photons still in flight. The run is done when every slot has launched its share and its last photon has ended. While photons are in flight, the tallies miss their later events (at most 16 384 photons' worth). The panel says so, and the final readout has none in flight. Crossings are counted apart from the terminal events, which still close the bookkeeping.
+- **Panel:** a slice's map is titled by what it holds. The colour scale tops out at the 99th percentile of the lit bins, since a slice through a source holds a near-singular bin there. Slices are drawn cyan in the viewport.
+- **Examples:** V12 checks all three measures and the far field behind them. first-light has a **Section** param: a fluence slice through the source, vertical or horizontal.
+- **Variance:** a bin's error sums squares per crossing, not per photon. It slightly underestimates the error where one photon crosses the same bin twice (a mirror right under a slice).
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -579,9 +594,7 @@ Exit: a printed `lamp_shade` with a filament bulb. Simulated floor and wall illu
 Each item is added when a study needs it:
 
 - **Variants and sweeps** (done, below) declared in the study, run in batch, compared side by side: difference maps, metric-vs-parameter curves.
-- **Wavefront tracer** (section 4.9), so that:
-  - `slice` sensors (cross-sections) work
-  - photons can register on several sensors
+- **Wavefront tracer** (done, below): `slice` sensors (cross-sections), and photons registering on several sensors.
 - **Portal importance sampling** (done, below): emission biased toward declared apertures, with weight correction. This brings back efficiency when most photons die inside the enclosure.
 - **IES LM-63 / EULUMDAT export** (done, below).
 - **Heat-load sensor:** extended-band absorbed power per body surface (W/m²). This answers "will this bulb soften this PETG shade?".
@@ -618,6 +631,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V9 | Bent filament alone, a hairpin and a half ring | share of its light caught by the wire itself, against an independent CPU Monte Carlo (`scripts/arc-reference.mjs`) |
 | V10 | V3's screen with a small, far hole, half the photons aimed at it by a portal | the same closed forms for the hole flux and centre illuminance, and the weighted total equal to the emitted flux |
 | V11 | Lambertian disc facing down onto a wide glossy floor | reflected flux (far field's upper half plus light back on the disc) = ρ Φ ∫ (1 − loss(θ)) 2 sin θ cos θ dθ, with loss(θ) the share of the lobe under the surface, by quadrature |
+| V12 | Small isotropic sphere over a Lambertian disc floor, three slices between them, far field | `down` (irradiance from above) `Φ d / (4π R³)`; `up` (from below) `∫ L cos α dΩ` with the floor radiance `L = ρ E_floor / π`; fluence `Φ / (4π R²) + ∫ L dΩ` (quadrature); far field below `Φ (1/2 − Ω/4π)`, above `Φ (1/2 + ρ Ω/4π)` |
 
 Beyond the suite:
 

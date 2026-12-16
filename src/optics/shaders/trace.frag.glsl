@@ -6,9 +6,21 @@ precision highp sampler2D;
 // Trace pass (OPTICS-PLAN.md section 4.9): one fragment is one photon. It
 // leaves one of the emitters (chosen ∝ its in-band flux) with one wavelength
 // from that emitter's spectrum, bounces off the body up to
-// uOptMaxBounces times and ends in exactly one terminal event, written as
-// (sensor u, sensor v, event code, wavelength in nm). The code packs the
-// event kind and the sensor: kind + 16 · (sensor index + 1), 0 for none.
+// uOptMaxBounces times and ends in exactly one terminal event.
+//
+// The tracer is a wavefront over persistent photon slots: each fragment is
+// a slot, and its photon's state (position, direction, wavelength, weight,
+// next segment) carries from one pass to the next through ping-pong
+// targets. A pass resumes the slot's photon, or once it has ended launches
+// the slot's next one, up to uOptLaunchQuota launches. It writes up to
+// uOptEventsUsed events, each (sensor u, sensor v, event code, weight); the
+// code packs the event kind and the sensor, kind + 16 · (sensor index + 1),
+// and is -1 for no event. Crossing a transparent plane (a slice) is an event
+// that does not end the photon. A pass traces whole segments while their
+// events fit; the world uses one output per slice plus one, so each pass
+// finishes at least one segment. Launch i of slot s draws its random numbers
+// as batch i, photon s of a single-pass tracer, so a world without slices
+// (every photon ends in the pass it was launched in) traces as before.
 //
 // Everything is in millimetres, y up. The bodies (the followed scene, a
 // study's own GLSL) are sphere-traced together through the minimum of their
@@ -27,6 +39,8 @@ const float OPT_EVENT_ESCAPED = 2.0;
 const float OPT_EVENT_EMITTER = 3.0;
 const float OPT_EVENT_BOUNCES = 4.0;
 const float OPT_EVENT_LOST = 5.0;
+const float OPT_EVENT_CROSSING = 6.0;
+const float OPT_NO_EVENT = -1.0;
 
 const float OPT_PI = 3.14159265358979;
 const float OPT_INF = 1e30;
@@ -36,12 +50,18 @@ const float OPT_RAY_EPS = 1e-4;    // mm, minimum analytic hit distance
 const float OPT_SENSOR_STRIDE = 16.0;
 const float OPT_COIL_EPS = 1e-4;   // mm, hit tolerance on the coil's wire
 const int OPT_COIL_STEPS = 160;
-#define OPT_MAX_PLANES 4
+#define OPT_MAX_PLANES 6
 #define OPT_MAX_EMITTERS 16
 
 uniform int uOptSeed;
-uniform int uOptBatch;
+uniform int uOptLaunchQuota;    // photons each slot launches in the run
+uniform int uOptEventsUsed;     // event outputs this world uses: its slices + 1, at most OPT_EVENT_OUTPUTS
 uniform int uOptGridWidth;
+
+// The state the previous pass left.
+uniform sampler2D uOptStateA;   // xyz: position (mm), w: wavelength (nm)
+uniform sampler2D uOptStateB;   // xyz: direction, w: weight
+uniform sampler2D uOptStateC;   // x: next segment (-1: ended), y: photons launched so far, z: passes the photon has run
 
 uniform sampler2D uOptSpectrumCdf;    // (BAND_BINS + 1) × OPT_MAX_EMITTERS, R32F: one row per emitter
 uniform float uOptBandMinNm;
@@ -61,6 +81,7 @@ uniform vec3 uOptPlaneNormal[OPT_MAX_PLANES];
 uniform vec3 uOptPlaneU[OPT_MAX_PLANES];
 uniform vec3 uOptPlaneV[OPT_MAX_PLANES];
 uniform vec2 uOptPlaneHalfSize[OPT_MAX_PLANES];
+uniform int uOptPlaneMode[OPT_MAX_PLANES];    // 0 absorbs, 1 irradiance from the front (transparent), 2 fluence (transparent)
 uniform int uOptFarFieldSensor;               // index in the world's sensors, -1 for none
 
 #if OPT_BODY_COUNT > 0
@@ -98,14 +119,87 @@ uniform float uOptWorldRadius;
 uniform vec4 uOptPortal;
 uniform float uOptPortalShare;        // 0: no portal
 
-layout(location = 0) out vec4 outEvent;
-layout(location = 1) out vec4 outWeight;  // x: the photon's weight (1 without a portal)
+layout(location = 0) out vec4 outStateA;
+layout(location = 1) out vec4 outStateB;
+layout(location = 2) out vec4 outStateC;
+layout(location = 3) out vec4 outEvent0;
+#if OPT_EVENT_OUTPUTS > 1
+layout(location = 4) out vec4 outEvent1;
+#endif
+#if OPT_EVENT_OUTPUTS > 2
+layout(location = 5) out vec4 outEvent2;
+#endif
+#if OPT_EVENT_OUTPUTS > 3
+layout(location = 6) out vec4 outEvent3;
+#endif
+#if OPT_EVENT_OUTPUTS > 4
+layout(location = 7) out vec4 outEvent4;
+#endif
 
+// The photon's weight: 1, or p_cos / p_mix under portal sampling.
 float optWeight = 1.0;
+int optPending = 0;
+// The slot's launches so far and the passes its photon has run.
+float optLaunches = 0.0;
+float optPhotonPass = 0.0;
 
-void optWriteEvent(vec4 event) {
-    outEvent = event;
-    outWeight = vec4(optWeight, 0.0, 0.0, 0.0);
+// Appends an event to this pass's outputs (output arrays take constant indices only).
+void optPushEvent(vec2 uv, float kind, int sensor, float weight) {
+    vec4 event = vec4(uv, kind + OPT_SENSOR_STRIDE * float(sensor + 1), weight);
+    if (optPending == 0) {
+        outEvent0 = event;
+    }
+#if OPT_EVENT_OUTPUTS > 1
+    else if (optPending == 1) {
+        outEvent1 = event;
+    }
+#endif
+#if OPT_EVENT_OUTPUTS > 2
+    else if (optPending == 2) {
+        outEvent2 = event;
+    }
+#endif
+#if OPT_EVENT_OUTPUTS > 3
+    else if (optPending == 3) {
+        outEvent3 = event;
+    }
+#endif
+#if OPT_EVENT_OUTPUTS > 4
+    else if (optPending == 4) {
+        outEvent4 = event;
+    }
+#endif
+    optPending += 1;
+}
+
+void optClearEvents() {
+    vec4 none = vec4(0.0, 0.0, OPT_NO_EVENT, 0.0);
+    outEvent0 = none;
+#if OPT_EVENT_OUTPUTS > 1
+    outEvent1 = none;
+#endif
+#if OPT_EVENT_OUTPUTS > 2
+    outEvent2 = none;
+#endif
+#if OPT_EVENT_OUTPUTS > 3
+    outEvent3 = none;
+#endif
+#if OPT_EVENT_OUTPUTS > 4
+    outEvent4 = none;
+#endif
+}
+
+// The state the next pass resumes from; segment -1 marks an ended photon.
+void optSaveState(vec3 ro, vec3 rd, float lambda, int segment) {
+    outStateA = vec4(ro, lambda);
+    outStateB = vec4(rd, optWeight);
+    outStateC = vec4(float(segment), optLaunches, optPhotonPass, 0.0);
+}
+
+// Ends the photon with its terminal event.
+void optEnd(vec2 uv, float kind, int sensor, float lambda) {
+    optPushEvent(uv, kind, sensor, optWeight);
+    optSaveState(vec3(0.0), vec3(0.0, 1.0, 0.0), lambda, -1);
 }
 
 // --- Random numbers: PCG hash, keyed on (seed, batch, photon) -------------
@@ -468,7 +562,28 @@ void optEmit(int e, out vec3 origin, out vec3 normal) {
 
 // --- Analytic intersections --------------------------------------------------
 
-// The nearest sensor plane hit; `sensor` is its index in the world's sensors.
+// Where the ray crosses plane i inside its rectangle: the distance, OPT_INF
+// for none, and the (u, v) of the crossing.
+float optPlaneCrossing(int i, vec3 ro, vec3 rd, out vec2 uv) {
+    uv = vec2(0.0);
+    float denom = dot(rd, uOptPlaneNormal[i]);
+    if (abs(denom) < 1e-9) {
+        return OPT_INF;
+    }
+    float t = dot(uOptPlaneCenter[i] - ro, uOptPlaneNormal[i]) / denom;
+    if (t <= OPT_RAY_EPS) {
+        return OPT_INF;
+    }
+    vec3 local = ro + rd * t - uOptPlaneCenter[i];
+    vec2 q = vec2(dot(local, uOptPlaneU[i]), dot(local, uOptPlaneV[i])) / uOptPlaneHalfSize[i];
+    if (abs(q.x) > 1.0 || abs(q.y) > 1.0) {
+        return OPT_INF;
+    }
+    uv = q * 0.5 + 0.5;
+    return t;
+}
+
+// The nearest absorbing sensor plane hit; `sensor` is its index in the world's sensors.
 float optSensorHit(vec3 ro, vec3 rd, out vec2 uv, out int sensor) {
     float best = OPT_INF;
     sensor = -1;
@@ -476,6 +591,9 @@ float optSensorHit(vec3 ro, vec3 rd, out vec2 uv, out int sensor) {
     for (int i = 0; i < OPT_MAX_PLANES; i++) {
         if (i >= uOptPlaneCount) {
             break;
+        }
+        if (uOptPlaneMode[i] != 0) {
+            continue;
         }
         float denom = dot(rd, uOptPlaneNormal[i]);
         if (abs(denom) < 1e-9) {
@@ -503,10 +621,6 @@ vec2 optFarFieldUv(vec3 rd) {
     float c = atan(rd.z, rd.x);
     c = c < 0.0 ? c + 2.0 * OPT_PI : c;
     return vec2(c / (2.0 * OPT_PI), gamma / OPT_PI);
-}
-
-float optEventCode(float kind, int sensor) {
-    return kind + OPT_SENSOR_STRIDE * float(sensor + 1);
 }
 
 float optEmitterHit(int e, vec3 ro, vec3 rd) {
@@ -781,22 +895,64 @@ float optTraceBodies(vec3 ro, vec3 rd, float tLimit, out int body) {
 #endif
 }
 
+// --- Slices -----------------------------------------------------------------------
+
+// The weight a slice records for a crossing: the photon's weight for
+// irradiance (crossings from the front only), and for fluence the weight
+// over |cos θ| to the plane's normal. Below |cos θ| = 0.1 the crossing counts
+// 20 times its weight, the mean of 1 / |cos θ| over that band for light
+// arriving evenly from all directions (the usual surface-crossing fluence
+// estimator), which keeps grazing crossings from blowing up the variance.
+float optSliceWeight(int i, vec3 rd) {
+    if (uOptPlaneMode[i] == 1) {
+        return optWeight;
+    }
+    float mu = abs(dot(rd, uOptPlaneNormal[i]));
+    return optWeight * (mu >= 0.1 ? 1.0 / mu : 20.0);
+}
+
 // --- One photon ------------------------------------------------------------------
 
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     uint photon = uint(texel.y * uOptGridWidth + texel.x);
-    optState = optPcg(uint(uOptSeed) ^ optPcg(uint(uOptBatch) ^ optPcg(photon)));
+    optClearEvents();
 
-    int source = optPickEmitter();
-    float lambda = optSampleWavelength(source);
     vec3 ro;
-    vec3 normal;
-    optEmit(source, ro, normal);
-    vec3 rd = optEmitDirection(ro, normal);
-    int convexSource = optEmitterKind(source) >= 3 ? -1 : source;
+    vec3 rd;
+    float lambda;
+    int first;
+    int convexSource = -1;
+    vec4 slot = texelFetch(uOptStateC, texel, 0);
+    optLaunches = slot.y;
+    if (slot.x < 0.0) {
+        if (optLaunches >= float(uOptLaunchQuota)) {
+            // The slot has launched its share and its last photon has ended.
+            optSaveState(vec3(0.0), vec3(0.0, 1.0, 0.0), 0.0, -1);
+            return;
+        }
+        optState = optPcg(uint(uOptSeed) ^ optPcg(uint(optLaunches) ^ optPcg(photon)));
+        optLaunches += 1.0;
+        int source = optPickEmitter();
+        lambda = optSampleWavelength(source);
+        vec3 normal;
+        optEmit(source, ro, normal);
+        rd = optEmitDirection(ro, normal);
+        convexSource = optEmitterKind(source) >= 3 ? -1 : source;
+        first = 0;
+    } else {
+        vec4 a = texelFetch(uOptStateA, texel, 0);
+        vec4 b = texelFetch(uOptStateB, texel, 0);
+        first = int(slot.x);
+        ro = a.xyz;
+        lambda = a.w;
+        rd = b.xyz;
+        optWeight = b.w;
+        optPhotonPass = slot.z + 1.0;
+        optState = optPcg(uint(uOptSeed) ^ optPcg(uint(optLaunches - 1.0) ^ optPcg(photon ^ optPcg(uint(optPhotonPass) + 0x9e3779b9u))));
+    }
 
-    for (int bounce = 0; bounce <= uOptMaxBounces; bounce++) {
+    for (int bounce = first; bounce <= uOptMaxBounces; bounce++) {
         vec2 uv;
         int sensor;
         float tSensor = optSensorHit(ro, rd, uv, sensor);
@@ -810,15 +966,51 @@ void main() {
         int body;
         float tBody = optTraceBodies(ro, rd, tLimit, body);
         if (tBody < 0.0) {
-            optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_LOST, -1), lambda));
+            optEnd(vec2(0.0), OPT_EVENT_LOST, -1, lambda);
             return;
         }
+        float tEnd = min(tBody, tLimit);
+
+        // The slices this segment crosses before it ends. If they and a
+        // terminal event no longer fit in this pass, the next pass retraces
+        // the segment (tracing it draws no random numbers).
+        int crossings = 0;
+        int crossed[OPT_MAX_PLANES];
+        vec2 crossedUv[OPT_MAX_PLANES];
+        for (int i = 0; i < OPT_MAX_PLANES; i++) {
+            if (i >= uOptPlaneCount) {
+                break;
+            }
+            // Absorbing planes end segments instead; an irradiance slice
+            // records only the light crossing it from its front.
+            if (uOptPlaneMode[i] == 0 || (uOptPlaneMode[i] == 1 && dot(rd, uOptPlaneNormal[i]) >= 0.0)) {
+                continue;
+            }
+            vec2 q;
+            if (optPlaneCrossing(i, ro, rd, q) < tEnd) {
+                crossed[crossings] = i;
+                crossedUv[crossings] = q;
+                crossings += 1;
+            }
+        }
+        if (optPending + crossings + 1 > uOptEventsUsed) {
+            optSaveState(ro, rd, lambda, bounce);
+            return;
+        }
+        for (int k = 0; k < OPT_MAX_PLANES; k++) {
+            if (k >= crossings) {
+                break;
+            }
+            int i = crossed[k];
+            optPushEvent(crossedUv[k], OPT_EVENT_CROSSING, uOptPlaneSensor[i], optSliceWeight(i, rd));
+        }
+
 #if OPT_BODY_COUNT > 0
         if (tBody < tLimit) {
             vec3 p = ro + rd * tBody;
             int material = uOptMaterial[body];
             if (material == 0 || optRandom() >= uOptReflectance[body]) {
-                optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_BODY, -1), lambda));
+                optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);
                 return;
             }
             vec3 n = optBodyNormal(body, p);
@@ -827,7 +1019,7 @@ void main() {
                 rd = optPhongDirection(reflect(rd, n), uOptGlossExponent[body]);
                 if (dot(rd, n) <= 0.0) {
                     // The lobe reached under the surface: absorbed there.
-                    optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_BODY, -1), lambda));
+                    optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);
                     return;
                 }
             } else {
@@ -838,15 +1030,15 @@ void main() {
         }
 #endif
         if (tSensor <= tLimit && tSensor < OPT_INF) {
-            optWriteEvent(vec4(uv, optEventCode(OPT_EVENT_SENSOR, sensor), lambda));
+            optEnd(uv, OPT_EVENT_SENSOR, sensor, lambda);
             return;
         }
         if (tEmitter <= tLimit && tEmitter < OPT_INF) {
-            optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_EMITTER, -1), lambda));
+            optEnd(vec2(0.0), OPT_EVENT_EMITTER, -1, lambda);
             return;
         }
-        optWriteEvent(vec4(optFarFieldUv(rd), optEventCode(OPT_EVENT_ESCAPED, uOptFarFieldSensor), lambda));
+        optEnd(optFarFieldUv(rd), OPT_EVENT_ESCAPED, uOptFarFieldSensor, lambda);
         return;
     }
-    optWriteEvent(vec4(0.0, 0.0, optEventCode(OPT_EVENT_BOUNCES, -1), lambda));
+    optEnd(vec2(0.0), OPT_EVENT_BOUNCES, -1, lambda);
 }

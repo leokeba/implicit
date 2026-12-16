@@ -23,19 +23,21 @@ export function bodyUniformName(index: number, name: string): string {
     return prefixedName(bodyPrefix(index), name);
 }
 
-export function composeTraceFragmentSource(bodies: BodyProgram[]): string {
+/** `eventOutputs`: events one pass writes per photon (the tracer's, set by the GPU's draw buffers). */
+export function composeTraceFragmentSource(bodies: BodyProgram[], eventOutputs: number): string {
     const index = traceFragmentTemplate.indexOf(GEOMETRY_TOKEN);
     if (index === -1) {
         throw new Error(`The trace template is missing ${GEOMETRY_TOKEN}.`);
     }
     return traceFragmentTemplate.slice(0, index)
+        + `#define OPT_EVENT_OUTPUTS ${eventOutputs}\n`
         + composeGeometryBlock(bodies)
         + traceFragmentTemplate.slice(index + GEOMETRY_TOKEN.length);
 }
 
 /** The program cache key: what the source depends on. */
-export function traceProgramKey(bodies: BodyProgram[]): string {
-    return bodies.map((body) => {
+export function traceProgramKey(bodies: BodyProgram[], eventOutputs: number): string {
+    return `${eventOutputs}\n` + bodies.map((body) => {
         const arrays = body.uniformArrays.map((array) => `${array.name}[${array.length}]`).join(',');
         return `${body.entry}\n${body.uniformNames.join(',')}\n${arrays}\n${body.glsl}`;
     }).join('\n\u0000\n') || 'empty';

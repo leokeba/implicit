@@ -9,7 +9,7 @@ export interface LightWorld {
      * probability ∝ its in-band flux, so every photon carries equal weight.
      */
     emitters: EmitterSpec[];
-    /** Up to MAX_PLANE_SENSORS planes and at most one far field, ids unique. */
+    /** Up to MAX_PLANE_SENSORS planes (at most MAX_SLICES of them slices) and at most one far field, ids unique. */
     sensors: SensorSpec[];
     trace: TraceSettings;
 }
@@ -18,8 +18,14 @@ export interface LightWorld {
 export const MAX_BODIES = 8;
 /** Emitters one world can hold (OPT_MAX_EMITTERS in trace.frag.glsl). */
 export const MAX_EMITTERS = 16;
-/** Plane sensors the trace shader can hold (OPT_MAX_PLANES in trace.frag.glsl). */
-export const MAX_PLANE_SENSORS = 4;
+/** Plane sensors the trace shader can hold, slices included (OPT_MAX_PLANES in trace.frag.glsl). */
+export const MAX_PLANE_SENSORS = 6;
+/**
+ * Slices (transparent planes) one world can hold: a trace pass writes a
+ * segment's crossings plus a terminal event, at most OPT_EVENT_OUTPUTS (5).
+ * GPUs with fewer than 8 draw buffers hold fewer (LightTracer.maxSlices).
+ */
+export const MAX_SLICES = 4;
 /** Bins per side of one sensor; keeps the stacked atlas inside any GPU's texture limit. */
 export const MAX_SENSOR_BINS = 512;
 
@@ -142,10 +148,22 @@ export function glossExponent(spreadDeg: number): number {
 
 export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec;
 
-/** An absorbing rectangle, binned u × v. It absorbs from both sides. */
+/**
+ * A rectangle binned u × v. `absorb`: it absorbs photons from both sides and
+ * records their illuminance. The other modes make it a slice, transparent:
+ * photons cross it and go on, so they can register on several sensors.
+ * `irradiance` records the illuminance of the light crossing it from its
+ * front (the side the normal faces); `fluence` records the fluence rate of
+ * the light crossing it either way (each crossing weighted by 1 / |cos θ|),
+ * the light through a point from all directions per unit of cross-section,
+ * so a slice through a fixture maps where its light goes.
+ */
+export type PlaneMode = 'absorb' | 'irradiance' | 'fluence';
+
 export interface PlaneSensorSpec {
     kind: 'plane';
     id: string;
+    mode: PlaneMode;
     center: Vec3;
     normal: Vec3;
     uAxis: Vec3;

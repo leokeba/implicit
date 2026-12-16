@@ -8,9 +8,9 @@
  */
 
 import { chromaticity, correlatedColourTemperature, LUMENS_PER_WATT_AT_PEAK } from '../spectra/spectra';
-import { EVENT_KINDS, type EventKindKey } from '../tracer/events';
+import { CROSSING_SLOT, EVENT_KINDS, type EventKindKey } from '../tracer/events';
 import type { EmissionSummary } from '../world/emission';
-import type { FarFieldSensorSpec, LightWorld, PlaneSensorSpec } from '../world/types';
+import type { FarFieldSensorSpec, LightWorld, PlaneMode, PlaneSensorSpec } from '../world/types';
 import type { TallyAccumulator } from './accumulator';
 import type { AtlasSlot } from './atlas';
 
@@ -25,8 +25,12 @@ export interface EventShare {
 export interface WorldReadout {
     photons: number;
     events: EventShare[];
-    /** True when every emitted photon is accounted for by exactly one event. */
+    /** Launched photons not ended yet (slices only: their later events are still to come). */
+    inFlight: number;
+    /** True when every ended photon is accounted for by exactly one terminal event. */
     bookkeepingCloses: boolean;
+    /** Slice crossings recorded, all slices together; not terminal, so outside the bookkeeping. */
+    crossings: number;
     /**
      * Luminous flux of every traced photon, whatever became of it, with its
      * standard error: the emitted flux, re-measured from the sampled
@@ -52,6 +56,8 @@ interface SensorTotals {
 export interface PlaneReadout extends SensorTotals {
     kind: 'plane';
     id: string;
+    /** For slices the bins hold irradiance or fluence rate, both lm/m² (lx). */
+    mode: PlaneMode;
     binsU: number;
     binsV: number;
     /** Illuminance per bin, lx; row-major, v rows of u bins. */
@@ -60,6 +66,12 @@ export interface PlaneReadout extends SensorTotals {
     relativeError: Float64Array;
     binAreaM2: number;
     maxLux: number;
+    /**
+     * The top of the map's colour scale: the maximum for a receiver; for a
+     * slice the 99th percentile of its lit bins, since a slice through a
+     * source holds a near-singular bin there that would leave the rest dark.
+     */
+    scaleLux: number;
     meanLux: number;
     /** Mean of the bins around the sensor centre, with its standard error. */
     centreLux: number;
@@ -115,7 +127,9 @@ export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emis
     return {
         photons,
         events,
-        bookkeepingCloses: photons > 0 && accounted === photons,
+        inFlight: accumulator.inFlight,
+        bookkeepingCloses: photons > 0 && accounted === photons - accumulator.inFlight,
+        crossings: accumulator.events[CROSSING_SLOT * 4],
         tracedLm: lumensPerY * sumY,
         tracedLmSigma: lumensPerY * standardError(sumY, sumY2, photons),
         sensors: world.sensors.map((sensor, index) => {
@@ -208,12 +222,14 @@ function readPlane(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Plane
     return {
         kind: 'plane',
         id: sensor.id,
+        mode: sensor.mode,
         binsU,
         binsV,
         lux,
         relativeError,
         binAreaM2,
         maxLux,
+        scaleLux: sensor.mode === 'absorb' ? maxLux : litPercentile(lux, 0.99, maxLux),
         meanLux: bins > 0 ? (sumY * luxPerY) / bins : 0,
         centreLux: (centreY * luxPerY) / centreBins.length,
         centreLuxSigma: (Math.sqrt(centreVariance) * luxPerY) / centreBins.length,
@@ -320,6 +336,12 @@ function standardError(sumY: number, sumY2: number, photons: number): number {
         return 0;
     }
     return Math.sqrt(Math.max(0, sumY2 - (sumY * sumY) / photons));
+}
+
+/** The `share` percentile of the bins above zero; `fallback` when none is. */
+function litPercentile(values: Float64Array, share: number, fallback: number): number {
+    const lit = values.filter((value) => value > 0).sort();
+    return lit.length > 0 ? lit[Math.min(lit.length - 1, Math.floor(share * lit.length))] : fallback;
 }
 
 function centreIndices(count: number): number[] {

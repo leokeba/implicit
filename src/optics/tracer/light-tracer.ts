@@ -2,11 +2,15 @@
  * The WebGL2 light tracer (OPTICS-PLAN.md section 4.9): trace, splat and
  * fold passes, plus the viewport overlay drawn from the same context.
  *
- * Per batch: the trace pass writes one terminal event per photon into a
- * float target; the splat pass draws one point per photon into the sensor
- * atlas and the event counters with additive float blending. Every few
- * hundred milliseconds the session folds the atlas into float64
- * accumulators on the CPU and clears it.
+ * A wavefront over PHOTONS_PER_BATCH persistent photon slots: each trace
+ * pass resumes every slot's photon, or launches the slot's next one once it
+ * has ended, writing the state into one of two ping-pong target sets and up
+ * to `eventOutputs` events into the layers of an event texture; a splat pass
+ * after it draws one point per event into the sensor atlas and the event
+ * counters with additive float blending. In a world without slices every
+ * photon ends in the pass that launched it, so a pass is one batch. Every
+ * few hundred milliseconds the session folds the atlas and the slots'
+ * launch counts into float64 accumulators on the CPU and clears the atlas.
  */
 
 import {
@@ -33,9 +37,14 @@ import overlayVertexSource from '../shaders/overlay.vert.glsl?raw';
 import splatFragmentSource from '../shaders/splat.frag.glsl?raw';
 import splatVertexSource from '../shaders/splat.vert.glsl?raw';
 
-/** Photons per batch: a GRID × GRID trace target. */
+/** Photon slots: a GRID × GRID trace target; a pass launches at most this many photons. */
 export const PHOTON_GRID = 128;
 export const PHOTONS_PER_BATCH = PHOTON_GRID * PHOTON_GRID;
+
+/** Photon state targets per set (trace.frag.glsl outStateA, B, C). */
+const STATE_TARGETS = 3;
+/** Events one trace pass can write per photon, at most (trace.frag.glsl OPT_EVENT_OUTPUTS). */
+const MAX_EVENT_OUTPUTS = 5;
 
 export interface TraceFrame {
     world: LightWorld;
@@ -89,10 +98,16 @@ export class LightTracer {
     private readonly overlayVao: WebGLVertexArrayObject;
     private readonly overlayBuffer: WebGLBuffer;
 
-    private readonly events: FloatTarget;
-    /** Each photon's weight (x), from portal sampling; 1 without a portal. */
-    private readonly weights: FloatTarget;
-    private readonly eventsFbo: WebGLFramebuffer;
+    /** Events one pass writes per photon: the layers of `events`. */
+    public readonly eventOutputs: number;
+    /** Two sets of photon state, written in turn by successive passes. */
+    private readonly states: [FloatTarget[], FloatTarget[]];
+    /** One RGBA32F layer per event output. */
+    private readonly events: WebGLTexture;
+    /** Per state set: the set's targets and every event layer. */
+    private readonly passFbos: [WebGLFramebuffer, WebGLFramebuffer];
+    /** Passes since the slots were reset; the next pass writes set passCount % 2. */
+    private passCount = 0;
     private readonly counters: FloatTarget;
     private readonly countersFbo: WebGLFramebuffer;
     private atlas: [FloatTarget, FloatTarget] | null = null;
@@ -132,9 +147,20 @@ export class LightTracer {
         this.overlayProgram = createProgram(gl, overlayVertexSource, overlayFragmentSource);
         this.overlayUniforms = new UniformBinder(gl, this.overlayProgram);
 
-        this.events = this.createFloatTarget(PHOTON_GRID, PHOTON_GRID);
-        this.weights = this.createFloatTarget(PHOTON_GRID, PHOTON_GRID);
-        this.eventsFbo = this.createFramebuffer([this.events, this.weights]);
+        // Three state targets plus the events, one draw buffer each.
+        const drawBuffers = Math.min(gl.getParameter(gl.MAX_DRAW_BUFFERS) as number, gl.getParameter(gl.MAX_COLOR_ATTACHMENTS) as number);
+        this.eventOutputs = Math.min(MAX_EVENT_OUTPUTS, drawBuffers - STATE_TARGETS);
+        if (this.eventOutputs < 1) {
+            throw new Error(`The light workbench needs at least ${STATE_TARGETS + 1} draw buffers; this GPU offers ${drawBuffers}.`);
+        }
+        this.states = [0, 1].map(() => Array.from({ length: STATE_TARGETS }, () => this.createFloatTarget(PHOTON_GRID, PHOTON_GRID))) as [FloatTarget[], FloatTarget[]];
+        this.events = requireObject(gl.createTexture(), 'texture');
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.events);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, PHOTON_GRID, PHOTON_GRID, this.eventOutputs);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+        this.passFbos = this.states.map((set) => this.createFramebuffer(set, { texture: this.events, layers: this.eventOutputs })) as [WebGLFramebuffer, WebGLFramebuffer];
         this.counters = this.createFloatTarget(EVENT_COUNTER_SLOTS, COUNTER_ROWS);
         this.countersFbo = this.createFramebuffer([this.counters]);
 
@@ -161,6 +187,11 @@ export class LightTracer {
             gl.vertexAttribPointer(uv, 2, gl.FLOAT, false, stride, 12);
         }
         gl.bindVertexArray(null);
+    }
+
+    /** Transparent planes (slices) one world can hold on this GPU: each pass must fit a segment's crossings and a terminal event. */
+    public get maxSlices(): number {
+        return this.eventOutputs - 1;
     }
 
     public get isContextLost(): boolean {
@@ -258,66 +289,92 @@ export class LightTracer {
 
     // --- Trace and splat -------------------------------------------------------
 
-    /** Runs `batches` batches starting at batch index `firstBatch` (the RNG key). */
-    public trace(frame: TraceFrame, firstBatch: number, batches: number): void {
+    /** Ends every slot's photon and zeroes its launches: a new run starts from photon 0. */
+    public resetPhotons(): void {
+        const gl = this.gl;
+        const ended = new Float32Array([-1, 0, 0, 0]);
+        for (const framebuffer of this.passFbos) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+            gl.clearBufferfv(gl.COLOR, 2, ended);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.passCount = 0;
+    }
+
+    /** Runs `passes` passes; each slot launches at most `launchQuota` photons in the run. */
+    public trace(frame: TraceFrame, passes: number, launchQuota: number): void {
         const gl = this.gl;
         const uniforms = this.traceUniforms;
         const layout = this.layout;
         if (!this.traceProgram || !uniforms || !this.atlas || !this.atlasFbo || !layout) {
             return;
         }
+        // A pass fits one segment's crossings plus a terminal event, so it
+        // finishes at least one segment of every live photon.
+        const slices = frame.world.sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
+        const eventsUsed = Math.min(this.eventOutputs, slices + 1);
 
-        gl.useProgram(this.splatProgram);
         const splat = this.splatUniforms;
+        gl.useProgram(this.splatProgram);
         splat.set1i('uSensorCount', layout.slots.length);
         layout.slots.forEach((slot, index) => {
             splat.set4f(`uSensorSlot[${index}]`, slot.x, slot.y, slot.width, slot.height);
         });
         splat.set1i('uCounterRows', COUNTER_ROWS);
+        splat.set1i('uGridWidth', PHOTON_GRID);
+        splat.set1i('uEvents', SPLAT_EVENTS_UNIT);
+        splat.set1i('uState', SPLAT_STATE_UNIT);
+        gl.activeTexture(gl.TEXTURE0 + SPLAT_EVENTS_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.events);
 
         gl.bindVertexArray(this.emptyVao);
-        gl.disable(gl.BLEND);
         gl.useProgram(this.traceProgram);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.spectrumTexture);
         this.bindTraceUniforms(uniforms, frame);
+        uniforms.set1i('uOptStateA', TRACE_STATE_UNIT);
+        uniforms.set1i('uOptStateB', TRACE_STATE_UNIT + 1);
+        uniforms.set1i('uOptStateC', TRACE_STATE_UNIT + 2);
+        uniforms.set1i('uOptEventsUsed', eventsUsed);
+        uniforms.set1i('uOptLaunchQuota', launchQuota);
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        const points = PHOTONS_PER_BATCH * eventsUsed;
 
-        for (let batch = 0; batch < batches; batch++) {
-            // Trace: one fragment per photon.
-            gl.bindFramebuffer(gl.FRAMEBUFFER, this.eventsFbo);
+        for (let pass = 0; pass < passes; pass++) {
+            // Trace: one fragment per slot, reading the other set's state.
+            const written = this.passCount % 2;
+            const read = this.states[1 - written];
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.passFbos[written]);
             gl.viewport(0, 0, PHOTON_GRID, PHOTON_GRID);
             gl.disable(gl.BLEND);
             gl.useProgram(this.traceProgram);
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, this.spectrumTexture);
-            uniforms.set1i('uOptBatch', firstBatch + batch);
+            read.forEach((target, index) => {
+                gl.activeTexture(gl.TEXTURE0 + TRACE_STATE_UNIT + index);
+                gl.bindTexture(gl.TEXTURE_2D, target.texture);
+            });
             gl.drawArrays(gl.TRIANGLES, 0, 3);
+            this.passCount += 1;
 
-            // Splat: one point per photon into the atlas, then the counters.
+            // Splat: one point per event output in use into the atlas, then the counters.
             gl.useProgram(this.splatProgram);
-            gl.bindTexture(gl.TEXTURE_2D, this.events.texture);
-            gl.activeTexture(gl.TEXTURE1);
-            gl.bindTexture(gl.TEXTURE_2D, this.weights.texture);
-            gl.activeTexture(gl.TEXTURE0);
-            this.splatUniforms.set1i('uEvents', 0);
-            this.splatUniforms.set1i('uWeights', 1);
-            this.splatUniforms.set1i('uGridWidth', PHOTON_GRID);
+            gl.activeTexture(gl.TEXTURE0 + SPLAT_STATE_UNIT);
+            gl.bindTexture(gl.TEXTURE_2D, this.states[written][0].texture);
             gl.enable(gl.BLEND);
-            gl.blendEquation(gl.FUNC_ADD);
-            gl.blendFunc(gl.ONE, gl.ONE);
 
             gl.bindFramebuffer(gl.FRAMEBUFFER, this.atlasFbo);
             gl.viewport(0, 0, this.atlas[0].width, this.atlas[0].height);
             this.setSplatTarget(0, this.atlas[0].width, this.atlas[0].height);
-            gl.drawArrays(gl.POINTS, 0, PHOTONS_PER_BATCH);
+            gl.drawArrays(gl.POINTS, 0, points);
 
             gl.bindFramebuffer(gl.FRAMEBUFFER, this.countersFbo);
             gl.viewport(0, 0, EVENT_COUNTER_SLOTS, COUNTER_ROWS);
             this.setSplatTarget(1, EVENT_COUNTER_SLOTS, COUNTER_ROWS);
-            gl.drawArrays(gl.POINTS, 0, PHOTONS_PER_BATCH);
+            gl.drawArrays(gl.POINTS, 0, points);
         }
 
         gl.disable(gl.BLEND);
+        gl.activeTexture(gl.TEXTURE0);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.bindVertexArray(null);
         gl.flush();
@@ -364,6 +421,7 @@ export class LightTracer {
             uniforms.set3f(`uOptPlaneU[${planes}]`, ...sensor.uAxis);
             uniforms.set3f(`uOptPlaneV[${planes}]`, ...sensor.vAxis);
             uniforms.set2f(`uOptPlaneHalfSize[${planes}]`, sensor.sizeMm[0] / 2, sensor.sizeMm[1] / 2);
+            uniforms.set1i(`uOptPlaneMode[${planes}]`, PLANE_MODE_CODES[sensor.mode]);
             planes += 1;
         });
         uniforms.set1i('uOptPlaneCount', planes);
@@ -409,8 +467,11 @@ export class LightTracer {
 
     // --- Fold ---------------------------------------------------------------------
 
-    /** Reads the GPU tallies into `into`, then clears them. `photons` is what they cover. */
-    public fold(into: TallyAccumulator, photons: number): void {
+    /**
+     * Reads the GPU tallies into `into` and clears them, and reads the slots:
+     * the photons launched so far and those still in flight.
+     */
+    public fold(into: TallyAccumulator): void {
         const gl = this.gl;
         if (!this.atlas || !this.atlasFbo) {
             return;
@@ -428,9 +489,20 @@ export class LightTracer {
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.countersFbo);
         gl.readBuffer(gl.COLOR_ATTACHMENT0);
         gl.readPixels(0, 0, EVENT_COUNTER_SLOTS, COUNTER_ROWS, gl.RGBA, gl.FLOAT, counters);
+        // The set the last pass wrote (set 0, freshly reset, before any pass).
+        const slots = new Float32Array(PHOTONS_PER_BATCH * 4);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.passFbos[this.passCount > 0 ? (this.passCount - 1) % 2 : 0]);
+        gl.readBuffer(gl.COLOR_ATTACHMENT2);
+        gl.readPixels(0, 0, PHOTON_GRID, PHOTON_GRID, gl.RGBA, gl.FLOAT, slots);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
 
-        into.add(tally, tallySquared, counters, photons);
+        let launched = 0;
+        let inFlight = 0;
+        for (let slot = 0; slot < PHOTONS_PER_BATCH; slot++) {
+            launched += slots[slot * 4 + 1];
+            inFlight += slots[slot * 4] >= 0 ? 1 : 0;
+        }
+        into.add(tally, tallySquared, counters, launched, inFlight);
         this.clearTallies();
     }
 
@@ -570,7 +642,12 @@ export class LightTracer {
         u.set1i('uMode', 1);
         planes.forEach((plane, index) => {
             const selected = plane === quad;
-            u.set4f('uColor', 0.98, 0.78, 0.35, selected ? 0.9 : 0.45);
+            // Absorbing planes amber, slices (transparent) cyan.
+            if (plane.mode === 'absorb') {
+                u.set4f('uColor', 0.98, 0.78, 0.35, selected ? 0.9 : 0.45);
+            } else {
+                u.set4f('uColor', 0.45, 0.9, 0.95, selected ? 0.9 : 0.45);
+            }
             gl.drawArrays(gl.LINE_LOOP, planeStart + index * 4, 4);
         });
         if (outlineCount > 0) {
@@ -607,10 +684,13 @@ export class LightTracer {
         gl.deleteProgram(this.splatProgram);
         gl.deleteProgram(this.overlayProgram);
         this.releaseAtlas();
-        for (const target of [this.events, this.weights, this.counters]) {
+        for (const target of [...this.states[0], ...this.states[1], this.counters]) {
             gl.deleteTexture(target.texture);
         }
-        gl.deleteFramebuffer(this.eventsFbo);
+        gl.deleteTexture(this.events);
+        for (const framebuffer of this.passFbos) {
+            gl.deleteFramebuffer(framebuffer);
+        }
         gl.deleteFramebuffer(this.countersFbo);
         gl.deleteTexture(this.spectrumTexture);
         gl.deleteTexture(this.mapTexture);
@@ -642,7 +722,8 @@ export class LightTracer {
         return { texture, width, height };
     }
 
-    private createFramebuffer(targets: FloatTarget[]): WebGLFramebuffer {
+    /** A framebuffer drawing into `targets`, then into each of `array`'s layers. */
+    private createFramebuffer(targets: FloatTarget[], array?: { texture: WebGLTexture; layers: number }): WebGLFramebuffer {
         const gl = this.gl;
         const framebuffer = requireObject(gl.createFramebuffer(), 'framebuffer');
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
@@ -650,6 +731,11 @@ export class LightTracer {
             gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + index, gl.TEXTURE_2D, target.texture, 0);
             return gl.COLOR_ATTACHMENT0 + index;
         });
+        for (let layer = 0; layer < (array?.layers ?? 0); layer++) {
+            const attachment = gl.COLOR_ATTACHMENT0 + targets.length + layer;
+            gl.framebufferTextureLayer(gl.FRAMEBUFFER, attachment, array!.texture, 0, layer);
+            attachments.push(attachment);
+        }
         gl.drawBuffers(attachments);
         const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -676,6 +762,14 @@ function requireObject<T>(value: T | null, what: string): T {
 
 /** uOptMaterial in trace.frag.glsl. */
 const MATERIAL_CODES: Record<BodyMaterial['kind'], number> = { absorber: 0, lambert: 1, mirror: 2, glossy: 3 };
+
+/** uOptPlaneMode in trace.frag.glsl. */
+const PLANE_MODE_CODES: Record<PlaneSensorSpec['mode'], number> = { absorb: 0, irradiance: 1, fluence: 2 };
+
+/** Texture units: the trace pass reads the spectrum on 0 and the previous state on 1–3; the splat reads the events and the new state. */
+const TRACE_STATE_UNIT = 1;
+const SPLAT_EVENTS_UNIT = 4;
+const SPLAT_STATE_UNIT = 5;
 
 /**
  * The emitters as the trace shader's four vec4 arrays (see trace.frag.glsl),

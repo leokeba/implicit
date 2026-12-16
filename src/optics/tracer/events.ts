@@ -10,12 +10,20 @@ export const EVENT_KINDS = [
 
 export type EventKindKey = typeof EVENT_KINDS[number]['key'];
 
-/** Width of the counter target; at least EVENT_KINDS.length. */
+/**
+ * The counter slot of slice crossings (OPT_EVENT_CROSSING). They are not
+ * terminal: a photon crosses any number of slices before its one terminal
+ * event, so they stay out of the bookkeeping that must sum to N.
+ */
+export const CROSSING_SLOT = 6;
+
+/** Width of the counter target; more than EVENT_KINDS.length and CROSSING_SLOT. */
 export const EVENT_COUNTER_SLOTS = 8;
 /** Rows of the counter target; photon i counts in row i mod COUNTER_ROWS. */
 export const COUNTER_ROWS = 64;
 /**
  * An event packs its kind and its sensor into one float: kind + 16 · (sensor
- * index + 1), with 0 for "no sensor" (trace.frag.glsl optEventCode).
+ * index + 1), with 0 for "no sensor", and -1 for no event (trace.frag.glsl
+ * optPushEvent).
  */
 export const EVENT_SENSOR_STRIDE = 16;

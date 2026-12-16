@@ -61,6 +61,11 @@
     const readout = $derived(selectedReadout?.kind === 'plane' ? selectedReadout : null);
     const farReadout = $derived(selectedReadout?.kind === 'farField' ? selectedReadout : null);
     const planeSpec = $derived(selectedSensor?.kind === 'plane' ? selectedSensor : null);
+    // What a plane's bins hold: illuminance, or for a fluence slice the fluence rate (also lm/m²).
+    const quantity = $derived(planeSpec?.mode === 'fluence' ? 'Fluence rate' : 'Illuminance');
+    const mapTitle = $derived(planeSpec?.mode === 'fluence'
+        ? 'Slice fluence rate'
+        : planeSpec?.mode === 'irradiance' ? 'Slice illuminance (front)' : 'Receiver illuminance');
     const axisLabels = $derived({
         u: axisName(planeSpec?.uAxis),
         v: axisName(planeSpec?.vAxis),
@@ -78,7 +83,7 @@
         void view?.selectedSensorId;
         profileLine = null;
     });
-    const legendMin = $derived(view?.scale === 'log' && readout ? readout.maxLux / 10 ** LOG_DECADES : 0);
+    const legendMin = $derived(view?.scale === 'log' && readout ? readout.scaleLux / 10 ** LOG_DECADES : 0);
     const statusLabel = $derived.by(() => {
         switch (view?.status) {
             case 'tracing':
@@ -269,7 +274,7 @@
         }
         context.imageSmoothingEnabled = false;
         context.drawImage(source, 0, 0, canvas.width, canvas.height);
-        const name = `light-${view.studyId ?? 'study'}-${readout.id}-${view.scale}-max${readout.maxLux.toPrecision(3)}lx.png`;
+        const name = `light-${view.studyId ?? 'study'}-${readout.id}-${view.scale}-max${readout.scaleLux.toPrecision(3)}lx.png`;
         canvas.toBlob((blob) => {
             if (blob) {
                 downloadBlob(name, blob);
@@ -606,7 +611,7 @@
             </section>
         {:else}
             <section class="inspector-group">
-                <h3>Receiver illuminance</h3>
+                <h3>{mapTitle}</h3>
                 <div class="light-map-frame">
                     <canvas
                         class="light-map"
@@ -635,7 +640,7 @@
                             <button type="button" aria-pressed={view.scale === 'linear'} onclick={() => session.setScale('linear')}>Linear</button>
                             <button type="button" aria-pressed={view.scale === 'log'} onclick={() => session.setScale('log')}>Log</button>
                         </div>
-                        <span>{readout ? formatLux(readout.maxLux) : '–'}</span>
+                        <span>{readout ? `${readout.scaleLux < readout.maxLux ? '≥ ' : ''}${formatLux(readout.scaleLux)}` : '–'}</span>
                     </div>
                 </div>
                 <p class="group-caption light-hover">
@@ -645,6 +650,13 @@
                         Point at the map to read a bin; drag across it for a profile.{#if readout && planeSpec} Bins: {readout.binsU} × {readout.binsV} over {planeSpec.sizeMm[0]} × {planeSpec.sizeMm[1]} mm.{/if}
                     {/if}
                 </p>
+                {#if planeSpec && planeSpec.mode !== 'absorb'}
+                    <p class="group-caption">
+                        {planeSpec.mode === 'fluence'
+                            ? 'A slice: photons cross it and go on. It maps the fluence rate, the light through each point from every direction per m² of cross-section (lm/m², shown as lx).'
+                            : 'A slice: photons cross it and go on. It maps the illuminance of the light crossing it from its front.'}
+                    </p>
+                {/if}
                 {#if profile && profile.lengthMm > 0}
                     <div class="light-profile-head">
                         <span class="group-caption">Profile, ({profileLine?.from.map((value) => value.toFixed(1)).join(', ')}) → ({profileLine?.to.map((value) => value.toFixed(1)).join(', ')}) mm</span>
@@ -654,8 +666,8 @@
                         points={profile.samples.map((sample) => ({ x: sample.distanceMm, y: sample.lux, sigma: sample.sigma }))}
                         formatX={(x) => `${x.toFixed(1)} mm`}
                         formatY={formatLux}
-                        label="Illuminance along the drawn line"
-                        caption="Illuminance along the line, ± one standard error (shaded). Drag on the map for another line."
+                        label={`${quantity} along the drawn line`}
+                        caption={`${quantity} along the line, ± one standard error (shaded). Drag on the map for another line.`}
                     />
                 {/if}
             </section>
@@ -671,10 +683,13 @@
                     <span class="summary-chip-label">Peak</span>
                     <strong class="summary-chip-value">{formatLux(readout.maxLux)}</strong>
                 </article>
-                <article class="summary-chip">
-                    <span class="summary-chip-label">On receiver</span>
-                    <strong class="summary-chip-value">{view.emission ? `${readout.lumens.toPrecision(3)} lm (${formatPercent(readout.lumens / view.emission.luminousLm)})` : '–'}</strong>
-                </article>
+                {#if readout.mode !== 'fluence'}
+                    <!-- A fluence slice weights crossings by 1 / |cos θ|: its sum is no flux. -->
+                    <article class="summary-chip">
+                        <span class="summary-chip-label">{readout.mode === 'absorb' ? 'On receiver' : 'Through it'}</span>
+                        <strong class="summary-chip-value">{view.emission ? `${readout.lumens.toPrecision(3)} lm (${formatPercent(readout.lumens / view.emission.luminousLm)})` : '–'}</strong>
+                    </article>
+                {/if}
             {/if}
             <article class="summary-chip">
                 <span class="summary-chip-label">Source</span>
@@ -808,6 +823,12 @@
                 </table>
                 <p class="group-caption">
                     {worldReadout.bookkeepingCloses ? 'Every photon is accounted for.' : 'Bookkeeping does not close: some photons are missing from the counters.'}
+                    {#if worldReadout.inFlight > 0}
+                        {formatCount(worldReadout.inFlight)} photons are still in flight; their later events are still to come.
+                    {/if}
+                    {#if view.sensors.some((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb')}
+                        Photons crossed the slices {formatCount(worldReadout.crossings)} times on their way.
+                    {/if}
                     Radiometric values cover 360–830 nm only.
                 </p>
             </section>

@@ -181,9 +181,9 @@ type Listener = (state: LightSessionState) => void;
 
 /** Fold (read back) at most this often, in ms; readouts publish at the same rate. */
 const FOLD_INTERVAL_MS = 250;
-/** Keep float32 tallies far below 2^24 between folds. */
+/** Keep float32 tallies far below 2^24 between folds: at most this many passes' worth of launches. */
 const MAX_PHOTONS_PER_FOLD = 4_000_000;
-const MAX_BATCHES_PER_FRAME = 48;
+const MAX_PASSES_PER_FRAME = 48;
 /** Submitted frames of trace work allowed in flight before backing off. */
 const MAX_FRAMES_IN_FLIGHT = 3;
 const DEFAULT_STUDY_ID = 'first-light';
@@ -220,11 +220,12 @@ export class LightSession {
     private spectrumKey: string | null = null;
 
     private accumulator: TallyAccumulator | null = null;
-    private batchIndex = 0;
-    private photonsSinceFold = 0;
+    /** Trace passes submitted in this run, and since the last fold. */
+    private passesIssued = 0;
+    private passesSinceFold = 0;
     private lastFoldMs = 0;
     private runStartMs = 0;
-    private batchesPerFrame = 2;
+    private passesPerFrame = 2;
     private paused = false;
     private pixels: Uint8ClampedArray | null = null;
     private overlayKey = '';
@@ -908,9 +909,13 @@ export class LightSession {
         const programs = this.bodies.map((body) => body.program);
         // A failed compile is retried with whatever source comes next.
         this.compileError = null;
-        this.tracer.requestTraceProgram(traceProgramKey(programs), composeTraceFragmentSource(programs));
+        this.tracer.requestTraceProgram(traceProgramKey(programs, this.tracer.eventOutputs), composeTraceFragmentSource(programs, this.tracer.eventOutputs));
 
         try {
+            const slices = world.sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
+            if (slices > this.tracer.maxSlices) {
+                throw new Error(`This GPU traces at most ${this.tracer.maxSlices} slice${this.tracer.maxSlices === 1 ? '' : 's'} per world (got ${slices}).`);
+            }
             this.tracer.setAtlasLayout(layoutAtlas(world.sensors));
         } catch (error) {
             this.studyError = `studies/${this.study?.id}: ${error instanceof Error ? error.message : String(error)}`;
@@ -1033,9 +1038,10 @@ export class LightSession {
             this.jobRunStarted = true;
         }
         this.tracer.clearTallies();
+        this.tracer.resetPhotons();
         this.tracer.clearMap();
-        this.batchIndex = 0;
-        this.photonsSinceFold = 0;
+        this.passesIssued = 0;
+        this.passesSinceFold = 0;
         this.lastFoldMs = performance.now();
         this.runStartMs = this.lastFoldMs;
         this.pixels = null;
@@ -1065,7 +1071,7 @@ export class LightSession {
         if (!this.tracer?.hasTraceProgram || this.tracer.isCompiling) {
             return 'compiling';
         }
-        if (this.accumulator && this.world && this.accumulator.photons >= this.world.trace.photonBudget) {
+        if (this.accumulator && this.world && this.accumulator.photons >= this.world.trace.photonBudget && this.accumulator.inFlight === 0) {
             return 'done';
         }
         return this.paused ? 'paused' : 'tracing';
@@ -1114,29 +1120,35 @@ export class LightSession {
         this.pollBatch(status);
 
         if (status === 'tracing' && this.accumulator) {
-            // Keep a short queue of submitted frames: grow the per-frame batch
+            // Keep a short queue of submitted frames: grow the per-frame pass
             // count while the queue runs dry, hold it while one extra frame is
             // in flight, and back off once the queue is full, so the GPU stays
             // busy without the UI falling behind.
             const pending = tracer.pendingSubmissions();
+            // Each slot launches its share of the budget. Without slices every
+            // photon ends in the pass that launched it, so `quota` passes run
+            // the budget exactly; with slices some photons need more passes,
+            // and the run goes on until a fold finds every slot finished.
+            const quota = Math.ceil(world.trace.photonBudget / PHOTONS_PER_BATCH);
+            const slices = world.sensors.some((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb');
             if (pending >= MAX_FRAMES_IN_FLIGHT) {
-                this.batchesPerFrame = Math.max(1, Math.floor(this.batchesPerFrame * 0.75));
+                this.passesPerFrame = Math.max(1, Math.floor(this.passesPerFrame * 0.75));
             } else {
                 if (pending < MAX_FRAMES_IN_FLIGHT - 1) {
-                    this.batchesPerFrame = Math.min(MAX_BATCHES_PER_FRAME, Math.max(this.batchesPerFrame + 1, Math.ceil(this.batchesPerFrame * 1.25)));
+                    this.passesPerFrame = Math.min(MAX_PASSES_PER_FRAME, Math.max(this.passesPerFrame + 1, Math.ceil(this.passesPerFrame * 1.25)));
                 }
-                const remaining = world.trace.photonBudget - this.accumulator.photons - this.photonsSinceFold;
-                const batches = Math.max(0, Math.min(this.batchesPerFrame, Math.ceil(remaining / PHOTONS_PER_BATCH)));
-                if (batches > 0) {
-                    tracer.trace({ world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius, emitterInBandW: this.emission?.emitterInBandW ?? [] }, this.batchIndex, batches);
-                    this.batchIndex += batches;
-                    this.photonsSinceFold += batches * PHOTONS_PER_BATCH;
+                const passes = slices ? this.passesPerFrame : Math.max(0, Math.min(this.passesPerFrame, quota - this.passesIssued));
+                if (passes > 0) {
+                    tracer.trace({ world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius, emitterInBandW: this.emission?.emitterInBandW ?? [] }, passes, quota);
+                    this.passesIssued += passes;
+                    this.passesSinceFold += passes;
                     tracer.markSubmitted();
                 }
             }
 
-            const budgetReached = this.accumulator.photons + this.photonsSinceFold >= world.trace.photonBudget;
-            if (this.photonsSinceFold > 0 && (nowMs - this.lastFoldMs >= FOLD_INTERVAL_MS || this.photonsSinceFold >= MAX_PHOTONS_PER_FOLD || budgetReached)) {
+            // Once every launch may have happened, fold each frame to see the run finish.
+            const ending = this.passesIssued >= quota;
+            if (this.passesSinceFold > 0 && (nowMs - this.lastFoldMs >= FOLD_INTERVAL_MS || this.passesSinceFold * PHOTONS_PER_BATCH >= MAX_PHOTONS_PER_FOLD || ending)) {
                 this.fold(nowMs);
             }
         }
@@ -1151,8 +1163,8 @@ export class LightSession {
         if (!tracer || !world || !accumulator || !this.emission) {
             return;
         }
-        tracer.fold(accumulator, this.photonsSinceFold);
-        this.photonsSinceFold = 0;
+        tracer.fold(accumulator);
+        this.passesSinceFold = 0;
         this.lastFoldMs = nowMs;
 
         const readout = readWorld(accumulator, world, this.emission);
@@ -1179,7 +1191,7 @@ export class LightSession {
             this.pixels = null;
             this.tracer.clearMap();
         } else {
-            this.pixels = renderFalseColour(readout.lux, readout.binsU, readout.binsV, readout.maxLux, this.state.scale);
+            this.pixels = renderFalseColour(readout.lux, readout.binsU, readout.binsV, readout.scaleLux, this.state.scale);
             this.tracer.setMapPixels(this.pixels, readout.binsU, readout.binsV);
         }
         this.overlayKey = '';

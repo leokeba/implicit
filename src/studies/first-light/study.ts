@@ -1,11 +1,11 @@
-import { absorber, defineStudy, farField, filament, followedScene, glossy, lambert, led, mirror, plane, planck, sphereSource, type EmitterSpec, type Vec3 } from 'implicit/study';
+import { absorber, defineStudy, farField, filament, followedScene, glossy, lambert, led, mirror, plane, planck, slice, sphereSource, type EmitterSpec, type SensorSpec, type Vec3 } from 'implicit/study';
 
 // The brief's light-trap benchmark with the scene workbench supplying the
 // enclosure: one source inside (or near) the followed scene, one receiver
 // plane at a distance from the source, and the far field around it all.
 export default defineStudy({
     title: 'First light',
-    description: 'A straight, coiled or bent filament, small sphere, LED die or LED grid placed relative to the open scene, one receiver plane, and the far-field intensity distribution.',
+    description: 'A straight, coiled or bent filament, small sphere, LED die or LED grid placed relative to the open scene, one receiver plane, the far-field intensity distribution, and optionally a cross-section through the source.',
 
     params: {
         bodyForm: { default: 0, options: ['Printed wall', 'Solid', 'Nothing'], label: 'Scene as', section: 'Body', description: 'Printed wall: the vase-mode bead around the surface, clipped to the print height, plus solid bottom layers if any.' },
@@ -38,6 +38,10 @@ export default defineStudy({
         receiverDistanceMm: { default: 150, min: 5, max: 3000, step: 1, unit: 'mm', label: 'Distance', section: 'Receiver', description: 'From the source to the receiver plane.' },
         receiverSizeMm: { default: 400, min: 10, max: 6000, step: 10, unit: 'mm', label: 'Size', section: 'Receiver' },
         receiverBins: { default: 128, min: 16, max: 512, step: 16, label: 'Bins', section: 'Receiver', description: 'Bins per side. More bins: finer map, more noise per bin.' },
+
+        section: { default: 0, options: ['None', 'Vertical (X–Y)', 'Vertical (Z–Y)', 'Horizontal'], label: 'Section', section: 'Section', description: 'A slice through the source: the fluence rate of the light crossing it, around and inside the scene. Photons cross it and go on to the other sensors.' },
+        sectionSizeMm: { default: 300, min: 10, max: 3000, step: 10, unit: 'mm', label: 'Size', section: 'Section' },
+        sectionBins: { default: 128, min: 16, max: 512, step: 16, label: 'Bins', section: 'Section' },
 
         maxBounces: { default: 8, min: 1, max: 64, step: 1, label: 'Max bounces', section: 'Trace' },
         photonBudgetM: { default: 100, min: 1, max: 5000, step: 1, unit: 'M', label: 'Photon budget', section: 'Trace' },
@@ -105,6 +109,15 @@ export default defineStudy({
                     ? glossy({ reflectance: params.reflectance, spreadDeg: params.glossSpreadDeg })
                     : absorber();
 
+        const sectionNormal: Vec3 = params.section === 1 ? [0, 0, 1] : params.section === 2 ? [1, 0, 0] : [0, 1, 0];
+        const section: SensorSpec[] = params.section === 0 ? [] : [slice({
+            id: 'section',
+            center: source,
+            normal: sectionNormal,
+            sizeMm: [params.sectionSizeMm, params.sectionSizeMm],
+            bins: [params.sectionBins, params.sectionBins],
+        })];
+
         return {
             bodies: params.bodyForm === 2
                 ? []
@@ -117,6 +130,7 @@ export default defineStudy({
                     sizeMm: [params.receiverSizeMm, params.receiverSizeMm],
                     bins: [params.receiverBins, params.receiverBins],
                 }),
+                ...section,
                 farField(),
             ],
             trace: {
