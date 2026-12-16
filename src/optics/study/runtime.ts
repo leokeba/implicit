@@ -741,10 +741,14 @@ export function farField(options: { id?: string; gammaBins?: number; cBins?: num
  * over its solid angle. `fovDeg` is the vertical field of view; `up` (+Y by
  * default) only orients the picture. Mirrors stay dark: a pinhole cannot be
  * reached through a perfect mirror. Sensors do not show.
+ *
+ * The picture's right is up × forward, as in the viewport: the world's
+ * x, z, y are the printer's X, Y, Z, so this is the right-handed view of the
+ * printed part (forward × up would show its mirror image).
  */
 export function camera(options: { id?: string; position: Vec3; target: Vec3; up?: Vec3; fovDeg?: number; resolution?: [number, number] }): CameraSensorSpec {
     const forward = normalize([0, 1, 2].map((axis) => options.target[axis] - options.position[axis]) as Vec3, 'camera direction (target − position)');
-    const right = normalize(cross(forward, options.up ?? [0, 1, 0]), 'camera right (is up parallel to the view?)');
+    const right = normalize(cross(options.up ?? [0, 1, 0], forward), 'camera right (is up parallel to the view?)');
     const resolution = options.resolution ?? [320, 240];
     return {
         kind: 'camera',
@@ -752,7 +756,7 @@ export function camera(options: { id?: string; position: Vec3; target: Vec3; up?
         position: [...options.position],
         forward,
         right,
-        up: cross(right, forward),
+        up: cross(forward, right),
         fovDeg: options.fovDeg ?? 40,
         resolution: [Math.round(resolution[0]), Math.round(resolution[1])],
     };

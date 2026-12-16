@@ -1325,10 +1325,8 @@ export class LightSession {
 
     /**
      * The viewport camera as a camera sensor in mm, framed like the viewport
-     * (its shorter side spans 2 / focal). It keeps the viewport's axes,
-     * right = +Y × forward, so the picture matches the viewport; camera()
-     * takes right = forward × up instead, the right-handed frame, and shows
-     * the mirror image of the viewport's view.
+     * (its shorter side spans 2 / focal), with the viewport's axes
+     * (right = +Y × forward, as camera() takes them).
      */
     private viewCameraSensor(): CameraSensorSpec | null {
         const camera = this.host.camera();

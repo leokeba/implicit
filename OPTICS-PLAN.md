@@ -194,6 +194,7 @@ Providers:
 ### 4.3 Units and coordinates
 
 - The optics world is in **millimetres**, y-up.
+- **Handedness:** the world's x, z, y are the printer's X, Y, Z (the G-code writes them so). As a frame, (x, y, z) is therefore left-handed: the viewport and `camera()` take a picture's right as up × forward, which is the right-handed view of the printed part. Looking along +z (from the front of the bed), +x is on the right. Rotations and cross products in study code are plain maths; only pictures need the rule.
 - A body is placed by `transform` (translate, rotate, uniform scale) after `unitsToMm`. Distances are scaled by the same uniform factor, so distance bounds hold.
 - Readout converts bin areas to m² and solid angles to sr. Results are given in lx, W/m², cd and W/sr.
 - **Spectral band:** 360–830 nm by default. Radiometric quantities are **in-band** and labelled that way. This matters: about 90 % of an incandescent filament's output is infrared. An extended band (for heat load on printed parts) is a Phase 3 sensor option.
@@ -537,7 +538,7 @@ Still open: in the viewport, a study without a followed scene still shades the o
   - **What each pixel holds:** the mean luminance over its solid angle, cd/m², with CIE XYZ for colour.
   - **Limits:** mirrors stay dark (a pinhole cannot be reached through a perfect mirror). Sensors are instruments and do not show.
 - **Event budget:** a camera takes two event outputs, its emission event and one per segment, so with a camera a world holds at most two slices (`eventOutputsNeeded`).
-- **Viewport camera:** **See from the viewport** adds a camera `view` that follows the viewport, replacing the study's: the scene lit, from where you look. It is a session view, and moving the viewport restarts the run. It keeps the viewport's axes (right = +Y × forward), so it matches the viewport. The viewport shows the mirror image of the right-handed frame that `camera()` uses, which predates the camera; fixing the viewport is a separate change.
+- **Viewport camera:** **See from the viewport** adds a camera `view` that follows the viewport, replacing the study's: the scene lit, from where you look. It is a session view, and moving the viewport restarts the run.
 - **Panel:** the picture is sRGB from XYZ, with no white balance, exposed so the 99th-percentile luminance is white at 0 EV, plus an EV slider. It shows a pixel's luminance on hover, exports as PNG, and its pixels export as CSV (luminance, XYZ, error). The viewport overlay draws the camera's frustum.
 - **Validation:** V13 checks a Lambertian sphere seen directly (`Φ / 4π²R²`) and a lit Lambertian floor at two points (`ρE/π`, averaged over each pixel's footprint), at the speed of a world without a camera. V1–V12 trace exactly as before.
 
