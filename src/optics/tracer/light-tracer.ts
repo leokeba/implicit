@@ -29,7 +29,7 @@ import type { AtlasLayout } from '../sensors/atlas';
 import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName, regionUniformName } from '../world/compose';
-import { arcPoints, eventOutputsNeeded, glossExponent, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type EmitterSpec, type LightWorld, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
+import { arcPoints, bodyInterior, cauchyCoefficients, eventOutputsNeeded, glossExponent, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type EmitterSpec, type LightWorld, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -472,6 +472,7 @@ export class LightTracer {
         uniforms.set1i('uOptCameraSensor', camera);
 
         let materialBase = 0;
+        let transmissive = 0;
         bodies.forEach((body, index) => {
             for (const [name, value] of Object.entries(body.uniforms)) {
                 uniforms.set1f(bodyUniformName(index, name), value);
@@ -500,19 +501,28 @@ export class LightTracer {
             for (const material of body.materials) {
                 const slot = (name: string): string => `${name}[${materialBase}]`;
                 uniforms.set1i(slot('uOptMaterial'), MATERIAL_CODES[material.kind]);
-                uniforms.set1f(slot('uOptReflectance'), material.kind === 'absorber' ? 0 : material.reflectance);
+                uniforms.set1f(slot('uOptReflectance'), material.kind === 'absorber' || material.kind === 'dielectric' ? 0 : material.reflectance);
                 uniforms.set1f(slot('uOptGlossExponent'), material.kind === 'glossy' ? glossExponent(material.spreadDeg) : 0);
                 materialBase += 1;
             }
             uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
+            const interior = bodyInterior(body.material);
+            const cauchy = interior ? cauchyCoefficients(interior.ior, interior.abbe) : { a: 0, b: 0 };
+            uniforms.set2f(at('uOptBodyCauchy'), cauchy.a, cauchy.b);
+            const inside = interior?.interior;
+            uniforms.set4f(at('uOptBodyMedium'), inside?.scatteringPerMm ?? 0, inside?.absorptionPerMm ?? 0, inside?.anisotropy ?? 0, 0);
+            transmissive += interior ? 1 : 0;
             const bandRange = stepBandRange(body.lipschitzBands);
             uniforms.set2f(at('uOptStepBandRange'), bandRange.minY, bandRange.height);
             uniforms.set4fv(`uOptStepBands[${index * STEP_BAND_COUNT}]`, packStepBands(body.lipschitzBands, body.lipschitz, (lipschitz) => 1 / Math.max(1, lipschitz)));
         });
+        uniforms.set1i('uOptTransmissive', transmissive);
         if (frame.bodiesBounds) {
             uniforms.set3f('uOptBodiesMin', ...frame.bodiesBounds.min);
             uniforms.set3f('uOptBodiesMax', ...frame.bodiesBounds.max);
         }
+        const air = world.air;
+        uniforms.set4f('uOptAir', air?.scatteringPerMm ?? 0, air?.absorptionPerMm ?? 0, air?.anisotropy ?? 0, 0);
         uniforms.set1i('uOptMaxBounces', trace.maxBounces);
         uniforms.set3f('uOptWorldCenter', ...frame.worldCenter);
         uniforms.set1f('uOptWorldRadius', frame.worldRadius);
@@ -935,7 +945,7 @@ function requireObject<T>(value: T | null, what: string): T {
 }
 
 /** uOptMaterial in trace.frag.glsl. */
-const MATERIAL_CODES: Record<SurfaceMaterial['kind'], number> = { absorber: 0, lambert: 1, mirror: 2, glossy: 3 };
+const MATERIAL_CODES: Record<SurfaceMaterial['kind'], number> = { absorber: 0, lambert: 1, mirror: 2, glossy: 3, dielectric: 4 };
 
 /** uOptPlaneMode in trace.frag.glsl. */
 const PLANE_MODE_CODES: Record<PlaneSensorSpec['mode'], number> = { absorb: 0, irradiance: 1, fluence: 2 };

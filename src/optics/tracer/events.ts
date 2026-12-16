@@ -6,6 +6,7 @@ export const EVENT_KINDS = [
     { key: 'emitter', label: 'Back on the source' },
     { key: 'bounces', label: 'Bounce limit' },
     { key: 'lost', label: 'March step limit' },
+    { key: 'medium', label: 'Absorbed in a medium' },
 ] as const;
 
 export type EventKindKey = typeof EVENT_KINDS[number]['key'];
@@ -15,13 +16,13 @@ export type EventKindKey = typeof EVENT_KINDS[number]['key'];
  * terminal: a photon crosses any number of slices before its one terminal
  * event, so they stay out of the bookkeeping that must sum to N.
  */
-export const CROSSING_SLOT = 6;
+export const CROSSING_SLOT = 7;
 
 /** The counter slot of camera events (OPT_EVENT_CAMERA): not terminal either. */
-export const CAMERA_SLOT = 7;
+export const CAMERA_SLOT = 8;
 
 /** Width of the counter target; more than EVENT_KINDS.length, CROSSING_SLOT and CAMERA_SLOT. */
-export const EVENT_COUNTER_SLOTS = 8;
+export const EVENT_COUNTER_SLOTS = 9;
 /** Rows of the counter target; photon i counts in row i mod COUNTER_ROWS. */
 export const COUNTER_ROWS = 64;
 /**

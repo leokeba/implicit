@@ -22,8 +22,10 @@ import {
     type WorldReadout,
 } from '../sensors/readout';
 import { lineProfile, type LineProfile, type PlanePointMm } from '../sensors/profile';
-import type { EmissionSummary } from '../world/emission';
+import { BAND_MIN_NM, BAND_BINS, cieY } from '../spectra/spectra';
+import { emissionSpectrum, type EmissionSummary } from '../world/emission';
 import {
+    cauchyCoefficients,
     eventOutputsNeeded,
     glossExponent,
     MAX_BODIES,
@@ -41,6 +43,7 @@ import {
     type EmitterSpec,
     type FarFieldSensorSpec,
     type LightWorld,
+    type MediumSpec,
     type PlaneMode,
     type PlaneSensorSpec,
     type PortalSpec,
@@ -66,6 +69,7 @@ export type {
     EmitterSpec,
     FarFieldSensorSpec,
     LightWorld,
+    MediumSpec,
     PlaneMode,
     PlaneSensorSpec,
     PortalSpec,
@@ -128,6 +132,8 @@ export interface StudyWorldInput {
      * takes the room of two slices.
      */
     sensors: SensorSpec[];
+    /** The medium filling the world outside the bodies, from medium() (haze); omit for clear air. */
+    air?: MediumSpec;
     trace?: Partial<TraceSettings>;
 }
 
@@ -457,6 +463,30 @@ export function glossy(options: { reflectance: number; spreadDeg: number }): Sur
 }
 
 /**
+ * A clear refracting body (glass, acrylic, resin): Fresnel reflection and
+ * refraction at its surface, total internal reflection beyond the critical
+ * angle. `ior` is the refractive index at 587.6 nm, `abbe` the Abbe number
+ * (omit for no dispersion; crown glass about 60, acrylic 58,
+ * polycarbonate 30), `interior` an optional medium() inside: absorption for
+ * tinted glass, scattering for frosted or opal material. Photons inside a
+ * body see only its surface: keep other bodies out of a dielectric one.
+ * The camera cannot see through it (a pinhole is not reached through a
+ * refraction), nor its reflections.
+ */
+export function dielectric(options: { ior: number; abbe?: number; interior?: MediumSpec }): SurfaceMaterial {
+    return { kind: 'dielectric', ior: options.ior, abbe: options.abbe ?? null, interior: options.interior ?? null };
+}
+
+/**
+ * A homogeneous medium, per millimetre: `scatteringPerMm` (Henyey-Greenstein
+ * with `anisotropy` g, −1 back to 1 forward, 0 even) and `absorptionPerMm`.
+ * Haze in a room is around 1e-5–1e-4 per mm; frosted solids are 0.1–10.
+ */
+export function medium(options: { scatteringPerMm?: number; absorptionPerMm?: number; anisotropy?: number }): MediumSpec {
+    return { scatteringPerMm: options.scatteringPerMm ?? 0, absorptionPerMm: options.absorptionPerMm ?? 0, anisotropy: options.anisotropy ?? 0 };
+}
+
+/**
  * Several materials on one body. `glsl` (GLSL ES 3.00, functions and consts
  * only) defines `int <entry>(vec3 p)` (default `region`), p in the body's
  * local mm: where the body is placed, before any scene scale. Each surface
@@ -776,8 +806,9 @@ export function farField(options: { id?: string; gammaBins?: number; cBins?: num
  * A pinhole camera at `position` looking at `target`, seeing the world lit
  * by light tracing: each pixel holds the mean luminance (cd/m²) and colour
  * over its solid angle. `fovDeg` is the vertical field of view; `up` (+Y by
- * default) only orients the picture. Mirrors stay dark: a pinhole cannot be
- * reached through a perfect mirror. Sensors do not show.
+ * default) only orients the picture. Mirrors and dielectric bodies stay
+ * dark and hide what is behind them: a pinhole cannot be reached through a
+ * perfect mirror or a refraction. Hazy air shows (medium()). Sensors do not.
  *
  * The picture's right is up × forward, as in the viewport: the world's
  * x, z, y are the printer's X, Y, Z, so this is the right-handed view of the
@@ -953,6 +984,39 @@ export const measure = {
 
 export const analytic = {
     /**
+     * The mean of `valueAt(nm)` over the light a spectrum puts out, weighted
+     * by luminous flux (spectral power × ȳ): what a figure in lumens or lux
+     * averages over when it depends on wavelength.
+     */
+    luminousAverage(spectrum: SpectrumSpec, valueAt: (nm: number) => number): number {
+        const { cdf } = emissionSpectrum(spectrum);
+        let total = 0;
+        let weighted = 0;
+        for (let bin = 0; bin < BAND_BINS; bin++) {
+            const nm = BAND_MIN_NM + bin + 0.5;
+            const weight = (cdf[bin + 1] - cdf[bin]) * cieY(nm);
+            total += weight;
+            weighted += weight * valueAt(nm);
+        }
+        return total > 0 ? weighted / total : 0;
+    },
+    /** A dielectric()'s refractive index at `nm`: Cauchy's A + B / λ², through its ior and Abbe number. */
+    refractiveIndex(material: { ior: number; abbe: number | null }, nm: number): number {
+        const { a, b } = cauchyCoefficients(material.ior, material.abbe);
+        return a + b / (nm * 1e-3) ** 2;
+    },
+    /** Unpolarized Fresnel reflectance from index n1 into n2 at incidence cos θ (1 beyond the critical angle). */
+    fresnel(cosIncidence: number, n1: number, n2: number): number {
+        const sin2 = (n1 / n2) ** 2 * (1 - cosIncidence * cosIncidence);
+        if (sin2 >= 1) {
+            return 1;
+        }
+        const cosT = Math.sqrt(1 - sin2);
+        const rs = (n1 * cosIncidence - n2 * cosT) / (n1 * cosIncidence + n2 * cosT);
+        const rp = (n2 * cosIncidence - n1 * cosT) / (n2 * cosIncidence + n1 * cosT);
+        return (rs * rs + rp * rp) / 2;
+    },
+    /**
      * Where a point falls in a camera's picture, in pixels from its lower
      * left corner (fractional), or null behind the camera.
      */
@@ -1086,9 +1150,9 @@ export function normalizeStudyWorld(input: unknown): LightWorld {
         throw new Error('build() must return { emitters, sensors, bodies?, trace? }.');
     }
     const world = input as Partial<StudyWorldInput>;
-    const unknown = Object.keys(world).filter((key) => !['bodies', 'emitters', 'sensors', 'trace'].includes(key));
+    const unknown = Object.keys(world).filter((key) => !['bodies', 'emitters', 'sensors', 'air', 'trace'].includes(key));
     if (unknown.length > 0) {
-        throw new Error(`build() returned unknown keys: ${unknown.join(', ')} (expected bodies, emitters, sensors, trace).`);
+        throw new Error(`build() returned unknown keys: ${unknown.join(', ')} (expected bodies, emitters, sensors, air, trace).`);
     }
     const bodies = normalizeBodies(world.bodies);
     const emitters = normalizeEmitters(world.emitters);
@@ -1105,6 +1169,7 @@ export function normalizeStudyWorld(input: unknown): LightWorld {
         bodies,
         emitters,
         sensors: normalizeSensors(world.sensors),
+        air: world.air === undefined ? null : normalizeMedium(world.air, 'air'),
         trace: normalizeTrace(world.trace),
     };
 }
@@ -1218,9 +1283,31 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
     return normalized;
 }
 
+function normalizeMedium(input: MediumSpec | undefined, label: string): MediumSpec {
+    if (!input || typeof input !== 'object') {
+        throw new Error(`${label} must come from medium().`);
+    }
+    requireRange(input.scatteringPerMm, 0, 1e3, `${label}.scatteringPerMm`);
+    requireRange(input.absorptionPerMm, 0, 1e3, `${label}.absorptionPerMm`);
+    requireRange(input.anisotropy, -0.99, 0.99, `${label}.anisotropy`);
+    return { scatteringPerMm: input.scatteringPerMm, absorptionPerMm: input.absorptionPerMm, anisotropy: input.anisotropy };
+}
+
 function normalizeSurfaceMaterial(material: SurfaceMaterial | undefined, label: string): SurfaceMaterial {
-    if (!material || !['absorber', 'lambert', 'mirror', 'glossy'].includes(material.kind)) {
-        throw new Error(`${label} must come from absorber(), lambert(), mirror() or glossy().`);
+    if (!material || !['absorber', 'lambert', 'mirror', 'glossy', 'dielectric'].includes(material.kind)) {
+        throw new Error(`${label} must come from absorber(), lambert(), mirror(), glossy() or dielectric().`);
+    }
+    if (material.kind === 'dielectric') {
+        requireRange(material.ior, 1.0001, 4, `${label}.ior`);
+        if (material.abbe !== null) {
+            requireRange(material.abbe, 5, 120, `${label}.abbe`);
+        }
+        return {
+            kind: 'dielectric',
+            ior: material.ior,
+            abbe: material.abbe,
+            interior: material.interior === null ? null : normalizeMedium(material.interior, `${label}.interior`),
+        };
     }
     if (material.kind !== 'absorber') {
         requireRange(material.reflectance, 0, 1, `${label}.reflectance`);

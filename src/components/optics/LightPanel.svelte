@@ -678,7 +678,7 @@
                         Point at the picture to read a pixel's luminance. White at 0 EV: {formatNits(cameraView.scaleLuminance)} (the 99th percentile); brightest pixel {formatNits(cameraView.maxLuminance)}.
                     {/if}
                 </p>
-                <p class="group-caption">Light traced to a pinhole: each emission point and each diffuse or glossy hit with a clear line to the camera adds its light to the pixel it falls in. Mirrors stay dark and sensors do not show. Colours are sRGB with no white balance, so warm sources look warm.</p>
+                <p class="group-caption">Light traced to a pinhole: each emission point, each diffuse or glossy hit and each scattering in hazy air with a clear line to the camera adds its light to the pixel it falls in. Mirrors and glass stay dark and hide what is behind them, and sensors do not show. Colours are sRGB with no white balance, so warm sources look warm.</p>
             </section>
         {:else}
             <section class="inspector-group">

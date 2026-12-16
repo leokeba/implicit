@@ -258,7 +258,7 @@ Each body has one material, or several through `regions()` (done, see *Per-regio
 | 1 | `mirror({ reflectance })` | specular reflection |
 | 2 | `thinSheet({ reflectance, transmittance, lobe })` | for printed walls: reflect, transmit diffusely or with haze, or absorb, on either side |
 | 3 | `glossy({ reflectance, roughness })` | microfacet reflector |
-| 4 | `dielectric({ ior, cauchyB })`, `medium({ sigmaA, sigmaS, g })` | refraction with dispersion; homogeneous volumes (haze, frosted solids) |
+| 4 (done) | `dielectric({ ior, abbe?, interior? })`, `medium({ scatteringPerMm, absorptionPerMm, anisotropy })` | Fresnel refraction with Cauchy dispersion from the Abbe number; a homogeneous medium inside (tinted, frosted) or in the air (haze) |
 
 Scattering is analog: a photon survives with probability equal to the albedo at its wavelength, and its weight never changes. Only emission can set a weight other than 1, when a study declares a portal (Phase 3); the tallies carry Σw and Σ(wY)², so the variance estimates of section 4.8 hold either way.
 
@@ -557,6 +557,14 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Cost:** a launch evaluates the field a few times over, so a costly scene emits slower than a filament: V15's analytic bodies trace at 18 M photons/s; a noise-displaced printed scene at about 4.
 - **Validation:** V15 looks at a glowing torus and a glowing box with the camera and checks `Φ / (π A)` on the top and the front of each; at 400 M photons all four stay within about 1σ.
 
+### Dielectrics (done, 2026-12-16)
+
+- **The material:** `dielectric({ ior, abbe?, interior? })` is a clear interface into the body: `ior` at the d line (587.6 nm), and Cauchy's `n(λ) = A + B/λ²` through it with `n_F − n_C = (n_d − 1)/abbe` (no dispersion without an Abbe number). Each photon has one wavelength, so dispersion costs nothing more. At the surface the photon reflects with Fresnel's unpolarized reflectance (always beyond the critical angle) or refracts, analog like every other choice.
+- **Inside:** the photon remembers the body it is in (`optMedium`, carried between passes in the slot state). Inside, it marches on −f to the same body's surface and sees no other body: keep bodies out of a dielectric one. It still meets sensors and emitters, so a source can sit in resin: a launch checks whether it starts inside a dielectric body. Where a body has `regions()`, its other materials work from inside too (black paint absorbs, white paint scatters back in), and its first dielectric material says what fills it.
+- **Media:** `interior: medium({ scatteringPerMm, absorptionPerMm, anisotropy })` fills the body: a free flight is drawn per segment (`−ln u / σt`), and a collision before the segment ends absorbs (`Absorbed in a medium`, a new bookkeeping line) or scatters by Henyey-Greenstein. The draw comes after the pass has decided the segment fits, so a retraced segment is not biased by its own collision. Grey for now.
+- **Camera:** a pinhole is not reached through a refraction, so dielectric bodies stay dark and hide what is behind them, like mirrors.
+- **Validation:** V16 puts a Lambertian disc over a slab of tinted, dispersive glass and checks the reflected and transmitted light against Fresnel summed over the internal bounces, both to about 10⁻⁴ of the flux. V17 puts a source inside a glass block painted black but for its top and checks the escape cone, `½ ∫ (1 − R) sin θ dθ` up to the critical angle, which moves by tens of σ if the index ignores the photon's wavelength. Both average over the spectrum with `analytic.luminousAverage`.
+
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
 **1a. Tracer spike.** A hard-coded world on a scratch page (under `.tmp/` or a dev-only route):
@@ -632,7 +640,7 @@ Each item is added when a study needs it:
 
 - **"Seen" camera** (done, below): light tracing to camera. Each scattering vertex is connected to the camera with a shadow ray and splatted into an image, plus a direct view of emitters. The result is physically lit views of the fixture and of the patterns it throws, from the same kernel.
 - **Emissive geometry** (done, below): any body's surface glows evenly, sampled from a thin shell around it.
-- **Dielectrics with dispersion; homogeneous media,** including visible beams in haze.
+- **Dielectrics with dispersion; homogeneous media** (done, below), including visible beams in haze.
 - **Per-region materials** (done, below): a study's region function picks one of a body's materials per surface point.
 
 ### Not planned (revisit only on a concrete need)
@@ -663,6 +671,8 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V13 | Lambertian sphere source over a Lambertian disc floor, camera looking down at the floor | sphere seen directly `L = Φ / (4π² R²)`; floor at the centre and 100 mm off `L = ρ E / π`, E from the inverse square, averaged over each pixel's footprint |
 | V14 | V13 with the floor split by a region function into two reflectances | each half 80 mm off the centre `L = ρ E / π` with its own ρ |
 | V15 | A glowing torus and a glowing box (absorbers), camera | luminance `L = Φ / (π A)` on the top and front of each, A = 4π² R r and 2 (ab + bc + ca) |
+| V16 | Lambertian disc over a wide slab of absorbing, dispersive glass | per λ and angle, reflected `R + (1 − R)² R τ² / (1 − R² τ²)` and transmitted `(1 − R)² τ / (1 − R² τ²)`, τ = e^(−a t / cos θt), integrated over the disc's cosine law and averaged over the spectrum |
+| V17 | Isotropic source inside a dispersive glass block painted black but for its top | escaping `½ ∫₀^θc (1 − R(θ)) sin θ dθ`, averaged over the spectrum |
 
 Beyond the suite:
 

@@ -11,6 +11,8 @@ export interface LightWorld {
     emitters: EmitterSpec[];
     /** Up to MAX_PLANE_SENSORS planes (at most MAX_SLICES of them slices) and at most one far field, ids unique. */
     sensors: SensorSpec[];
+    /** The medium filling the world outside the bodies (haze); null: clear air. */
+    air: MediumSpec | null;
     trace: TraceSettings;
 }
 
@@ -43,7 +45,44 @@ export type SurfaceMaterial =
      * the lobe sends under the surface are absorbed, so grazing light
      * reflects a little less than `reflectance`.
      */
-    | { kind: 'glossy'; reflectance: number; spreadDeg: number };
+    | { kind: 'glossy'; reflectance: number; spreadDeg: number }
+    /**
+     * A clear interface into the body's interior, refractive index `ior` at
+     * 587.6 nm (the d line) and Abbe number `abbe` for its dispersion (null:
+     * none). Light reflects or refracts by Fresnel's equations, totally
+     * reflected beyond the critical angle, and crosses the `interior` medium
+     * inside (null: clear).
+     */
+    | { kind: 'dielectric'; ior: number; abbe: number | null; interior: MediumSpec | null };
+
+/**
+ * A homogeneous medium: light travelling through it is scattered at
+ * `scatteringPerMm` (Henyey-Greenstein, `anisotropy` g from -1 back to 1
+ * forward, 0 even) and absorbed at `absorptionPerMm`, both grey.
+ */
+export interface MediumSpec {
+    scatteringPerMm: number;
+    absorptionPerMm: number;
+    anisotropy: number;
+}
+
+/** Wavelengths of the Fraunhofer d, F and C lines, nm: the Abbe number's. */
+const ABBE_D_NM = 587.6;
+const ABBE_F_NM = 486.1;
+const ABBE_C_NM = 656.3;
+
+/**
+ * Cauchy's n(λ) = A + B / λ² (λ in µm) through n_d = `ior`, with
+ * n_F − n_C = (n_d − 1) / abbe; B = 0 without an Abbe number.
+ */
+export function cauchyCoefficients(ior: number, abbe: number | null): { a: number; b: number } {
+    if (abbe === null) {
+        return { a: ior, b: 0 };
+    }
+    const inverseSquare = (nm: number): number => 1 / (nm * 1e-3) ** 2;
+    const b = (ior - 1) / (abbe * (inverseSquare(ABBE_F_NM) - inverseSquare(ABBE_C_NM)));
+    return { a: ior - b * inverseSquare(ABBE_D_NM), b };
+}
 
 /**
  * Several materials on one body: the study's GLSL ES 3.00 function
@@ -68,6 +107,14 @@ export const MAX_MATERIALS = 16;
 /** A body's surface materials in region order: one, or one per region. */
 export function bodySurfaceMaterials(material: BodyMaterial): SurfaceMaterial[] {
     return material.kind === 'regions' ? material.materials : [material];
+}
+
+/**
+ * What fills a body with a dielectric surface: its first dielectric
+ * material's index and medium. Null for an opaque body.
+ */
+export function bodyInterior(material: BodyMaterial): Extract<SurfaceMaterial, { kind: 'dielectric' }> | null {
+    return bodySurfaceMaterials(material).find((surface): surface is Extract<SurfaceMaterial, { kind: 'dielectric' }> => surface.kind === 'dielectric') ?? null;
 }
 
 /**
@@ -223,10 +270,11 @@ export interface FarFieldSensorSpec {
 
 /**
  * A pinhole camera seeing the world lit, by light tracing (OPTICS-PLAN.md
- * Phase 4): the emission points and every diffuse or glossy hit are
- * connected to it by a shadow ray. Each pixel holds the mean luminance
- * (cd/m²) and colour over its solid angle. Mirrors stay dark (a pinhole
- * cannot be reached through a perfect mirror), and sensors do not show.
+ * Phase 4): the emission points, every diffuse or glossy hit and every
+ * scattering in hazy air are connected to it by a shadow ray. Each pixel
+ * holds the mean luminance (cd/m²) and colour over its solid angle. Mirrors
+ * and dielectric bodies stay dark (a pinhole cannot be reached through a
+ * perfect mirror or a refraction), and sensors do not show.
  * Axes: `forward` into the picture, `right` and `up` along its edges.
  */
 export interface CameraSensorSpec {

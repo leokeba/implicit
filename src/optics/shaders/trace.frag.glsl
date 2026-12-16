@@ -41,8 +41,9 @@ const float OPT_EVENT_ESCAPED = 2.0;
 const float OPT_EVENT_EMITTER = 3.0;
 const float OPT_EVENT_BOUNCES = 4.0;
 const float OPT_EVENT_LOST = 5.0;
-const float OPT_EVENT_CROSSING = 6.0;
-const float OPT_EVENT_CAMERA = 7.0;
+const float OPT_EVENT_MEDIUM = 6.0;
+const float OPT_EVENT_CROSSING = 7.0;
+const float OPT_EVENT_CAMERA = 8.0;
 const float OPT_NO_EVENT = -1.0;
 
 const float OPT_PI = 3.14159265358979;
@@ -71,7 +72,7 @@ uniform int uOptGridWidth;
 // The state the previous pass left.
 uniform sampler2D uOptStateA;   // xyz: position (mm), w: wavelength (nm)
 uniform sampler2D uOptStateB;   // xyz: direction, w: weight
-uniform sampler2D uOptStateC;   // x: next segment (-1: ended), y: photons launched so far, z: passes the photon has run
+uniform sampler2D uOptStateC;   // x: next segment (-1: ended), y: photons launched so far, z: passes the photon has run, w: the body it is inside + 1 (0: the air)
 
 uniform sampler2D uOptSpectrumCdf;    // (BAND_BINS + 1) × OPT_MAX_EMITTERS, R32F: one row per emitter
 uniform float uOptBandMinNm;
@@ -135,10 +136,16 @@ uniform float uOptFloorThickness[OPT_BODY_COUNT];  // printed wall only, 0 = ope
 // uOptBodyMaterialBase; its region function (optBodyRegion) picks one.
 uniform int uOptBodyMaterialBase[OPT_BODY_COUNT];
 uniform int uOptBodyMaterialCount[OPT_BODY_COUNT];
-uniform int uOptMaterial[OPT_MAX_MATERIALS];          // 0 absorber, 1 lambert, 2 mirror, 3 glossy
+uniform int uOptMaterial[OPT_MAX_MATERIALS];          // 0 absorber, 1 lambert, 2 mirror, 3 glossy, 4 dielectric
 uniform float uOptReflectance[OPT_MAX_MATERIALS];
 uniform float uOptGlossExponent[OPT_MAX_MATERIALS];   // glossy: e of the cos^e lobe
 uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
+// What fills a body with a dielectric surface: its index n(λ) = x + y / λ²
+// (λ in µm; x = 0 for an opaque body) and its medium (per mm: scattering,
+// absorption; z: anisotropy g).
+uniform vec2 uOptBodyCauchy[OPT_BODY_COUNT];
+uniform vec4 uOptBodyMedium[OPT_BODY_COUNT];
+uniform int uOptTransmissive;                      // bodies with a dielectric surface
 // Per height band of the module's bounds (gl/step-bands.ts), module units:
 // (minY, band height), and per band (1 / L, cap below, cap above, 0).
 uniform vec2 uOptStepBandRange[OPT_BODY_COUNT];
@@ -146,6 +153,9 @@ uniform vec4 uOptStepBands[OPT_BODY_COUNT * STEP_BAND_COUNT];
 uniform vec3 uOptBodiesMin;                        // world mm, all bodies
 uniform vec3 uOptBodiesMax;
 #endif
+
+// The medium filling the world outside the bodies, as uOptBodyMedium (0: clear air).
+uniform vec4 uOptAir;
 
 uniform int uOptMaxBounces;
 uniform vec3 uOptWorldCenter;
@@ -179,6 +189,8 @@ int optPending = 0;
 // The slot's launches so far and the passes its photon has run.
 float optLaunches = 0.0;
 float optPhotonPass = 0.0;
+// The body whose interior the photon is in (a dielectric one), -1 in the air.
+int optMedium = -1;
 
 // Appends an event to this pass's outputs (output arrays take constant indices only).
 void optPushEvent(vec2 uv, float kind, int sensor, float weight) {
@@ -230,7 +242,7 @@ void optClearEvents() {
 void optSaveState(vec3 ro, vec3 rd, float lambda, int segment) {
     outStateA = vec4(ro, lambda);
     outStateB = vec4(rd, optWeight);
-    outStateC = vec4(float(segment), optLaunches, optPhotonPass, 0.0);
+    outStateC = vec4(float(segment), optLaunches, optPhotonPass, float(optMedium + 1));
 }
 
 // Ends the photon with its terminal event.
@@ -292,6 +304,30 @@ vec3 optSphereDirection() {
     float r = sqrt(max(0.0, 1.0 - z * z));
     float phi = 2.0 * OPT_PI * optRandom();
     return vec3(r * cos(phi), r * sin(phi), z);
+}
+
+// Henyey-Greenstein: the density of scattering by cos θ to the incoming
+// direction, per steradian, and a direction drawn from it.
+float optHgDensity(float cosTheta, float g) {
+    float denominator = 1.0 + g * g - 2.0 * g * cosTheta;
+    return (1.0 - g * g) / (4.0 * OPT_PI * denominator * sqrt(denominator));
+}
+
+vec3 optHgDirection(vec3 axis, float g) {
+    float u = optRandom();
+    float cosTheta;
+    if (abs(g) < 1e-3) {
+        cosTheta = 1.0 - 2.0 * u;
+    } else {
+        float s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
+        cosTheta = clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);
+    }
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+    float phi = 2.0 * OPT_PI * optRandom();
+    vec3 t;
+    vec3 b;
+    optBasis(axis, t, b);
+    return normalize(axis * cosTheta + (t * cos(phi) + b * sin(phi)) * sinTheta);
 }
 
 float optSampleWavelength(int e) {
@@ -941,6 +977,74 @@ vec3 optBodyWorldDirection(int i, vec3 v) {
     return uOptBodyRow0[i] * v.x + uOptBodyRow1[i] * v.y + uOptBodyRow2[i] * v.z;
 }
 
+// --- Dielectric bodies -------------------------------------------------------------
+
+float optBodyIndex(int i, float lambda) {
+    vec2 cauchy = uOptBodyCauchy[i];
+    float um = lambda * 1e-3;
+    return cauchy.x + cauchy.y / (um * um);
+}
+
+// The dielectric body containing p, or -1: where a photon launched at p starts.
+int optMediumAt(vec3 p) {
+    if (uOptTransmissive == 0) {
+        return -1;
+    }
+    for (int i = 0; i < OPT_BODY_COUNT; i++) {
+        if (uOptBodyCauchy[i].x > 0.0 && optBodyField(i, p) < 0.0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Marches from inside body i to its surface along rd: the distance, OPT_INF
+// when it is not reached before tLimit, -1 when the march ran out of steps.
+// Other bodies are not seen from inside.
+float optTraceInside(int i, vec3 ro, vec3 rd, float tLimit) {
+    float t = 0.0;
+    for (int k = 0; k < OPT_MAX_STEPS; k++) {
+        float d = -optBodyField(i, ro + rd * t) * uOptStepScale[i];
+        if (d < OPT_HIT_EPS) {
+            return t;
+        }
+        t += d;
+        if (t > tLimit) {
+            return OPT_INF;
+        }
+    }
+    return -1.0;
+}
+
+// Body i's dielectric surface at p: the photon reflects with Fresnel's
+// (unpolarized) reflectance, always beyond the critical angle, and otherwise
+// refracts into the body or out of it.
+void optCrossInterface(int body, vec3 p, inout vec3 ro, inout vec3 rd, float lambda) {
+    vec3 n = optBodyNormal(body, p);
+    vec3 facing = dot(n, rd) > 0.0 ? -n : n;
+    bool entering = optMedium < 0;
+    float nBody = optBodyIndex(body, lambda);
+    float eta = entering ? 1.0 / nBody : nBody;
+    float cosI = clamp(-dot(rd, facing), 0.0, 1.0);
+    float sin2T = eta * eta * (1.0 - cosI * cosI);
+    float reflectance = 1.0;
+    float cosT = 0.0;
+    if (sin2T < 1.0) {
+        cosT = sqrt(1.0 - sin2T);
+        float rs = (eta * cosI - cosT) / (eta * cosI + cosT);
+        float rp = (cosI - eta * cosT) / (cosI + eta * cosT);
+        reflectance = 0.5 * (rs * rs + rp * rp);
+    }
+    if (optRandom() < reflectance) {
+        rd = reflect(rd, facing);
+        ro = p + facing * (4.0 * OPT_HIT_EPS);
+        return;
+    }
+    rd = normalize(eta * rd + (eta * cosI - cosT) * facing);
+    ro = p - facing * (4.0 * OPT_HIT_EPS);
+    optMedium = entering ? body : -1;
+}
+
 // --- Emissive bodies --------------------------------------------------------------
 // A point drawn uniformly from the shell |f| / |∇f| < ε around the surface
 // and moved onto it along the gradient is area-uniform on the surface: for a
@@ -1084,6 +1188,11 @@ bool optCameraProject(vec3 x, out vec2 uv, out vec3 toCamera, out float dist, ou
     return true;
 }
 
+// The share of light crossing `dist` mm of the air that is neither scattered nor absorbed.
+float optAirTransmittance(float dist) {
+    return exp(-(uOptAir.x + uOptAir.y) * dist);
+}
+
 // Whether the segment from ro to the camera is clear of emitters and bodies
 // (sensors do not show: they are instruments, not things).
 bool optCameraVisible(vec3 ro, vec3 rd, float dist, int convexSource) {
@@ -1110,14 +1219,31 @@ void optCameraFromEmitter(vec3 origin, vec3 normal, int convexSource) {
     if (cosine <= 0.0 || !optCameraVisible(origin, toCamera, dist, convexSource)) {
         return;
     }
-    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, gain * cosine / OPT_PI);
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, gain * cosine / OPT_PI * optAirTransmittance(dist));
+}
+
+// A scattering in the air seen by the camera, before the photon's fate is
+// drawn: the intensity scattered towards it is the albedo times the phase
+// function's density in that direction.
+void optCameraFromAir(vec3 p, vec3 rd) {
+    vec2 uv;
+    vec3 toCamera;
+    float dist;
+    float gain;
+    if (!optCameraProject(p, uv, toCamera, dist, gain) || !optCameraVisible(p, toCamera, dist, -1)) {
+        return;
+    }
+    float albedo = uOptAir.x / (uOptAir.x + uOptAir.y);
+    float intensity = albedo * optHgDensity(dot(rd, toCamera), uOptAir.z);
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * intensity * gain * optAirTransmittance(dist));
 }
 
 #if OPT_BODY_COUNT > 0
 // A body hit seen by the camera, before the photon's fate is drawn: the
 // intensity reflected towards it is ρ times the density of the outgoing
 // direction, cos θ / π (diffuse) or (e + 1) / 2π cos^e α about the mirror
-// direction (glossy). Mirrors cannot be connected to a pinhole and stay dark.
+// direction (glossy). Mirrors and dielectric surfaces cannot be connected to
+// a pinhole and stay dark.
 void optCameraFromSurface(int material, vec3 p, vec3 n, vec3 rd) {
     vec2 uv;
     vec3 toCamera;
@@ -1145,7 +1271,7 @@ void optCameraFromSurface(int material, vec3 p, vec3 n, vec3 rd) {
     if (!optCameraVisible(ro, toCamera, dist, -1)) {
         return;
     }
-    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * uOptReflectance[material] * density * gain);
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * uOptReflectance[material] * density * gain * optAirTransmittance(dist));
 }
 #endif
 
@@ -1185,7 +1311,11 @@ void main() {
         rd = optEmitDirection(ro, normal);
         convexSource = optEmitterKind(source) >= 3 ? -1 : source;
         first = 0;
-        if (uOptCameraSensor >= 0) {
+#if OPT_BODY_COUNT > 0
+        // A source inside a dielectric body (an LED in resin) starts in it.
+        optMedium = optMediumAt(ro);
+#endif
+        if (uOptCameraSensor >= 0 && optMedium < 0) {
             optCameraFromEmitter(ro, normal, convexSource);
         }
     } else {
@@ -1196,6 +1326,7 @@ void main() {
         lambda = a.w;
         rd = b.xyz;
         optWeight = b.w;
+        optMedium = int(slot.w + 0.5) - 1;
         optPhotonPass = slot.z + 1.0;
         optState = optPcg(uint(uOptSeed) ^ optPcg(uint(optLaunches - 1.0) ^ optPcg(photon ^ optPcg(uint(optPhotonPass) + 0x9e3779b9u))));
     }
@@ -1211,13 +1342,28 @@ void main() {
         float tWorld = optWorldExit(ro, rd);
         float tLimit = min(min(tSensor, tEmitter), tWorld);
 
+        // Inside a dielectric body the segment ends on its surface; in the air,
+        // on the nearest body.
         int body;
-        float tBody = optTraceBodies(ro, rd, tLimit, body);
+        float tBody;
+        vec4 medium = uOptAir;
+#if OPT_BODY_COUNT > 0
+        if (optMedium >= 0) {
+            body = optMedium;
+            tBody = optTraceInside(optMedium, ro, rd, tLimit);
+            medium = uOptBodyMedium[optMedium];
+        } else {
+            tBody = optTraceBodies(ro, rd, tLimit, body);
+        }
+#else
+        tBody = optTraceBodies(ro, rd, tLimit, body);
+#endif
         if (tBody < 0.0) {
             optEnd(vec2(0.0), OPT_EVENT_LOST, -1, lambda);
             return;
         }
         float tEnd = min(tBody, tLimit);
+        float sigmaT = medium.x + medium.y;
 
         // The slices this segment crosses before it ends. If they and a
         // terminal event no longer fit in this pass, the next pass retraces
@@ -1225,6 +1371,7 @@ void main() {
         int crossings = 0;
         int crossed[OPT_MAX_PLANES];
         vec2 crossedUv[OPT_MAX_PLANES];
+        float crossedT[OPT_MAX_PLANES];
         for (int i = 0; i < OPT_MAX_PLANES; i++) {
             if (i >= uOptPlaneCount) {
                 break;
@@ -1235,24 +1382,45 @@ void main() {
                 continue;
             }
             vec2 q;
-            if (optPlaneCrossing(i, ro, rd, q) < tEnd) {
+            float t = optPlaneCrossing(i, ro, rd, q);
+            if (t < tEnd) {
                 crossed[crossings] = i;
                 crossedUv[crossings] = q;
+                crossedT[crossings] = t;
                 crossings += 1;
             }
         }
-        // A body hit may also send a camera event.
-        int cameraEvent = uOptCameraSensor >= 0 && tBody < tLimit ? 1 : 0;
+        // A body hit, or a collision in hazy air, may also send a camera event.
+        int cameraEvent = uOptCameraSensor >= 0 && optMedium < 0 && (tBody < tLimit || sigmaT > 0.0) ? 1 : 0;
         if (optPending + crossings + cameraEvent + 1 > uOptEventsUsed) {
             optSaveState(ro, rd, lambda, bounce);
             return;
         }
+        // Where the medium scatters or absorbs the photon, if it does before
+        // the segment ends: drawn only once the segment fits, so a retraced
+        // segment draws its collision afresh.
+        float tCollide = sigmaT > 0.0 ? -log(1.0 - optRandom()) / sigmaT : OPT_INF;
         for (int k = 0; k < OPT_MAX_PLANES; k++) {
             if (k >= crossings) {
                 break;
             }
-            int i = crossed[k];
-            optPushEvent(crossedUv[k], OPT_EVENT_CROSSING, uOptPlaneSensor[i], optSliceWeight(i, rd));
+            if (crossedT[k] < tCollide) {
+                int i = crossed[k];
+                optPushEvent(crossedUv[k], OPT_EVENT_CROSSING, uOptPlaneSensor[i], optSliceWeight(i, rd));
+            }
+        }
+        if (tCollide < tEnd) {
+            vec3 p = ro + rd * tCollide;
+            if (cameraEvent == 1) {
+                optCameraFromAir(p, rd);
+            }
+            if (optRandom() * sigmaT >= medium.x) {
+                optEnd(vec2(0.0), OPT_EVENT_MEDIUM, -1, lambda);
+                return;
+            }
+            rd = optHgDirection(rd, medium.z);
+            ro = p;
+            continue;
         }
 
 #if OPT_BODY_COUNT > 0
@@ -1260,9 +1428,13 @@ void main() {
             vec3 p = ro + rd * tBody;
             int slot = optSurfaceMaterial(body, p);
             int material = uOptMaterial[slot];
+            if (material == 4) {
+                optCrossInterface(body, p, ro, rd, lambda);
+                continue;
+            }
             vec3 n = vec3(0.0);
             bool hasNormal = false;
-            if (uOptCameraSensor >= 0 && (material == 1 || material == 3)) {
+            if (cameraEvent == 1 && (material == 1 || material == 3)) {
                 n = optBodyNormal(body, p);
                 n = dot(n, rd) > 0.0 ? -n : n;
                 hasNormal = true;
