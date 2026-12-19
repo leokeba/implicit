@@ -33,21 +33,26 @@ export function regionUniformName(index: number, name: string): string {
     return prefixedName(regionPrefix(index), name);
 }
 
-/** `eventOutputs`: events one pass writes per photon (the tracer's, set by the GPU's draw buffers). */
-export function composeTraceFragmentSource(bodies: BodyProgram[], eventOutputs: number): string {
+/**
+ * `eventOutputs`: events one pass writes per photon (the tracer's, set by the
+ * GPU's draw buffers). `localBounds`: compile in the local-bound march and
+ * bound pass (light-tracer.ts, LOCAL_BOUNDS_FROM).
+ */
+export function composeTraceFragmentSource(bodies: BodyProgram[], eventOutputs: number, localBounds: boolean): string {
     const index = traceFragmentTemplate.indexOf(GEOMETRY_TOKEN);
     if (index === -1) {
         throw new Error(`The trace template is missing ${GEOMETRY_TOKEN}.`);
     }
     return traceFragmentTemplate.slice(0, index)
         + `#define OPT_EVENT_OUTPUTS ${eventOutputs}\n`
+        + (localBounds ? '#define OPT_LOCAL_BOUNDS\n' : '')
         + composeGeometryBlock(bodies)
         + traceFragmentTemplate.slice(index + GEOMETRY_TOKEN.length);
 }
 
 /** The program cache key: what the source depends on. */
-export function traceProgramKey(bodies: BodyProgram[], eventOutputs: number): string {
-    return `${eventOutputs}\n` + bodies.map((body) => {
+export function traceProgramKey(bodies: BodyProgram[], eventOutputs: number, localBounds: boolean): string {
+    return `${eventOutputs}${localBounds ? ' local' : ''}\n` + bodies.map((body) => {
         const arrays = body.uniformArrays.map((array) => `${array.name}[${array.length}]`).join(',');
         const region = body.region ? `\n${body.region.entry}\n${body.region.uniformNames.join(',')}\n${body.region.glsl}` : '';
         return `${body.entry}\n${body.uniformNames.join(',')}\n${arrays}\n${body.glsl}${region}`;

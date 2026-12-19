@@ -62,6 +62,32 @@ const IRRADIANCE_PATCHES = 1 << 21;
 const IRRADIANCE_WIDTH = 2048;
 const IRRADIANCE_COUNTERS = 64;
 
+/**
+ * Local bounds (trace.frag.glsl, optLocalInvBound), compiled in only for a world
+ * with a body whose bound is at least LOCAL_BOUNDS_FROM: below that the
+ * steps they save do not pay for the code in the march loop (the Pendant
+ * shade, bound 2.1, ran 10 % slower with them). Then a grid of at most
+ * LOCAL_CELLS cubic cells over each body's box whose bound exceeds 1. The
+ * bound pass measures each cell's largest gradient into a target
+ * LOCAL_PASS_WIDTH wide (OPT_LOCAL_PASS_WIDTH); the cell's bound is the
+ * largest over it and its 26 neighbours, times LOCAL_MARGIN, between 1 and
+ * the body's own bound. The bounds of every body's grid sit in one texture
+ * LOCAL_BOUNDS_WIDTH wide (OPT_LOCAL_BOUNDS_WIDTH).
+ */
+export const LOCAL_BOUNDS_FROM = 3;
+const LOCAL_CELLS = 64 * 64 * 64;
+const LOCAL_PASS_WIDTH = 512;
+const LOCAL_BOUNDS_WIDTH = 1024;
+const LOCAL_MARGIN = 1.25;
+
+/** A body's grid of local bounds and where its cells sit in the bounds texture. */
+interface LocalGrid {
+    origin: Vec3;
+    cell: number;
+    dims: [number, number, number];
+    offset: number;
+}
+
 /** The irradiance grid over the bodies' box: cubic cells, `dims` of them. */
 interface IrradianceLayout {
     origin: Vec3;
@@ -125,7 +151,9 @@ export class LightTracer {
     private traceProgram: WebGLProgram | null = null;
     private traceUniforms: UniformBinder | null = null;
     private traceKey: string | null = null;
-    private pending: { key: string; program: PendingProgram } | null = null;
+    /** Whether the trace program has the local-bound march and bound pass (OPT_LOCAL_BOUNDS). */
+    private traceLocalBounds = false;
+    private pending: { key: string; program: PendingProgram; localBounds: boolean } | null = null;
 
     private readonly splatProgram: WebGLProgram;
     private readonly splatUniforms: UniformBinder;
@@ -167,6 +195,11 @@ export class LightTracer {
     private irradiance: { layout: IrradianceLayout; target: FloatTarget; fbo: WebGLFramebuffer } | null = null;
     /** The world and program the cell lists were made for, and the lists per emitter index. */
     private surfaceFor: { world: LightWorld; programKey: string | null } | null = null;
+    private readonly localBoundsTexture: WebGLTexture;
+    private localPass: { target: FloatTarget; fbo: WebGLFramebuffer } | null = null;
+    private localFor: { bodies: TraceBody[]; programKey: string | null } | null = null;
+    /** Per body, its grid of local bounds, or null where its own bound holds everywhere. */
+    private localGrids: Array<LocalGrid | null> = [];
     private surfaceCells = new Map<number, SurfaceCells>();
     /** Why an emissive body cannot emit, or null. */
     public surfaceError: string | null = null;
@@ -233,6 +266,11 @@ export class LightTracer {
         setNearest(gl);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, SURFACE_CELL_WIDTH, 1, 0, gl.RED, gl.FLOAT, new Float32Array(SURFACE_CELL_WIDTH));
 
+        this.localBoundsTexture = requireObject(gl.createTexture(), 'texture');
+        gl.bindTexture(gl.TEXTURE_2D, this.localBoundsTexture);
+        setNearest(gl);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, LOCAL_BOUNDS_WIDTH, 1, 0, gl.RED, gl.FLOAT, new Float32Array(LOCAL_BOUNDS_WIDTH));
+
         this.overlayVao = requireObject(gl.createVertexArray(), 'vertex array');
         this.overlayBuffer = requireObject(gl.createBuffer(), 'buffer');
         gl.bindVertexArray(this.overlayVao);
@@ -256,7 +294,7 @@ export class LightTracer {
     // --- Programs -------------------------------------------------------------
 
     /** Starts compiling a trace program unless it is current or already compiling. */
-    public requestTraceProgram(key: string, fragmentSource: string): void {
+    public requestTraceProgram(key: string, fragmentSource: string, localBounds: boolean): void {
         if (key === this.pending?.key || (key === this.traceKey && !this.pending)) {
             return;
         }
@@ -267,7 +305,7 @@ export class LightTracer {
         if (key === this.traceKey) {
             return;
         }
-        this.pending = { key, program: startProgram(this.gl, fullscreenVertexSource, fragmentSource) };
+        this.pending = { key, program: startProgram(this.gl, fullscreenVertexSource, fragmentSource), localBounds };
     }
 
     /** Finishes a background compile once the driver is done; the old program runs until then. */
@@ -278,7 +316,7 @@ export class LightTracer {
         if (!isProgramReady(this.gl, this.pending.program, this.parallelCompile)) {
             return { kind: 'compiling' };
         }
-        const { key, program } = this.pending;
+        const { key, program, localBounds } = this.pending;
         this.pending = null;
         let linked: WebGLProgram;
         try {
@@ -292,6 +330,7 @@ export class LightTracer {
         this.traceProgram = linked;
         this.traceUniforms = new UniformBinder(this.gl, linked);
         this.traceKey = key;
+        this.traceLocalBounds = localBounds;
         return { kind: 'swapped' };
     }
 
@@ -374,6 +413,7 @@ export class LightTracer {
             return;
         }
         this.prepareSurfaces(frame, uniforms);
+        this.prepareLocalBounds(frame, uniforms);
         const irradiance = this.prepareIrradiance(frame);
         // A pass fits a launch's camera event and one segment's events, so it
         // finishes at least one segment of every live photon.
@@ -478,6 +518,7 @@ export class LightTracer {
             gl.clearBufferfv(gl.COLOR, 1, new Float32Array(4));
         }
         this.prepareSurfaces(frame, uniforms);
+        this.prepareLocalBounds(frame, uniforms);
         this.prepareIrradiance(frame);
         gl.bindVertexArray(this.emptyVao);
         gl.useProgram(this.traceProgram);
@@ -589,8 +630,13 @@ export class LightTracer {
         uniforms.set1i('uOptBandBins', BAND_BINS);
 
         uniforms.set1i('uOptCellPass', 0);
+        uniforms.set1i('uOptLocalPass', 0);
         uniforms.set1i('uOptCameraPass', 0);
         uniforms.set1i('uOptSurfaceCells', TRACE_SURFACE_UNIT);
+        uniforms.set1i('uOptLocalBounds', TRACE_LOCAL_UNIT);
+        this.gl.activeTexture(this.gl.TEXTURE0 + TRACE_LOCAL_UNIT);
+        this.gl.bindTexture(this.gl.TEXTURE_2D, this.localBoundsTexture);
+        this.gl.activeTexture(this.gl.TEXTURE0);
 
         // The irradiance grid, read by the camera pass on its own unit.
         const irradiance = this.irradiance;
@@ -693,6 +739,9 @@ export class LightTracer {
                 materialBase += 1;
             }
             uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
+            const grid = this.localGrids[index] ?? null;
+            uniforms.set4f(at('uOptLocalGridA'), grid?.origin[0] ?? 0, grid?.origin[1] ?? 0, grid?.origin[2] ?? 0, grid?.cell ?? 1);
+            uniforms.set4f(at('uOptLocalGridB'), grid?.dims[0] ?? 0, grid?.dims[1] ?? 0, grid?.dims[2] ?? 0, grid ? grid.offset : -1);
             const interior = bodyInterior(body.material);
             const cauchy = interior ? cauchyCoefficients(interior.ior, interior.abbe) : { a: 0, b: 0 };
             uniforms.set2f(at('uOptBodyCauchy'), cauchy.a, cauchy.b);
@@ -804,6 +853,82 @@ export class LightTracer {
         }
         gl.bindTexture(gl.TEXTURE_2D, this.surfaceCellsTexture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, SURFACE_CELL_WIDTH, rows, 0, gl.RED, gl.FLOAT, data);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+
+    // --- Local bounds ----------------------------------------------------------------
+
+    /**
+     * Measures, once per set of bodies and program (when it has the
+     * local-bound march), a grid of local bounds over each body whose bound
+     * exceeds 1 (trace.frag.glsl, optLocalInvBound):
+     * the bound pass gives each cell's largest sampled gradient, widened here
+     * to its neighbours' and by LOCAL_MARGIN, and kept between 1 and the
+     * body's own bound.
+     */
+    private prepareLocalBounds(frame: TraceFrame, uniforms: UniformBinder): void {
+        if (this.localFor?.bodies === frame.bodies && this.localFor.programKey === this.traceKey) {
+            return;
+        }
+        this.localFor = { bodies: frame.bodies, programKey: this.traceKey };
+        this.localGrids = frame.bodies.map(() => null);
+        const measured = frame.bodies
+            .map((body, index) => ({ body, index }))
+            .filter(({ body }) => body.lipschitz > 1);
+        if (measured.length === 0 || !this.traceProgram || !this.traceLocalBounds) {
+            return;
+        }
+        const gl = this.gl;
+        if (!this.localPass) {
+            const target = this.createFloatTarget(LOCAL_PASS_WIDTH, LOCAL_CELLS / LOCAL_PASS_WIDTH);
+            this.localPass = { target, fbo: this.createFramebuffer([target]) };
+        }
+        // The grids found so far are not in the texture yet: the pass measures with none.
+        gl.useProgram(this.traceProgram);
+        gl.bindVertexArray(this.emptyVao);
+        gl.disable(gl.BLEND);
+        this.bindTraceUniforms(uniforms, frame);
+        uniforms.set1i('uOptLocalPass', 1);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.localPass.fbo);
+
+        const bounds: Float32Array[] = [];
+        let offset = 0;
+        for (const { body, index } of measured) {
+            const { min, max } = body.localBounds;
+            const extent = [0, 1, 2].map((axis) => Math.max(1e-6, max[axis] - min[axis]));
+            let cell = Math.cbrt((extent[0] * extent[1] * extent[2]) / LOCAL_CELLS);
+            let dims = extent.map((length) => Math.max(1, Math.ceil(length / cell))) as [number, number, number];
+            while (dims[0] * dims[1] * dims[2] > LOCAL_CELLS) {
+                cell *= 1.02;
+                dims = extent.map((length) => Math.max(1, Math.ceil(length / cell))) as [number, number, number];
+            }
+            const cells = dims[0] * dims[1] * dims[2];
+            const rows = Math.ceil(cells / LOCAL_PASS_WIDTH);
+            uniforms.set1i('uOptLocalBody', index);
+            uniforms.set3f('uOptLocalOrigin', min[0], min[1], min[2]);
+            uniforms.set1f('uOptLocalCell', cell);
+            uniforms.set3f('uOptLocalDims', dims[0], dims[1], dims[2]);
+            gl.viewport(0, 0, LOCAL_PASS_WIDTH, rows);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            const samples = new Float32Array(LOCAL_PASS_WIDTH * rows * 4);
+            gl.readBuffer(gl.COLOR_ATTACHMENT0);
+            gl.readPixels(0, 0, LOCAL_PASS_WIDTH, rows, gl.RGBA, gl.FLOAT, samples);
+            bounds.push(widenLocalBounds(samples, dims, Math.max(1, body.lipschitz)));
+            this.localGrids[index] = { origin: [...min], cell, dims, offset };
+            offset += cells;
+        }
+        uniforms.set1i('uOptLocalPass', 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+        const rows = Math.max(1, Math.ceil(offset / LOCAL_BOUNDS_WIDTH));
+        const data = new Float32Array(rows * LOCAL_BOUNDS_WIDTH);
+        let at = 0;
+        for (const grid of bounds) {
+            data.set(grid, at);
+            at += grid.length;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, this.localBoundsTexture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, LOCAL_BOUNDS_WIDTH, rows, 0, gl.RED, gl.FLOAT, data);
         gl.bindTexture(gl.TEXTURE_2D, null);
     }
 
@@ -1069,6 +1194,11 @@ export class LightTracer {
             gl.deleteFramebuffer(this.cellPass.fbo);
         }
         gl.deleteTexture(this.surfaceCellsTexture);
+        gl.deleteTexture(this.localBoundsTexture);
+        if (this.localPass) {
+            gl.deleteTexture(this.localPass.target.texture);
+            gl.deleteFramebuffer(this.localPass.fbo);
+        }
         for (const target of [...this.states[0], ...this.states[1], this.counters]) {
             gl.deleteTexture(target.texture);
         }
@@ -1133,6 +1263,35 @@ export class LightTracer {
     }
 }
 
+/**
+ * 1 / L per cell from the bound pass's samples (RGBA, the largest gradient
+ * in r): L is the largest over the cell and its 26 neighbours (a step from
+ * the cell, at most one cell long, stays among them), times LOCAL_MARGIN,
+ * kept between 1 and the body's own bound.
+ */
+function widenLocalBounds(samples: Float32Array, dims: [number, number, number], bodyBound: number): Float32Array {
+    const [nx, ny, nz] = dims;
+    const out = new Float32Array(nx * ny * nz);
+    for (let z = 0; z < nz; z++) {
+        for (let y = 0; y < ny; y++) {
+            for (let x = 0; x < nx; x++) {
+                let largest = 0;
+                for (let dz = Math.max(0, z - 1); dz <= Math.min(nz - 1, z + 1); dz++) {
+                    for (let dy = Math.max(0, y - 1); dy <= Math.min(ny - 1, y + 1); dy++) {
+                        for (let dx = Math.max(0, x - 1); dx <= Math.min(nx - 1, x + 1); dx++) {
+                            largest = Math.max(largest, samples[(dx + nx * (dy + ny * dz)) * 4]);
+                        }
+                    }
+                }
+                // A NaN gradient (a field undefined somewhere) keeps the body's bound.
+                const bound = Number.isFinite(largest) ? Math.min(bodyBound, Math.max(1, largest * LOCAL_MARGIN)) : bodyBound;
+                out[x + nx * (y + ny * z)] = 1 / bound;
+            }
+        }
+    }
+    return out;
+}
+
 function setNearest(gl: WebGL2RenderingContext): void {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -1157,6 +1316,7 @@ const PLANE_MODE_CODES: Record<PlaneSensorSpec['mode'], number> = { absorb: 0, i
 const TRACE_STATE_UNIT = 1;
 const TRACE_SURFACE_UNIT = 6;
 const TRACE_IRRADIANCE_UNIT = 7;
+const TRACE_LOCAL_UNIT = 8;
 const SPLAT_EVENTS_UNIT = 4;
 const SPLAT_STATE_UNIT = 5;
 

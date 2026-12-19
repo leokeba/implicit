@@ -69,6 +69,12 @@ const int OPT_COIL_STEPS = 160;
 // step with IRRADIANCE_WIDTH and IRRADIANCE_COUNTERS in light-tracer.ts).
 #define OPT_IRR_WIDTH 2048
 #define OPT_IRR_COUNTERS 64
+// Local bounds: the bound pass's target width, the samples it takes per
+// cell (a 4 × 4 × 4 jittered lattice) and the bounds texture's width (keep
+// in step with LOCAL_PASS_WIDTH and LOCAL_BOUNDS_WIDTH in light-tracer.ts).
+#define OPT_LOCAL_PASS_WIDTH 512
+#define OPT_LOCAL_SAMPLES_PER_AXIS 4
+#define OPT_LOCAL_BOUNDS_WIDTH 1024
 
 uniform int uOptSeed;
 uniform int uOptLaunchQuota;    // photons each slot launches in the run
@@ -103,6 +109,20 @@ uniform vec3 uOptCellOrigin;
 uniform float uOptCellSize;
 uniform vec3 uOptCellDims;
 uniform float uOptCellEps;
+
+#ifdef OPT_LOCAL_BOUNDS
+// Local bounds (a world with a body whose bound is large; see optLocalInvBound).
+// The bound pass (uOptLocalPass = 1) measures, per cell of one body's grid,
+// the largest gradient of its field at a jittered lattice of points, instead
+// of tracing. The tracer widens each cell's figure to its neighbours' and by
+// a margin (light-tracer.ts) into uOptLocalBounds.
+uniform int uOptLocalPass;
+uniform int uOptLocalBody;
+uniform vec3 uOptLocalOrigin;
+uniform float uOptLocalCell;
+uniform vec3 uOptLocalDims;
+uniform sampler2D uOptLocalBounds;                // R32F, OPT_LOCAL_BOUNDS_WIDTH wide: 1 / L per cell, every body's grid in turn
+#endif
 
 uniform int uOptPlaneCount;
 uniform int uOptPlaneSensor[OPT_MAX_PLANES];  // index in the world's sensors
@@ -163,6 +183,13 @@ uniform float uOptReflectance[OPT_MAX_MATERIALS];
 uniform float uOptGlossExponent[OPT_MAX_MATERIALS];   // glossy: e of the cos^e lobe
 uniform vec2 uOptTransmission[OPT_MAX_MATERIALS];     // thin sheet: transmittance, and the share of it leaving diffusely
 uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
+#ifdef OPT_LOCAL_BOUNDS
+// A body's grid of local bounds (see optLocalInvBound): xyz its origin (local
+// mm), w the cell size; xyz the cells per axis, w its first entry in
+// uOptLocalBounds (-1: none, the body's bound holds everywhere).
+uniform vec4 uOptLocalGridA[OPT_BODY_COUNT];
+uniform vec4 uOptLocalGridB[OPT_BODY_COUNT];
+#endif
 // What fills a body with a dielectric surface: its index n(λ) = x + y / λ²
 // (λ in µm; x = 0 for an opaque body) and its medium (per mm: scattering,
 // absorption; z: anisotropy g).
@@ -978,27 +1005,51 @@ float optBodyField(int i, vec3 p) {
     return optBodyLocalField(i, optBodyLocal(i, p));
 }
 
+#ifdef OPT_LOCAL_BOUNDS
+// 1 / body i's local bound around q (local mm): the bound measured over
+// q's cell and its neighbours. 0 where the body has no grid or q lies
+// outside it. A step by it, field · 1/L, is capped at one cell (the grid's
+// uOptLocalGridA[i].w) so that it stays among those neighbours; inside a
+// body, field · 1/L is how deep q lies, as the local bound tells it.
+float optLocalInvBound(int i, vec3 q) {
+    vec4 a = uOptLocalGridA[i];
+    vec4 b = uOptLocalGridB[i];
+    if (b.w < 0.0) {
+        return 0.0;
+    }
+    vec3 c = floor((q - a.xyz) / a.w);
+    if (any(lessThan(c, vec3(0.0))) || any(greaterThanEqual(c, b.xyz))) {
+        return 0.0;
+    }
+    int index = int(b.w) + int(c.x) + int(b.x) * (int(c.y) + int(b.y) * int(c.z));
+    return texelFetch(uOptLocalBounds, ivec2(index % OPT_LOCAL_BOUNDS_WIDTH, index / OPT_LOCAL_BOUNDS_WIDTH), 0).r;
+}
+#endif
+
 // How far the march may go from p along rd for body i: the field over the
 // height band's bound inside the body's box, capped before any band whose
-// bound is larger (gl/step-bands.ts); elsewhere over the body's bound.
-float optBodyStep(int i, vec3 p, vec3 rd) {
-    vec3 q = optBodyLocal(i, p);
-    float field = optBodyLocalField(i, q);
+// bound is larger (gl/step-bands.ts); elsewhere over the body's bound. Also
+// the field itself, for optWorldStep's local step.
+float optBodyStep(int i, vec3 p, vec3 rd, out float field, out vec3 q) {
+    q = optBodyLocal(i, p);
+    field = optBodyLocalField(i, q);
     float scale = uOptBodyScale[i];
     vec2 range = uOptStepBandRange[i];
     float y = q.y / scale;
     float band = floor((y - range.x) / range.y);
     bool inside = all(greaterThanEqual(q, uOptBodyMin[i])) && all(lessThanEqual(q, uOptBodyMax[i]));
+    float stepLen;
     if (!inside || band < 0.0 || band >= float(STEP_BAND_COUNT)) {
-        return field * uOptStepScale[i];
-    }
-    vec4 bounds = uOptStepBands[i * STEP_BAND_COUNT + int(band)];
-    float stepLen = field * bounds.x;
-    // The local y of rd: the rows are a rotation, so q moves as fast as p.
-    float ry = dot(uOptBodyRow1[i], rd);
-    if (stepLen > 0.0 && abs(ry) > 1e-6) {
-        float room = (ry > 0.0 ? bounds.z - y : y - bounds.y) * scale;
-        stepLen = min(stepLen, room / abs(ry));
+        stepLen = field * uOptStepScale[i];
+    } else {
+        vec4 bounds = uOptStepBands[i * STEP_BAND_COUNT + int(band)];
+        stepLen = field * bounds.x;
+        // The local y of rd: the rows are a rotation, so q moves as fast as p.
+        float ry = dot(uOptBodyRow1[i], rd);
+        if (stepLen > 0.0 && abs(ry) > 1e-6) {
+            float room = (ry > 0.0 ? bounds.z - y : y - bounds.y) * scale;
+            stepLen = min(stepLen, room / abs(ry));
+        }
     }
     return stepLen;
 }
@@ -1008,7 +1059,11 @@ float optBodyStep(int i, vec3 p, vec3 rd) {
 // OPT_HIT_EPS L off the surface, on either side: a restart nearer than that
 // finds the same surface again at once (a second bounce in one place, or a
 // crossing that never enters). 4 OPT_HIT_EPS for an exact distance; never
-// past the middle of a sheet or printed wall.
+// past the middle of a sheet or printed wall. L stays the body's own bound
+// even where a local bound finds the hit nearer: a field whose gradient
+// dips below 1 puts its hits farther off than OPT_HIT_EPS times the local
+// bound, and restarts that near hit the same wall again (Cell Vase, printed
+// in a translucent wall: 6 % less light on the receiver).
 float optSurfaceOffset(int i) {
     float offset = OPT_HIT_EPS * (3.0 / uOptStepScale[i] + 1.0);
     float h = uOptShellHalfThickness[i];
@@ -1017,20 +1072,55 @@ float optSurfaceOffset(int i) {
 
 // The shortest safe step over the bodies, and the body it belongs to: a body
 // whose world box is farther than the best so far cannot be nearer, so its
-// (possibly costly) field is skipped.
-float optWorldStep(vec3 p, vec3 rd, out int body) {
+// (possibly costly) field is skipped. With local bounds and `local`, near
+// the nearest body: its local step when that is longer, up to the next
+// body's step (a skipped body's box standing in for it), and inside it, how
+// deep the point lies by the local bound, so that a step that went past the
+// surface shows (optTraceBodies).
+float optWorldStep(vec3 p, vec3 rd, bool local, out int body) {
     float best = OPT_INF;
     body = -1;
+#ifdef OPT_LOCAL_BOUNDS
+    float second = OPT_INF;
+    float bestField = 0.0;
+    vec3 bestQ = vec3(0.0);
+#endif
     for (int i = 0; i < OPT_BODY_COUNT; i++) {
-        if (optBoxBound(p, uOptBodyWorldMin[i], uOptBodyWorldMax[i]) >= best) {
+        float boxDistance = optBoxBound(p, uOptBodyWorldMin[i], uOptBodyWorldMax[i]);
+        if (boxDistance >= best) {
+#ifdef OPT_LOCAL_BOUNDS
+            second = min(second, boxDistance);
+#endif
             continue;
         }
-        float d = optBodyStep(i, p, rd);
+        float field;
+        vec3 q;
+        float d = optBodyStep(i, p, rd, field, q);
         if (d < best) {
+#ifdef OPT_LOCAL_BOUNDS
+            second = best;
+            bestField = field;
+            bestQ = q;
+#endif
             best = d;
             body = i;
         }
+#ifdef OPT_LOCAL_BOUNDS
+        else {
+            second = min(second, d);
+        }
+#endif
     }
+#ifdef OPT_LOCAL_BOUNDS
+    if (local && body >= 0 && best < uOptLocalGridA[body].w) {
+        float invBound = optLocalInvBound(body, bestQ);
+        if (invBound > 0.0) {
+            best = bestField > 0.0
+                ? max(best, min(min(bestField * invBound, uOptLocalGridA[body].w), second))
+                : min(best, bestField * invBound);
+        }
+    }
+#endif
     return best;
 }
 
@@ -1096,13 +1186,42 @@ int optMediumAt(vec3 p) {
 // Marches from inside body i to its surface along rd: the distance, OPT_INF
 // when it is not reached before tLimit, -1 when the march ran out of steps.
 // Other bodies are not seen from inside.
+// With local bounds, a step that lands clearly beyond the surface (a local
+// bound fell short) is taken back, and the march goes on by the body's own
+// bound alone.
 float optTraceInside(int i, vec3 ro, vec3 rd, float tLimit) {
     float t = 0.0;
+#ifdef OPT_LOCAL_BOUNDS
+    // The start of the last step while local bounds are in use; -1 once a
+    // step went clearly past the surface (a local bound fell short): the
+    // march goes back to that step's start and on by the body's own bound.
+    float tLocal = 0.0;
+#endif
     for (int k = 0; k < OPT_MAX_STEPS; k++) {
-        float d = -optBodyField(i, ro + rd * t) * uOptStepScale[i];
+        vec3 q = optBodyLocal(i, ro + rd * t);
+        float inside = -optBodyLocalField(i, q);
+        float d = inside * uOptStepScale[i];
+#ifdef OPT_LOCAL_BOUNDS
+        float invBound = tLocal >= 0.0 ? optLocalInvBound(i, q) : 0.0;
+        if (invBound > 0.0 && inside < 0.0) {
+            // Beyond the surface: how far, by the local bound.
+            d = min(d, inside * invBound);
+        }
+        if (d < -OPT_HIT_EPS && tLocal >= 0.0 && t > tLocal) {
+            t = tLocal;
+            tLocal = -1.0;
+            continue;
+        }
+#endif
         if (d < OPT_HIT_EPS) {
             return t;
         }
+#ifdef OPT_LOCAL_BOUNDS
+        if (tLocal >= 0.0) {
+            tLocal = t;
+            d = max(d, min(inside * invBound, uOptLocalGridA[i].w));
+        }
+#endif
         t += d;
         if (t > tLimit) {
             return OPT_INF;
@@ -1209,6 +1328,35 @@ float optCellActive(int index) {
     float distanceBound = abs(optBodyLocalField(uOptCellBody, centre)) * uOptStepScale[uOptCellBody];
     return distanceBound <= 0.5 * sqrt(3.0) * uOptCellSize + uOptCellEps ? 1.0 : 0.0;
 }
+
+#ifdef OPT_LOCAL_BOUNDS
+// One cell of body uOptLocalBody's bound grid: the largest |∇f| at a
+// jittered lattice of points in it, by central differences a hundredth of a
+// cell wide (so a kink's slope counts as the larger side's, near enough).
+float optLocalGradient(int index) {
+    ivec3 dims = ivec3(uOptLocalDims + 0.5);
+    if (index >= dims.x * dims.y * dims.z) {
+        return 0.0;
+    }
+    ivec3 c = ivec3(index % dims.x, (index / dims.x) % dims.y, index / (dims.x * dims.y));
+    vec3 cellMin = uOptLocalOrigin + vec3(c) * uOptLocalCell;
+    float h = 0.01 * uOptLocalCell;
+    const vec2 k = vec2(1.0, -1.0);
+    float n = float(OPT_LOCAL_SAMPLES_PER_AXIS);
+    float largest = 0.0;
+    for (int s = 0; s < OPT_LOCAL_SAMPLES_PER_AXIS * OPT_LOCAL_SAMPLES_PER_AXIS * OPT_LOCAL_SAMPLES_PER_AXIS; s++) {
+        vec3 lattice = vec3(float(s % OPT_LOCAL_SAMPLES_PER_AXIS), float((s / OPT_LOCAL_SAMPLES_PER_AXIS) % OPT_LOCAL_SAMPLES_PER_AXIS), float(s / (OPT_LOCAL_SAMPLES_PER_AXIS * OPT_LOCAL_SAMPLES_PER_AXIS)));
+        vec3 q = cellMin + (lattice + vec3(optRandom(), optRandom(), optRandom())) / n * uOptLocalCell;
+        int body = uOptLocalBody;
+        vec3 g = (k.xyy * optBodyLocalField(body, q + k.xyy * h) +
+            k.yyx * optBodyLocalField(body, q + k.yyx * h) +
+            k.yxy * optBodyLocalField(body, q + k.yxy * h) +
+            k.xxx * optBodyLocalField(body, q + k.xxx * h)) / (4.0 * h);
+        largest = max(largest, length(g));
+    }
+    return largest;
+}
+#endif
 #else
 bool optEmitSurface(int e, out vec3 origin, out vec3 normal) {
     origin = vec3(0.0);
@@ -1233,8 +1381,26 @@ float optTraceBodies(vec3 ro, vec3 rd, float tLimit, out int body) {
     if (t > tEnd) {
         return OPT_INF;
     }
+#ifdef OPT_LOCAL_BOUNDS
+    // The start of the last step while local bounds are in use; -1 once a
+    // step landed clearly inside a body (a local bound fell short): the
+    // march goes back to that step's start and on by the bodies' own bounds.
+    float tLocal = t;
+#endif
     for (int i = 0; i < OPT_MAX_STEPS; i++) {
-        float d = optWorldStep(ro + rd * t, rd, body);
+#ifdef OPT_LOCAL_BOUNDS
+        float d = optWorldStep(ro + rd * t, rd, tLocal >= 0.0, body);
+        if (d < -OPT_HIT_EPS && tLocal >= 0.0 && t > tLocal) {
+            t = tLocal;
+            tLocal = -1.0;
+            continue;
+        }
+        if (tLocal >= 0.0 && d >= OPT_HIT_EPS) {
+            tLocal = t;
+        }
+#else
+        float d = optWorldStep(ro + rd * t, rd, false, body);
+#endif
         if (d < OPT_HIT_EPS) {
             return t;
         }
@@ -1772,6 +1938,14 @@ void main() {
         outStateA = vec4(optCellActive(texel.y * OPT_CELL_PASS_WIDTH + texel.x), 0.0, 0.0, 0.0);
         return;
     }
+#ifdef OPT_LOCAL_BOUNDS
+    if (uOptLocalPass == 1) {
+        int index = texel.y * OPT_LOCAL_PASS_WIDTH + texel.x;
+        optState = optPcg(uint(index) ^ 0x68bc21ebu);
+        outStateA = vec4(optLocalGradient(index), 0.0, 0.0, 0.0);
+        return;
+    }
+#endif
     if (uOptCameraPass == 1) {
         optState = optPcg(uint(uOptSeed) ^ optPcg(uint(uOptCameraPassIndex) ^ optPcg(uint(texel.y * uOptCameraSize.x + texel.x) + 0x85ebca6bu)));
         float gridVariance;

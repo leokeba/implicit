@@ -30,7 +30,7 @@ import type { StudyCatalog, StudyEntry } from './study/catalog';
 import { clampStudyParam, resolveStudyParams, type StudyParamSpec, type StudyParamValues } from './study/params';
 import { buildStudyRecord, compareWithRecord, formatStudyRecord, runFigures, STUDY_RECORD_FILE, type RecordComparison, type RecordFigure } from './study/record';
 import { normalizeStudyWorld, type StudySceneInfo, type StudyScenes } from './study/runtime';
-import { LightTracer, PHOTONS_PER_BATCH, type OverlayCamera } from './tracer/light-tracer';
+import { LightTracer, LOCAL_BOUNDS_FROM, PHOTONS_PER_BATCH, type OverlayCamera } from './tracer/light-tracer';
 import { bodiesBounds, resolveBodies, scaleBounds, type TraceBody } from './world/bodies';
 import { composeTraceFragmentSource, traceProgramKey } from './world/compose';
 import { emissionSpectrum, emissionSummary, spectrumKey, type EmissionSummary } from './world/emission';
@@ -978,7 +978,12 @@ export class LightSession {
         const programs = this.bodies.map((body) => body.program);
         // A failed compile is retried with whatever source comes next.
         this.compileError = null;
-        this.tracer.requestTraceProgram(traceProgramKey(programs, this.tracer.eventOutputs), composeTraceFragmentSource(programs, this.tracer.eventOutputs));
+        const localBounds = this.bodies.some((body) => body.lipschitz >= LOCAL_BOUNDS_FROM);
+        this.tracer.requestTraceProgram(
+            traceProgramKey(programs, this.tracer.eventOutputs, localBounds),
+            composeTraceFragmentSource(programs, this.tracer.eventOutputs, localBounds),
+            localBounds,
+        );
 
         try {
             const needed = eventOutputsNeeded(world);
