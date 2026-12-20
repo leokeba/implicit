@@ -160,6 +160,7 @@ class BoundPass {
     public readonly minRadii = new Map<ShapeNode, number>();
     private readonly derivedNodes: Set<ShapeNode>;
     private readonly memo = new Map<string, number>();
+    private readonly angularMemo = new Map<string, number>();
     private readonly nodeIds = new Map<ShapeNode, number>();
     /** Pass one keeps going past a step without a bound, to reach every radial. */
     private collecting = false;
@@ -279,17 +280,23 @@ class BoundPass {
                 });
             }
             case 'twist': {
-                // The twist's Jacobian is [R, k·R'q; 0, 1] with |q| = ρ: its largest singular
-                // value is (t + √(t² + 4)) / 2 for t = |k|·ρ, k in radians per unit; its inverse
-                // has the same, which is how far a world() field inside is stretched.
+                // With g the child's gradient at the turned point, the twist's is
+                // (R g_xz, g_y + k·∂d/∂θ), k in radians per unit: |g| ≤ Lc, and ∂d/∂θ is at
+                // most ρ·|g_xz| and at most the child's angular bound A. By ρ alone the
+                // bound is Lc times the Jacobian's largest singular value (t + √(t² + 4)) / 2,
+                // t = |k|·ρ; A caps |g_xz| where it matters (twistStretch). The inverse
+                // Jacobian stretches as much, which is how far a world() field inside is read.
                 const rate = field(options(1).rate, '1.rate');
                 if (!isConstant(rate)) {
                     throw this.noBound(node, 'a twist rate that varies in space');
                 }
                 const reach = maxRho(context.box);
-                const t = Math.abs(rate.lo) * (Math.PI / 180) * reach;
-                const stretch = (t + Math.sqrt(t * t + 4)) / 2;
-                return stretch * this.child(a[0], { box: { ...context.box, x: [-reach, reach], z: [-reach, reach] }, scale: context.scale * stretch });
+                const k = Math.abs(rate.lo) * (Math.PI / 180);
+                const stretch = twistStretch(k * reach, 1);
+                const inner: Context = { box: { ...context.box, x: [-reach, reach], z: [-reach, reach] }, scale: context.scale * stretch };
+                const lipschitz = this.child(a[0], inner);
+                const share = reach > 0 && lipschitz > 0 ? this.angular(a[0] as ShapeNode, inner) / (lipschitz * reach) : 1;
+                return lipschitz * twistStretch(k * reach, share);
             }
             case 'mirror': {
                 const axis = a[1] as 'x' | 'y' | 'z';
@@ -337,6 +344,231 @@ class BoundPass {
             }
             default:
                 throw this.noBound(node, `no bound for '${node.op}'`);
+        }
+    }
+
+    /**
+     * A bound on |∂d/∂θ| over the context's box, θ the angle about the frame's y
+     * axis, for a shape's field d: how much a twist turns into distance. Never above
+     * L·ρ (∂d/∂θ = ∇d · (−z, 0, x)), and tighter where the shape tells more: a solid of
+     * revolution about the axis has only its parameters' angular slopes; an exact
+     * distance has at most its surface's reach from the axis (turning the point by δ
+     * moves it relative to the surface by at most δ times that reach, and an exact
+     * distance changes by at most as much); frames that turn with the axis pass the
+     * bound through, and combinations take their inputs' largest, as for L.
+     */
+    private angular(node: ShapeNode, context: Context): number {
+        const key = `${this.idOf(node)}|${JSON.stringify(context)}`;
+        const known = this.angularMemo.get(key);
+        if (known !== undefined) {
+            return known;
+        }
+        const ceiling = this.shape(node, context) * maxRho(context.box);
+        let bound = ceiling;
+        try {
+            bound = Math.min(ceiling, this.angularOf(node, context));
+        } catch (error) {
+            if (!(error instanceof NoBound)) {
+                throw error;
+            }
+        }
+        this.angularMemo.set(key, bound);
+        return bound;
+    }
+
+    private angularOf(node: ShapeNode, context: Context): number {
+        const a = node.args;
+        const options = (index: number): Record<string, unknown> => (a[index] ?? {}) as Record<string, unknown>;
+        const field = (value: unknown, path: string): FieldBound => this.field(value, node, path, context);
+        /** |∂f/∂θ| of a field: its angular part, and its Cartesian part times ρ. */
+        const turning = (value: unknown, path: string): number => {
+            const f = field(value, path);
+            return f.ga + f.gc * maxRho(context.box);
+        };
+        /** Σ k·|∂param/∂θ| for a solid of revolution about the axis. */
+        const revolution = (params: Array<[unknown, string, number]>): number => params.reduce((sum, [value, path, weight]) => sum + weight * turning(value, path), 0);
+        const child = (index: number, inner: Context): number => {
+            const value = a[index];
+            if (!isShapeNode(value) || value.kind !== 'shape') {
+                throw new NoBound('a shape argument that is not a shape');
+            }
+            return this.angular(value, inner);
+        };
+        const largest = (first: number): number => Math.max(...a.slice(first).map((_, index) => child(first + index, context)));
+
+        switch (node.op) {
+            case 'cylinder':
+                return revolution([[options(0).radius, '0.radius', 1], [options(0).halfHeight, '0.halfHeight', 1]]);
+            case 'roundCylinder':
+                return revolution([[options(0).radius, '0.radius', 1], [options(0).halfHeight, '0.halfHeight', 1], [options(0).rounding, '0.rounding', 2]]);
+            case 'sphere':
+                return revolution([[options(0).radius, '0.radius', 1]]);
+            case 'torus':
+                return revolution([[options(0).radius, '0.radius', 1], [options(0).thickness, '0.thickness', 1]]);
+            case 'cone':
+                return revolution([[options(0).halfHeight, '0.halfHeight', 1], [options(0).bottomRadius, '0.bottomRadius', 1], [options(0).topRadius, '0.topRadius', 1]]);
+            case 'capsule':
+                return revolution([[options(0).radius, '0.radius', 2], [options(0).halfHeight, '0.halfHeight', 1]]);
+            case 'radial':
+                // max(ρ − r, |y| − h): −∂r/∂θ, or −∂h/∂θ. Inside the eased radius the
+                // angular part is ρ/rMin of the radius's, so no larger.
+                return Math.max(turning(options(0).radius, '0.radius'), turning(options(0).halfHeight, '0.halfHeight'));
+            case 'box': {
+                // An exact distance: its surface's reach from the axis, the corners' in xz.
+                const halfSize = (options(0).halfSize as unknown[]).map((value, index) => field(value, `0.halfSize.${index}`));
+                if (!halfSize.every(isConstant)) {
+                    break;
+                }
+                return Math.hypot(halfSize[0].lo, halfSize[2].lo);
+            }
+            case 'rotate': {
+                const reach = this.surfaceReach(node, context);
+                // A constant turn about y alone keeps the axis: the child's own bound holds.
+                const angles = options(1);
+                const aboutY = angles.x === undefined && angles.z === undefined;
+                const turn = aboutY ? (angles.y === undefined ? constant(0) : field(angles.y, '1.y')) : null;
+                if (turn && isConstant(turn)) {
+                    const own = child(0, { ...context, box: rotateBox(context.box, axisRotation('y', -turn.lo)) });
+                    return reach === null ? own : Math.min(own, reach);
+                }
+                if (reach === null) {
+                    break;
+                }
+                return reach;
+            }
+            case 'translate': {
+                const offset = (a[1] as unknown[]).map((value, index) => field(value, `1.${index}`));
+                if (!offset.every(isConstant)) {
+                    break;
+                }
+                // ∂/∂θ of d(p − c) is ∇d · (−z, 0, x) at p: the child's own, about its axis,
+                // plus ∇d · (−c_z, 0, c_x).
+                const [cx, cy, cz] = offset.map((component) => component.lo);
+                const { box } = context;
+                const moved: Context = { ...context, box: { x: [box.x[0] - cx, box.x[1] - cx], y: [box.y[0] - cy, box.y[1] - cy], z: [box.z[0] - cz, box.z[1] - cz] } };
+                const own = child(0, moved) + this.shape(a[0] as ShapeNode, moved) * Math.hypot(cx, cz);
+                const reach = this.surfaceReach(node, context);
+                return reach === null ? own : Math.min(own, reach);
+            }
+            case 'scale': {
+                // m·d(p / s) with s_x = s_z turns with the axis: m times the child's.
+                const factors = Array.isArray(a[1]) ? (a[1] as unknown[]).map((value, index) => field(value, `1.${index}`)) : [field(a[1], '1')];
+                if (factors.some((factor) => !isConstant(factor) || factor.lo <= 0)) {
+                    break;
+                }
+                const [sx, sy, sz] = factors.length === 3 ? factors.map((factor) => factor.lo) : [factors[0].lo, factors[0].lo, factors[0].lo];
+                if (sx !== sz) {
+                    break;
+                }
+                const { box } = context;
+                return Math.min(sx, sy, sz) * child(0, {
+                    box: { x: [box.x[0] / sx, box.x[1] / sx], y: [box.y[0] / sy, box.y[1] / sy], z: [box.z[0] / sz, box.z[1] / sz] },
+                    scale: context.scale * Math.max(sx, sy, sz),
+                });
+            }
+            case 'twist':
+            case 'repeatPolar': {
+                // Both turn the point about the axis, which commutes with turning it further.
+                const reach = maxRho(context.box);
+                const options1 = options(1);
+                const value = node.op === 'twist' ? field(options1.rate, '1.rate') : field(options1.count, '1.count');
+                if (!isConstant(value)) {
+                    break;
+                }
+                const box: Box = { ...context.box, x: [-reach, reach], z: [-reach, reach] };
+                const scale = node.op === 'twist' ? context.scale * twistStretch(Math.abs(value.lo) * (Math.PI / 180) * reach, 1) : context.scale;
+                return child(0, { box, scale });
+            }
+            case 'mirror': {
+                // A mirror through a plane holding the axis turns θ backwards; one across y keeps it.
+                const axis = a[1] as 'x' | 'y' | 'z';
+                return child(0, { ...context, box: { ...context.box, [axis]: absInterval(context.box[axis]) } });
+            }
+            case 'union':
+            case 'subtract':
+            case 'intersect':
+                return largest(0);
+            case 'smoothUnion':
+            case 'smoothSubtract':
+            case 'smoothIntersect':
+                // The gradient is a convex mix of the inputs', plus the blend's quarter.
+                return largest(1) + 0.25 * turning(options(0).blend, '0.blend');
+            case 'roundUnion':
+            case 'roundSubtract':
+            case 'roundIntersect':
+                return Math.SQRT2 * largest(1) + (1 + Math.SQRT2) * turning(options(0).radius, '0.radius');
+            case 'displace':
+                return child(0, context) + turning(a[1], '1');
+            case 'shell':
+                return child(0, context) + turning(options(1).thickness, '1.thickness');
+            case 'clipY': {
+                const clip = options(1);
+                const plane = 'halfHeight' in clip
+                    ? turning(clip.halfHeight, '1.halfHeight')
+                    : Math.max(turning(clip.min, '1.min'), turning(clip.max, '1.max'));
+                return Math.max(child(0, context), plane);
+            }
+        }
+        throw new NoBound('no angular bound');
+    }
+
+    /**
+     * How far from the frame's origin an exact distance's surface reaches, for
+     * primitives of constant size and constant moves and turns of them; null for
+     * anything else (whose field need not be an exact distance).
+     */
+    private surfaceReach(node: ShapeNode, context: Context): number | null {
+        const a = node.args;
+        const options = (a[0] ?? {}) as Record<string, unknown>;
+        const sizes = (values: unknown[], path: (index: number) => string): number[] | null => {
+            const bounds = values.map((value, index) => this.field(value, node, path(index), context));
+            return bounds.every(isConstant) ? bounds.map((bound) => Math.abs(bound.lo)) : null;
+        };
+        const named = (...names: string[]): number[] | null => sizes(names.map((name) => options[name]), (index) => `0.${names[index]}`);
+        switch (node.op) {
+            case 'sphere':
+                return named('radius')?.[0] ?? null;
+            case 'cylinder':
+            case 'roundCylinder': {
+                const size = named('radius', 'halfHeight');
+                return size ? Math.hypot(size[0], size[1]) : null;
+            }
+            case 'torus': {
+                const size = named('radius', 'thickness');
+                return size ? size[0] + size[1] : null;
+            }
+            case 'capsule': {
+                const size = named('radius', 'halfHeight');
+                return size ? Math.max(size[0], size[1]) : null;
+            }
+            case 'cone': {
+                const size = named('halfHeight', 'bottomRadius', 'topRadius');
+                return size ? Math.hypot(size[0], Math.max(size[1], size[2])) : null;
+            }
+            case 'box': {
+                const size = sizes(options.halfSize as unknown[], (index) => `0.halfSize.${index}`);
+                return size ? Math.hypot(size[0], size[1], size[2]) : null;
+            }
+            case 'translate': {
+                const offset = sizes(a[1] as unknown[], (index) => `1.${index}`);
+                const child = a[0];
+                if (!offset || !isShapeNode(child)) {
+                    return null;
+                }
+                const reach = this.surfaceReach(child, context);
+                return reach === null ? null : reach + Math.hypot(offset[0], offset[1], offset[2]);
+            }
+            case 'rotate': {
+                const angles = (a[1] ?? {}) as Record<string, unknown>;
+                const child = a[0];
+                const axes = (['x', 'y', 'z'] as const).filter((axis) => angles[axis] !== undefined);
+                if (!isShapeNode(child) || !sizes(axes.map((axis) => angles[axis]), (index) => `1.${axes[index]}`)) {
+                    return null;
+                }
+                return this.surfaceReach(child, context);
+            }
+            default:
+                return null;
         }
     }
 
@@ -840,6 +1072,24 @@ function absInterval([lo, hi]: Interval): Interval {
         return [-hi, -lo];
     }
     return [0, Math.max(-lo, hi)];
+}
+
+/**
+ * The twist's stretch: the largest |(g_xz, g_y + t·a)| over unit g with
+ * a ≤ |g_xz|, |g_xz| at most `share` (the child's angular bound over L·ρ;
+ * t = |k|·ρ). The quadratic form [[1 + t², t], [t, 1]] on the unit circle
+ * peaks at (t + √(t² + 4)) / 2 with |g_xz| = (λ − 1) / √((λ − 1)² + t²), λ its
+ * square, and grows toward that peak, so a smaller share caps it there.
+ */
+function twistStretch(t: number, share: number): number {
+    const peak = (t + Math.sqrt(t * t + 4)) / 2;
+    const lambda = peak * peak;
+    const across = t > 0 ? (lambda - 1) / Math.hypot(lambda - 1, t) : 1;
+    if (share >= across) {
+        return peak;
+    }
+    const u = Math.max(share, 0);
+    return Math.hypot(u, Math.sqrt(1 - u * u) + t * u);
 }
 
 function maxRho(box: Box): number {
