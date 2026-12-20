@@ -51,7 +51,10 @@ const float OPT_NO_EVENT = -1.0;
 const float OPT_PI = 3.14159265358979;
 const float OPT_INF = 1e30;
 const int OPT_MAX_STEPS = 768;
-const float OPT_HIT_EPS = 0.002;   // mm
+const float OPT_HIT_EPS = 0.002;   // mm, from the surface, to first order (optSurfaceStep)
+// The longest step optSurfaceStep takes near a surface (mm): beyond about
+// this far, a field's first-order expansion is no longer trusted.
+const float OPT_SURFACE_REACH = 0.05;
 const float OPT_RAY_EPS = 1e-4;    // mm, minimum analytic hit distance
 const float OPT_SENSOR_STRIDE = 16.0;
 const float OPT_COIL_EPS = 1e-4;   // mm, hit tolerance on the coil's wire
@@ -1054,62 +1057,71 @@ float optBodyStep(int i, vec3 p, vec3 rd, out float field, out vec3 q) {
     return stepLen;
 }
 
-// How far off body i's surface a path restarts. The march calls a point a
-// hit when its field over L is below OPT_HIT_EPS, so a hit may lie up to
-// OPT_HIT_EPS L off the surface, on either side: a restart nearer than that
-// finds the same surface again at once (a second bounce in one place, or a
-// crossing that never enters). 4 OPT_HIT_EPS for an exact distance; never
-// past the middle of a sheet or printed wall. L stays the body's own bound
-// even where a local bound finds the hit nearer: a field whose gradient
-// dips below 1 puts its hits farther off than OPT_HIT_EPS times the local
-// bound, and restarts that near hit the same wall again (Cell Vase, printed
-// in a translucent wall: 6 % less light on the receiver).
+// How far off body i's surface a path restarts: a hit lies within
+// OPT_HIT_EPS of the surface, on either side, so 4 OPT_HIT_EPS keeps the
+// next march from finding the same surface at once (a second bounce in one
+// place, or a crossing that never enters); never past the middle of a sheet
+// or printed wall.
 float optSurfaceOffset(int i) {
-    float offset = OPT_HIT_EPS * (3.0 / uOptStepScale[i] + 1.0);
+    float offset = 4.0 * OPT_HIT_EPS;
     float h = uOptShellHalfThickness[i];
     return uOptBodyForm[i] != 0 && h > 0.0 ? min(offset, h) : offset;
 }
 
-// The shortest safe step over the bodies, and the body it belongs to: a body
-// whose world box is farther than the best so far cannot be nearer, so its
-// (possibly costly) field is skipped. With local bounds and `local`, near
-// the nearest body: its local step when that is longer, up to the next
-// body's step (a skipped body's box standing in for it), and inside it, how
-// deep the point lies by the local bound, so that a step that went past the
-// surface shows (optTraceBodies).
-float optWorldStep(vec3 p, vec3 rd, bool local, out int body) {
+// Near a surface, once the march's safe step has fallen below OPT_HIT_EPS
+// (which says only that the surface may lie within OPT_HIT_EPS L, so a hit
+// tested on it alone would fatten every body with a large bound L by up to
+// that). phi is the field signed positive on the march's side, at t, and
+// phiPrev at the march's previous point tPrev (tPrev < 0 when there is
+// none, or it belonged to another body): their secant says where along the
+// ray the surface lies. A hit when that is within OPT_HIT_EPS, a bound on
+// the distance to the surface whatever the field's bound; otherwise the
+// step there (back, once beyond the surface), at most OPT_SURFACE_REACH.
+// A ray not heading for the surface, or with no previous point, takes the
+// safe step.
+float optSurfaceStep(float t, float phi, float tPrev, float phiPrev, float safeStep, out bool hit) {
+    float rate = tPrev >= 0.0 && t != tPrev ? (phi - phiPrev) / (t - tPrev) : 0.0;
+    float toSurface = rate != 0.0 ? -phi / rate : -1.0;
+    if (toSurface >= 0.0 || (phi < 0.0 && rate != 0.0)) {
+        hit = abs(toSurface) < OPT_HIT_EPS;
+        return clamp(toSurface, -OPT_SURFACE_REACH, OPT_SURFACE_REACH);
+    }
+    hit = phi <= 0.0;
+    return safeStep;
+}
+
+// The shortest safe step over the bodies, and the body it belongs to, with
+// that body's field at p and p in its frame, and the shortest safe step over
+// the others (`second`): a body whose world box is farther than the best so
+// far cannot be nearer, so its (possibly costly) field is skipped, its box
+// standing in for it. With local bounds and `local`, near the nearest body:
+// its local step when that is longer, up to the next body's step, and
+// inside it, how deep the point lies by the local bound, so that a step
+// that went past the surface shows (optTraceBodies).
+float optWorldStep(vec3 p, vec3 rd, bool local, out int body, out float bestField, out vec3 bestQ, out float second) {
     float best = OPT_INF;
     body = -1;
-#ifdef OPT_LOCAL_BOUNDS
-    float second = OPT_INF;
-    float bestField = 0.0;
-    vec3 bestQ = vec3(0.0);
-#endif
+    second = OPT_INF;
+    bestField = 0.0;
+    bestQ = vec3(0.0);
     for (int i = 0; i < OPT_BODY_COUNT; i++) {
         float boxDistance = optBoxBound(p, uOptBodyWorldMin[i], uOptBodyWorldMax[i]);
         if (boxDistance >= best) {
-#ifdef OPT_LOCAL_BOUNDS
             second = min(second, boxDistance);
-#endif
             continue;
         }
         float field;
         vec3 q;
         float d = optBodyStep(i, p, rd, field, q);
         if (d < best) {
-#ifdef OPT_LOCAL_BOUNDS
             second = best;
             bestField = field;
             bestQ = q;
-#endif
             best = d;
             body = i;
-        }
-#ifdef OPT_LOCAL_BOUNDS
-        else {
+        } else {
             second = min(second, d);
         }
-#endif
     }
 #ifdef OPT_LOCAL_BOUNDS
     if (local && body >= 0 && best < uOptLocalGridA[body].w) {
@@ -1133,24 +1145,23 @@ int optSurfaceMaterial(int i, vec3 p) {
     return uOptBodyMaterialBase[i] + region;
 }
 
-vec3 optBodyNormal(int i, vec3 p) {
-    const float h = 0.002;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * optBodyField(i, p + k.xyy * h) +
-        k.yyx * optBodyField(i, p + k.yyx * h) +
-        k.yxy * optBodyField(i, p + k.yxy * h) +
-        k.xxx * optBodyField(i, p + k.xxx * h));
+// The gradient of body i's field at local point q (mm), not normalized:
+// central differences over a tetrahedron's corners, h from q. Every
+// gradient goes through this one loop, so the bodies' fields, inlined at
+// each call of optBodyLocalField, appear here once rather than four times
+// per use (the trace program's compile time grows with them).
+vec3 optBodyLocalGradient(int i, vec3 q, float h) {
+    vec3 g = vec3(0.0);
+    for (int k = 0; k < 4; k++) {
+        // (1, -1, -1), (-1, -1, 1), (-1, 1, -1), (1, 1, 1).
+        vec3 e = vec3(k == 0 || k == 3 ? 1.0 : -1.0, k >= 2 ? 1.0 : -1.0, k == 1 || k == 3 ? 1.0 : -1.0);
+        g += e * optBodyLocalField(i, q + e * h);
+    }
+    return g / (4.0 * h);
 }
 
-// The gradient of body i's field at local point q (mm), not normalized.
 vec3 optBodyLocalGradient(int i, vec3 q) {
-    const float h = 0.002;
-    const vec2 k = vec2(1.0, -1.0);
-    return (k.xyy * optBodyLocalField(i, q + k.xyy * h) +
-        k.yyx * optBodyLocalField(i, q + k.yyx * h) +
-        k.yxy * optBodyLocalField(i, q + k.yxy * h) +
-        k.xxx * optBodyLocalField(i, q + k.xxx * h)) / (4.0 * h);
+    return optBodyLocalGradient(i, q, 0.002);
 }
 
 // A local point (mm) or direction of body i in the world.
@@ -1160,6 +1171,10 @@ vec3 optBodyWorld(int i, vec3 q) {
 
 vec3 optBodyWorldDirection(int i, vec3 v) {
     return uOptBodyRow0[i] * v.x + uOptBodyRow1[i] * v.y + uOptBodyRow2[i] * v.z;
+}
+
+vec3 optBodyNormal(int i, vec3 p) {
+    return normalize(optBodyWorldDirection(i, optBodyLocalGradient(i, optBodyLocal(i, p))));
 }
 
 // --- Dielectric bodies -------------------------------------------------------------
@@ -1191,6 +1206,8 @@ int optMediumAt(vec3 p) {
 // bound alone.
 float optTraceInside(int i, vec3 ro, vec3 rd, float tLimit) {
     float t = 0.0;
+    float tPrev = -1.0;
+    float insidePrev = 0.0;
 #ifdef OPT_LOCAL_BOUNDS
     // The start of the last step while local bounds are in use; -1 once a
     // step went clearly past the surface (a local bound fell short): the
@@ -1210,19 +1227,26 @@ float optTraceInside(int i, vec3 ro, vec3 rd, float tLimit) {
         if (d < -OPT_HIT_EPS && tLocal >= 0.0 && t > tLocal) {
             t = tLocal;
             tLocal = -1.0;
+            tPrev = -1.0;
             continue;
         }
 #endif
         if (d < OPT_HIT_EPS) {
-            return t;
+            bool hit;
+            d = optSurfaceStep(t, inside, tPrev, insidePrev, d, hit);
+            if (hit) {
+                return t;
+            }
         }
 #ifdef OPT_LOCAL_BOUNDS
-        if (tLocal >= 0.0) {
+        else if (tLocal >= 0.0) {
             tLocal = t;
             d = max(d, min(inside * invBound, uOptLocalGridA[i].w));
         }
 #endif
-        t += d;
+        tPrev = t;
+        insidePrev = inside;
+        t = max(t + d, 0.0);
         if (t > tLimit) {
             return OPT_INF;
         }
@@ -1341,18 +1365,12 @@ float optLocalGradient(int index) {
     ivec3 c = ivec3(index % dims.x, (index / dims.x) % dims.y, index / (dims.x * dims.y));
     vec3 cellMin = uOptLocalOrigin + vec3(c) * uOptLocalCell;
     float h = 0.01 * uOptLocalCell;
-    const vec2 k = vec2(1.0, -1.0);
     float n = float(OPT_LOCAL_SAMPLES_PER_AXIS);
     float largest = 0.0;
     for (int s = 0; s < OPT_LOCAL_SAMPLES_PER_AXIS * OPT_LOCAL_SAMPLES_PER_AXIS * OPT_LOCAL_SAMPLES_PER_AXIS; s++) {
         vec3 lattice = vec3(float(s % OPT_LOCAL_SAMPLES_PER_AXIS), float((s / OPT_LOCAL_SAMPLES_PER_AXIS) % OPT_LOCAL_SAMPLES_PER_AXIS), float(s / (OPT_LOCAL_SAMPLES_PER_AXIS * OPT_LOCAL_SAMPLES_PER_AXIS)));
         vec3 q = cellMin + (lattice + vec3(optRandom(), optRandom(), optRandom())) / n * uOptLocalCell;
-        int body = uOptLocalBody;
-        vec3 g = (k.xyy * optBodyLocalField(body, q + k.xyy * h) +
-            k.yyx * optBodyLocalField(body, q + k.yyx * h) +
-            k.yxy * optBodyLocalField(body, q + k.yxy * h) +
-            k.xxx * optBodyLocalField(body, q + k.xxx * h)) / (4.0 * h);
-        largest = max(largest, length(g));
+        largest = max(largest, length(optBodyLocalGradient(uOptLocalBody, q, h)));
     }
     return largest;
 }
@@ -1387,24 +1405,39 @@ float optTraceBodies(vec3 ro, vec3 rd, float tLimit, out int body) {
     // march goes back to that step's start and on by the bodies' own bounds.
     float tLocal = t;
 #endif
+    // The previous point, for optSurfaceStep's secant.
+    float tPrev = -1.0;
+    float fieldPrev = 0.0;
+    int bodyPrev = -1;
     for (int i = 0; i < OPT_MAX_STEPS; i++) {
+        float field;
+        vec3 q;
+        float second;
 #ifdef OPT_LOCAL_BOUNDS
-        float d = optWorldStep(ro + rd * t, rd, tLocal >= 0.0, body);
+        float d = optWorldStep(ro + rd * t, rd, tLocal >= 0.0, body, field, q, second);
         if (d < -OPT_HIT_EPS && tLocal >= 0.0 && t > tLocal) {
             t = tLocal;
             tLocal = -1.0;
+            tPrev = -1.0;
             continue;
         }
         if (tLocal >= 0.0 && d >= OPT_HIT_EPS) {
             tLocal = t;
         }
 #else
-        float d = optWorldStep(ro + rd * t, rd, false, body);
+        float d = optWorldStep(ro + rd * t, rd, false, body, field, q, second);
 #endif
         if (d < OPT_HIT_EPS) {
-            return t;
+            bool hit;
+            d = min(optSurfaceStep(t, field, body == bodyPrev ? tPrev : -1.0, fieldPrev, d, hit), second);
+            if (hit) {
+                return t;
+            }
         }
-        t += d;
+        tPrev = t;
+        fieldPrev = field;
+        bodyPrev = body;
+        t = max(t + d, 0.0);
         if (t > tEnd) {
             body = -1;
             return OPT_INF;

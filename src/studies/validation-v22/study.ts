@@ -6,16 +6,12 @@ import { analytic, defineStudy, farField, farFieldReadout, glslBody, lambert, sp
 // positive factor moves no surface, so V4's expectation holds unchanged, but
 // the field is no longer a distance: its gradient reaches g + |d| |∇g|, and
 // the bound the study declares for it covers the whole box (about 16 at the
-// defaults). That bound alone would make the march crawl and fatten the
-// surface by OPT_HIT_EPS L (the port's edge moving in, as V4 run with a
-// large declared bound shows); the tracer's local bounds (measured per cell,
-// the march loop compiled with them from a bound of 3) bring both back to
-// what the field's actual gradient allows, about 1 around the port.
-//
-// The sphere is four times V4's: a path still restarts off the surface by
-// the declared bound (OPTICS-PLAN.md, Local bounds), 0.1 mm here, and in an
-// integrating sphere that raises the port's share seen from each bounce by
-// about offset / R, which at V4's 50 mm would show as +5σ.
+// defaults). By that bound alone the march would crawl, worst along the
+// chords that skim the wall (most would run out of steps); the tracer's
+// local bounds (measured per cell, the march loop compiled with them from a
+// bound of 3) bring it back to what the field's actual gradient allows,
+// about 1 around the port. Hits are tested in distance (optSurfaceStep), so
+// the bound fattens no surface either way.
 const SHELL_GLSL = `
 float field(vec3 p) {
     float r = uRadiusMm + 0.5 * uWallMm;
@@ -32,7 +28,7 @@ export default defineStudy({
     description: 'V4\'s integrating sphere with its field multiplied by a smooth factor that steepens its lower half, under a loose declared bound. Checks the flux leaving through the port against V4\'s f / (1 − ρ(1 − f)): the local bounds must keep the march both quick and exact.',
 
     params: {
-        radiusMm: { default: 200, min: 10, max: 500, step: 1, unit: 'mm', label: 'Sphere radius (inside)', section: 'Setup' },
+        radiusMm: { default: 50, min: 10, max: 500, step: 1, unit: 'mm', label: 'Sphere radius (inside)', section: 'Setup' },
         portHalfAngleDeg: { default: 30, min: 2, max: 90, step: 1, unit: '°', label: 'Port half-angle', section: 'Setup', description: 'Seen from the centre; the port is the cap above it.' },
         reflectance: { default: 0.8, min: 0, max: 0.95, step: 0.01, label: 'Wall reflectance', section: 'Setup' },
         steepness: { default: 4, min: 1, max: 8, step: 0.5, label: 'Steepness', section: 'Setup', description: 'The factor the field is multiplied by at the bottom of the sphere.' },
