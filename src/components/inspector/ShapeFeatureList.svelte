@@ -1,12 +1,13 @@
 <script lang="ts">
     import type { SceneDistanceBound } from '../../studio/types';
     import CurveEditor from './CurveEditor.svelte';
+    import ShapeArgs from './ShapeArgs.svelte';
     import ShapeLiteral from './ShapeLiteral.svelte';
     import type { ShapeCurveStep } from '../../core/shape/handles';
     import ShapeMenu from './ShapeMenu.svelte';
-    import { addMenu, paletteMenu, stepMenu, valueMenu, type ShapeMenuItem } from '../../core/shape/edit-menu';
-    import type { AddAction, ShapeFeature, ShapeFeatureField, ShapeFeatureToken } from '../../core/shape/features';
-    import type { ShapePanelHandlers, ShapePanelState } from '../../ui/shape-panel';
+    import { paletteMenu, stepMenu, type ShapeMenuItem } from '../../core/shape/edit-menu';
+    import type { ShapeFeature, ShapeFeatureField } from '../../core/shape/features';
+    import { SHAPE_ROLE_LABELS as ROLE_LABELS, type ShapePanelHandlers, type ShapePanelState } from '../../ui/shape-panel';
 
     interface Props {
         panel: ShapePanelState;
@@ -14,15 +15,6 @@
     }
 
     let { panel, handlers }: Props = $props();
-
-    const ROLE_LABELS: Record<ShapeFeature['role'], string> = {
-        shape: 'shape',
-        section: '2D',
-        field: 'field',
-        uniform: 'uniform',
-        value: 'value',
-        opaque: 'code',
-    };
 
     /** Step actions shown as buttons; the rest go in the Edit menu. */
     const QUICK_ACTIONS: Record<string, { text: string; title: string }> = {
@@ -98,44 +90,6 @@
         void handlers.run(item.action);
     }
 
-    function openValueMenu(event: MouseEvent, feature: ShapeFeature, field: ShapeFeatureField | null, token: ShapeFeatureToken): void {
-        const items = valueMenu(panel.features, feature.name, token, field?.label ?? '');
-        if (items.length > 0) {
-            openMenu(event, `${feature.name}${field?.label ? ` · ${field.label}` : ''}: ${tokenText(token)}`, items);
-        }
-    }
-
-    /** A field's whole value, as the token that spans it (or a stand-in for an array or object). */
-    function fieldToken(field: ShapeFeatureField): ShapeFeatureToken | null {
-        const slot = field.slot;
-        if (!slot) {
-            return null;
-        }
-        return field.tokens.find((token) => 'slot' in token && token.slot?.span.start === slot.span.start && token.slot.span.end === slot.span.end)
-            ?? { kind: 'code', text: slot.text, slot };
-    }
-
-    function openAdd(event: MouseEvent, feature: ShapeFeature, add: AddAction): void {
-        const items = addMenu(panel.features, feature.name, add);
-        if (items.length === 1) {
-            event.stopPropagation();
-            choose(items[0]);
-            return;
-        }
-        openMenu(event, `${feature.name}: add ${add.name}`, items);
-    }
-
-    function tokenText(token: ShapeFeatureToken): string {
-        switch (token.kind) {
-            case 'ref':
-                return token.name;
-            case 'call':
-                return `${token.name}()`;
-            default:
-                return token.text.length > 24 ? `${token.text.slice(0, 23)}…` : token.text;
-        }
-    }
-
     function uniformLabel(key: string): string {
         return panel.uniformControls.find((control) => control.key === key)?.label ?? key;
     }
@@ -145,23 +99,9 @@
         return feature.fields.filter((field) => field.tokens.some((token) => token.kind === 'number'));
     }
 
-    function refTitle(name: string): string {
-        const target = byName.get(name);
-        if (!target) {
-            return name;
-        }
-        if (target.role === 'value' && target.value) {
-            return `${name} = ${target.value.text}`;
-        }
-        return `${name}: ${ROLE_LABELS[target.role]}${target.op ? ` (${target.op})` : ''}`;
-    }
-
-    function literalLabel(feature: ShapeFeature, field: ShapeFeatureField | null): string {
-        return field?.label ? `${feature.name} · ${field.label}` : feature.name;
-    }
-
-    function commitToken(feature: ShapeFeature, field: ShapeFeatureField | null, token: Extract<ShapeFeatureToken, { kind: 'number' }>, value: number, step?: number): void {
-        void handlers.commitLiteral({ label: literalLabel(feature, field), span: token.span, text: token.text }, value, step);
+    function commitValue(feature: ShapeFeature, value: number, step?: number): void {
+        const token = feature.value!;
+        void handlers.commitLiteral({ label: feature.name, span: token.span, text: token.text }, value, step);
     }
 
     function firstLine(code: string): string {
@@ -221,81 +161,6 @@
     }
 </script>
 
-{#snippet tokens(feature: ShapeFeature, field: ShapeFeatureField | null, list: ShapeFeatureToken[])}
-    {#each list as token, index (index)}
-        {#if token.kind === 'text'}
-            <span class="shape-code-text">{token.text}</span>
-        {:else if token.kind === 'ref' && token.step}
-            {@const target = byName.get(token.name)}
-            <button
-                class="shape-ref"
-                data-role={target?.role ?? 'opaque'}
-                type="button"
-                title={`${refTitle(token.name)} (right-click to replace)`}
-                onclick={(event) => { event.stopPropagation(); selectFrom(event, token.name); }}
-                oncontextmenu={(event) => openValueMenu(event, feature, field, token)}
-                onmouseenter={() => handlers.hover(token.name)}
-                onmouseleave={() => handlers.hover(feature.name)}
-            >{token.name}{#if target?.role === 'value' && target.value}<span class="shape-ref-value">{target.value.text}</span>{/if}</button>
-        {:else if token.kind === 'number'}
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <span class="shape-slot" oncontextmenu={(event) => openValueMenu(event, feature, field, token)}>
-                <ShapeLiteral
-                    {token}
-                    label={literalLabel(feature, field)}
-                    onPreview={(value) => handlers.previewLiteral(token.slots, value)}
-                    onCommit={(value, step) => commitToken(feature, field, token, value, step)}
-                    onCancel={handlers.cancelPreview}
-                />
-            </span>
-        {:else}
-            <button
-                class="shape-token"
-                data-kind={token.kind}
-                type="button"
-                disabled={!token.slot || token.slot.type === 'opaque'}
-                title={token.kind === 'call' ? `${token.name}: replace, unwrap, add an argument` : 'Replace'}
-                onclick={(event) => openValueMenu(event, feature, field, token)}
-                oncontextmenu={(event) => openValueMenu(event, feature, field, token)}
-            >{token.kind === 'call' ? `${token.name}(` : token.kind === 'ref' ? token.name : token.text}</button>
-        {/if}
-    {/each}
-{/snippet}
-
-{#snippet args(feature: ShapeFeature)}
-    <div class="shape-args">
-        {#each feature.fields as field, index (index)}
-            {@const whole = fieldToken(field)}
-            <div class="shape-arg">
-                {#if whole && whole.kind !== 'text' && whole.slot && whole.slot.type !== 'opaque'}
-                    <button
-                        class="shape-arg-label shape-arg-menu"
-                        type="button"
-                        title={`Replace${field.slot?.removable ? ' or remove' : ''} ${field.label || 'this argument'}`}
-                        onclick={(event) => openValueMenu(event, feature, field, whole)}
-                        oncontextmenu={(event) => openValueMenu(event, feature, field, whole)}
-                    >{field.label || '·'}</button>
-                {:else}
-                    <span class="shape-arg-label">{field.label}</span>
-                {/if}
-                <span class="shape-arg-code">{@render tokens(feature, field, field.tokens)}</span>
-            </div>
-        {/each}
-        {#if feature.adds.length > 0 && isSelected(feature.name)}
-            <div class="shape-adds">
-                {#each feature.adds as add (`${add.kind}:${add.name}:${add.target.start}`)}
-                    <button
-                        class="shape-add"
-                        type="button"
-                        title={add.kind === 'option' ? `Set ${add.name}` : `Add another ${add.name}`}
-                        onclick={(event) => openAdd(event, feature, add)}
-                    >+ {add.name}</button>
-                {/each}
-            </div>
-        {/if}
-    </div>
-{/snippet}
-
 <section class="tab-panel shape-panel" bind:this={listElement}>
     <p class="group-caption">
         {panel.features.fileName}: drag a number to change it, right-click a value to replace it, click the model to find its step.
@@ -337,14 +202,7 @@
                             {feature.name}
                         </button>
                         {#if !isSelected(feature.name)}
-                            <span class="shape-args">
-                                {#each numberFields(feature) as field (field.label)}
-                                    <span class="shape-arg-inline">
-                                        <span class="shape-arg-label">{field.label}</span>
-                                        {@render tokens(feature, field, field.tokens)}
-                                    </span>
-                                {/each}
-                            </span>
+                            <ShapeArgs {panel} {handlers} {feature} fields={numberFields(feature)} layout="inline" onMenu={openMenu} />
                         {/if}
                         {#if overridden}
                             <span class="shape-session" title="Session value (overrides the default)">
@@ -354,7 +212,7 @@
                             </span>
                         {/if}
                         {#if isSelected(feature.name)}
-                            <div class="shape-uniform-args">{@render args(feature)}</div>
+                            <div class="shape-uniform-args"><ShapeArgs {panel} {handlers} {feature} layout="rows" showAdds onMenu={openMenu} /></div>
                         {/if}
                     </div>
                 {/each}
@@ -416,7 +274,7 @@
                                 token={feature.value}
                                 label={feature.name}
                                 onPreview={(value) => handlers.previewLiteral(feature.value!.slots, value)}
-                                onCommit={(value, step) => commitToken(feature, null, feature.value!, value, step)}
+                                onCommit={(value, step) => commitValue(feature, value, step)}
                                 onCancel={handlers.cancelPreview}
                             />
                         {:else if feature.op}
@@ -437,7 +295,7 @@
                     </header>
 
                     {#if feature.fields.length > 0 || feature.adds.length > 0}
-                        {@render args(feature)}
+                        <ShapeArgs {panel} {handlers} {feature} layout="rows" showAdds={isSelected(feature.name)} onMenu={openMenu} />
                     {/if}
                     {#if feature.op === 'curve.y'}
                         {@const curve = editableCurve(feature)}
@@ -485,11 +343,6 @@
 {/if}
 
 <style>
-    .shape-panel {
-        --pick-selected: #ff9429;
-        --pick-hovered: #59bfff;
-    }
-
     .shape-panel > .group-caption {
         padding: 12px 14px 0;
     }
@@ -580,20 +433,12 @@
         flex-basis: 100%;
     }
 
-    .shape-uniform-args .shape-args {
-        display: grid;
+    .shape-uniform-args :global(.shape-args[data-layout]) {
         margin: 2px 0 4px;
     }
 
     .shape-curve {
         margin: 0 0 0 calc(5.5ch + 6px);
-    }
-
-    .shape-arg-inline {
-        display: inline-flex;
-        align-items: baseline;
-        gap: 3px;
-        margin-right: 8px;
     }
 
     .shape-session {
@@ -628,71 +473,6 @@
         min-height: 22px;
         padding: 0 7px;
         font-size: var(--text-xs);
-    }
-
-    .shape-token {
-        margin: 0;
-        padding: 0 1px;
-        border: 0;
-        border-radius: var(--radius-sm);
-        background: none;
-        color: var(--ink);
-        font: var(--text-sm) var(--font-mono);
-        cursor: pointer;
-    }
-
-    .shape-token[data-kind='call'] {
-        color: var(--ink-muted);
-        font-weight: 600;
-    }
-
-    .shape-token[data-kind='string'] {
-        color: var(--success, #5fae6a);
-    }
-
-    .shape-token:disabled {
-        color: var(--ink-muted);
-        cursor: default;
-    }
-
-    .shape-token:not(:disabled):hover {
-        background: var(--hover);
-        color: var(--accent);
-    }
-
-    .shape-arg-menu {
-        padding: 0;
-        border: 0;
-        background: none;
-        text-align: left;
-        cursor: pointer;
-    }
-
-    .shape-arg-menu:hover {
-        color: var(--accent);
-        text-decoration: underline dotted;
-    }
-
-    .shape-adds {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
-        margin-top: 2px;
-    }
-
-    .shape-add {
-        padding: 0 6px;
-        border: 1px dashed var(--line-strong);
-        border-radius: 999px;
-        background: none;
-        color: var(--ink-faint);
-        font: var(--text-xs) var(--font-mono);
-        cursor: pointer;
-    }
-
-    .shape-add:hover {
-        border-color: var(--accent);
-        color: var(--accent);
     }
 
     .shape-step-list {
@@ -774,70 +554,15 @@
         color: var(--accent);
     }
 
-    .shape-args {
-        display: grid;
-        gap: 2px;
-        margin: 4px 0 0 calc(5.5ch + 6px);
-    }
-
-    .shape-uniform .shape-args {
-        display: block;
-        margin: 0;
-    }
-
-    .shape-arg {
-        display: grid;
-        grid-template-columns: minmax(7ch, max-content) minmax(0, 1fr);
-        align-items: baseline;
-        gap: 8px;
-    }
-
     .shape-arg-label {
         color: var(--ink-faint);
         font-size: var(--text-xs);
-    }
-
-    .shape-arg-code {
-        font: var(--text-sm) / 1.7 var(--font-mono);
-        overflow-wrap: anywhere;
     }
 
     .shape-code-text {
         color: var(--ink-muted);
         font-family: var(--font-mono);
         white-space: pre-wrap;
-    }
-
-    .shape-ref {
-        display: inline-flex;
-        align-items: baseline;
-        gap: 4px;
-        margin: 0 1px;
-        padding: 0 5px;
-        border: 1px solid var(--line-strong);
-        border-radius: 999px;
-        background: var(--panel-raised);
-        color: var(--ink);
-        font: var(--text-sm) var(--font-mono);
-        line-height: 1.45;
-        cursor: pointer;
-    }
-
-    .shape-ref:hover {
-        border-color: var(--accent);
-        color: var(--accent);
-    }
-
-    .shape-ref[data-role='shape'] {
-        border-color: color-mix(in srgb, var(--pick-selected) 55%, var(--line-strong));
-    }
-
-    .shape-ref[data-role='uniform'] {
-        border-style: dashed;
-    }
-
-    .shape-ref-value {
-        color: var(--ink-faint);
     }
 
     .shape-used-by {
@@ -856,33 +581,4 @@
         white-space: pre;
     }
 
-    :global(.shape-literal) {
-        min-width: 3ch;
-        height: 20px;
-        margin: 0 1px;
-        padding: 0 3px;
-        border: 1px solid transparent;
-        border-radius: var(--radius-sm);
-        background: var(--accent-soft);
-        color: var(--accent);
-        font: 500 var(--text-sm) var(--font-mono);
-        text-align: right;
-        cursor: ew-resize;
-    }
-
-    :global(.shape-literal:hover) {
-        border-color: var(--accent);
-    }
-
-    :global(.shape-literal:focus) {
-        border-color: var(--accent);
-        background: var(--input-bg);
-        color: var(--ink);
-        cursor: text;
-        outline: none;
-    }
-
-    :global(.shape-literal.is-draft) {
-        color: var(--ink);
-    }
 </style>

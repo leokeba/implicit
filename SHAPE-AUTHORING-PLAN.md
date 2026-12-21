@@ -1,8 +1,8 @@
 # Shape Authoring Plan
 
-## Status (2026-12-15)
+## Status (2026-12-20)
 
-**Phases S1 to S6 done (2026-12-15), plus a first round of general CSG vocabulary.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
+**Phases S1 to S6 done (2026-12-15), plus a first round of general CSG vocabulary. Phase S7, the node canvas, done (2026-12-21): G1 to G3; G4 waits for a design that needs it.** This plan adds a structured way to build shapes: a small TypeScript shape language that compiles to GLSL, plus a UI that edits that TypeScript (a feature list, viewport handles, curve editors). It doesn't replace `scene.glsl`; hand-written GLSL stays first-class.
 
 Revised 2026-12-14 after a review:
 
@@ -310,7 +310,7 @@ All structured edits go through the same document layer as the code editor. An e
 
 Dragging updates uniforms live and writes the file on release.
 
-**Node canvas: later, maybe.** The DAG can be drawn as a node graph (Svelte Flow) as a second view of the same model. It is worth adding only if programs grow wide enough that a list stops being readable.
+**Node canvas** (Phase S7). The program's steps drawn as a node graph: a third view of the same model and the same selection, beside the feature list and the viewport. Its layout is computed from the code, so it adds nothing to save.
 
 ## Phases
 
@@ -548,9 +548,93 @@ Things a GLSL scene can do that a migration has to notice:
 
 When sampling fields directly for a check, note that the sampler clamps uniforms to their slider range.
 
+### Phase S7: node canvas (planned 2026-12-20, done 2026-12-21)
+
+The largest programs now have 25 to 28 named steps (`noise_tower_parts`, `shape_gallery`, `threaded_coupler`), the point at which a list gets hard to follow. Almost everything the canvas needs already exists:
+
+- **The model.** The feature list gives each step its role, op, line, `reads` and `usedBy`, and each argument as tokens with a typed `ValueSlot`. A `ref` token with `step: true` in a field's tokens is an edge into that argument.
+- **The edits.** `valueMenu`, `stepMenu`, `addMenu`, `paletteMenu` and `applyShapeEdit` are pure. Literal dragging goes through slot drafts.
+- **The session.** `createShapeSession` holds the selection, hover, pick and reveal-in-code. The canvas reads and writes the same state.
+
+**Design:**
+
+- **One node per top-level `const`, not per call.** Nested calls (`add(coreRadius, mul(crest, threadDepth, ends))`) stay inside the node as the feature list's token row. The graph is then the file's own DAG, and "extract to step" is how an inline expression becomes a node.
+- **Ports are argument rows.** Each `ShapeFeatureField` is an input row, and each node has one output typed by its role (shape, section, field). An edge goes into the argument that reads the step, not just into the node.
+- **Uniforms and value steps are chips by default.** They already show as ref chips with their value. Drawn as nodes, they would add a fan of edges to every step that reads them. A toolbar toggle shows them as nodes.
+- **Opaque statements and helper functions** are grey nodes with their first line of code. Their `reads` edges still show.
+- **The layout is computed and never stored.** It is a small layered layout:
+  - columns come from the longest path to the leaves, with the root on the right;
+  - within a column, nodes are ordered by the barycentre of their neighbours, with ties broken by source order;
+  - nodes have a fixed width and one line per argument (truncated, with the full text on hover), so heights follow from the field count and the layout never measures the DOM;
+  - positions animate between edits so the eye can follow a change.
+- **A custom SVG/HTML canvas, not Svelte Flow.** Since positions are computed, Svelte Flow's main strengths (draggable nodes, stored positions, a minimap) go unused. The canvas only needs pan, zoom and port dragging, and a custom one adds no dependency and is styled like the rest of the app.
+- **Placement: a view of the editor column.** Code and graph are both views of `scene.ts`, and the viewport stays visible for picking and handles:
+  - in the wide layout, the editor column header gets a **Code | Graph** switch;
+  - in the narrow and medium layouts, the dock switch becomes **Parameters | Code | Graph**.
+
+**G1: read-only canvas, selection kept in step.**
+
+- **`src/core/shape/graph.ts`** (pure):
+  - `buildShapeGraph(list, { showValues })` returns nodes, ports and edges, each edge `{ from, to, field }`;
+  - `layoutShapeGraph(graph)` returns positions and edge routes (cubic paths);
+  - both are cached per `ShapeFeatureList`, like the feature list itself.
+- **`src/components/shape-graph/ShapeGraph.svelte`**:
+  - an SVG layer for edges and absolutely placed HTML nodes;
+  - pan and zoom by wheel and drag, and a fit button;
+  - the view is kept per scene for the session only.
+- **The `args` and `tokens` snippets** of `ShapeFeatureList.svelte` move into a shared `ShapeArgs.svelte`, so the list and the canvas show arguments the same way.
+- **Workspace store:** `DockPane` gains `'graph'`, and the editor column gains an `editorView` of `'code' | 'graph'`.
+- **Selection and picking:**
+  - clicking a node selects it, and shift-click extends the selection;
+  - hovering a node highlights its step in the viewport;
+  - a viewport pick selects the node and pans it into view;
+  - double-clicking a node (or its line badge) reveals the step in the code editor.
+- **Gating:** `shapePanelOpen` in `App.svelte` becomes "Shape tab open, or graph showing", so the pick variant and the handles stay live while the canvas is on screen.
+- **Exit:** every bundled and private shape program renders with no overlapping nodes, and the selection stays in step between canvas, list and viewport.
+
+**G2: editing inside nodes.** This matches what the feature list already does, with no new kind of edit:
+
+- literal scrubbing in place (`ShapeLiteral`, slot drafts, commit on release);
+- value menus on argument rows, and the add-option and add-argument buttons;
+- right-clicking a node opens `stepMenu`: delete, rename, wrap, inline, set root;
+- right-clicking empty canvas opens `paletteMenu`, which inserts after the selected step.
+
+**G3: wiring by dragging.**
+
+- **Dropping an output on an argument row** writes a `replace` with the step's name. During the drag, only the rows whose slot type fits are highlighted: a field into `num`, a shape into `shape`, a section into `section`.
+- **A new `connect` edit in `structure-edit.ts`.** A const declared after its reader would fail at runtime because it isn't initialised yet. So when the source step comes after the consumer, `connect` moves the source and the steps it depends on above the consumer. It refuses when that would make a cycle, and names the cycle.
+- **Dragging an edge off its row:**
+  - an optional option or extra variadic argument is removed with `remove-item`;
+  - a required argument opens its value menu instead, because it can't be left empty.
+- **Dropping an output on empty canvas** offers the operations that take that type (`SHAPE_WRAPS`, and the builders whose first argument fits). The choice is a `wrap` edit.
+
+**G4 (only if a design needs it):** show an inline call as a temporary sub-node, with "extract" as the action that makes it a step.
+
+**Validation:**
+
+- `npm run check` and `npm run build` after each phase.
+- A manual pass:
+  - `shape_gallery` and `noise_tower_parts`, for readability and fit;
+  - a round of edits made through the canvas, checking that each diff of `scene.ts` touches only the expected spans;
+  - picking from the viewport.
+- `implicitDev.graph(id)` in the dev console dumps the layout and reports overlapping nodes, which also covers the private scenes.
+- When the canvas ships: the AGENTS.md architecture map, and this plan's status.
+
+**As built (2026-12-21).** G1 to G3 shipped as designed, with these choices made along the way:
+
+- **Files:** `core/shape/graph.ts` (model, layout, `outputFits`, `upstreamOf`, the dev report), `components/shape-graph/ShapeGraph.svelte`, `components/inspector/ShapeArgs.svelte` (rows, inline and graph layouts of the same tokens). The step chips and literals' styles moved to `styles.css`, with `--pick-selected` and `--pick-hovered` on `:root`.
+- **Layout:** after the first placement in source order, three sweeps (right to left by the rows each node feeds, then left to right by the outputs feeding it) order each column and pull nodes level with their neighbours. A node never moves above the one before it in its column, so nodes cannot overlap. Positions tween over 220 ms.
+- **Navigation:** scroll pans and pinch (or ⌘/Ctrl/Alt with the wheel) zooms, as on a trackpad; −, + and the zoom percentage (fit) in the toolbar. A scene seen for the first time is fitted.
+- **Adding arguments:** rows have a fixed height, so a node's missing options and extra arguments sit behind a **+** in its header rather than in a row of buttons.
+- **Wiring:**
+  - Dropping an output on a node's header appends it as another argument of a variadic call (`union`, `smoothSubtract`…), also through `connect`.
+  - `connect` is `{ name, span, expected, mode: 'replace' | 'append' }`. It writes the reference, then moves the source and the steps below the consumer that it reads to just above the consumer. A cycle is refused with its chain (`a reads b reads a`). Rows whose step the dragged one reads are never highlighted.
+  - Dragging an edge off its row and dropping it anywhere but that row detaches it. Dropping it on another row does not re-route it; drag from the other step's output for that.
+  - An output dropped on empty canvas: a shape or section gets the one-input `SHAPE_WRAPS` (a `wrap` edit), a number gets `VALUE_WRAPS` as a new field step after it (an `insert`), from `outputMenu` in `edit-menu.ts`.
+- **Check:** `implicitDev.graph()` reports every shape-program scene (bundled and workspace), with chips and with value nodes; `implicitDev.graph(id)` adds the node boxes. All 20 (8 bundled, 12 private) lay out with no overlapping nodes. `shape_gallery`: 26 nodes, 50 edges, 4 columns, 1308 × 1517.
+
 ### Later
 
-- **Node canvas view.**
 - **Shape programs as light-study bodies** (done 2026-12-16, OPTICS-PLAN *Shape bodies*).
   - A `study.ts` imports `implicit/shape` and passes a shape to `shapeBody()`; the geometry library on the core side compiles it, so optics still sees only GLSL and the import rule holds.
   - The bound comes from `evaluateShapeBound` over the body's box; the validation bodies that are primitives now use it.
@@ -569,6 +653,7 @@ When sampling fields directly for a check, note that the sampler clamps uniforms
 | Uniform array size limits | Slots are packed into `vec4` arrays; past about 200 vectors, a uniform block |
 | Analytic distance bounds are loose, making marching slow | Measured bounds come first; analytic bounds are per node, so the loose ones are visible; tighten the worst offenders first |
 | Field frames surprise authors | One rule (the frame of the shape that uses the field), with `world()` as the one exception |
+| The computed graph layout jumps on every edit | Ties are broken by source order, so an edit moves only the nodes near it; positions animate between layouts |
 | Two ways to write a scene | Both feed the same `mapScene` slot; GLSL is the escape hatch, not a competitor |
 
 ## Decisions

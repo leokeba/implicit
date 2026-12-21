@@ -2,7 +2,7 @@ import type { SceneDistanceBound } from '../studio/types';
 import type { LiteralEditTarget } from '../app/commit-to-source';
 import type { ShapeMenuAction } from '../core/shape/edit-menu';
 import type { CurvePoint } from '../core/curves';
-import type { ShapeFeatureList } from '../core/shape/features';
+import type { ShapeFeatureList, ShapeFeatureRole } from '../core/shape/features';
 import type { ShapeCurveStep } from '../core/shape/handles';
 import type { SceneSilhouette } from '../core/shape/silhouette';
 import type { SceneControlDefinition } from '../core/shader-pipeline';
@@ -47,3 +47,13 @@ export interface ShapePanelHandlers {
     resetUniform: (key: string) => void;
     commitUniform: (key: string) => void | Promise<void>;
 }
+
+/** How the Shape tab and the node canvas name each step role. */
+export const SHAPE_ROLE_LABELS: Record<ShapeFeatureRole, string> = {
+    shape: 'shape',
+    section: '2D',
+    field: 'field',
+    uniform: 'uniform',
+    value: 'value',
+    opaque: 'code',
+};

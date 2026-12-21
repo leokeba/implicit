@@ -12,9 +12,12 @@ export const MAX_EDITOR_WIDTH = 760;
 
 /**
  * Below the wide breakpoint there is room for one side panel only; it shows
- * either the inspector or the code editor.
+ * the inspector, the code editor or a shape program's node graph.
  */
-export type DockPane = 'inspector' | 'editor';
+export type DockPane = 'inspector' | 'editor' | 'graph';
+
+/** What the wide layout's editor column shows: the code, or a shape program's node graph. */
+export type EditorView = 'code' | 'graph';
 
 interface WorkspacePreferences {
     activeTab: ControlTabId;
@@ -23,6 +26,7 @@ interface WorkspacePreferences {
     overlayVisible: boolean;
     editorVisible: boolean;
     editorWidth: number;
+    editorView: EditorView;
     dockPane: DockPane;
 }
 
@@ -53,6 +57,7 @@ function getDefaultPreferences(): WorkspacePreferences {
         overlayVisible: true,
         editorVisible: true,
         editorWidth: DEFAULT_EDITOR_WIDTH,
+        editorView: 'code',
         dockPane: 'inspector',
     };
 }
@@ -77,7 +82,8 @@ function readStoredPreferences(): WorkspacePreferences {
             overlayVisible: parsed.overlayVisible ?? defaults.overlayVisible,
             editorVisible: typeof parsed.editorVisible === 'boolean' ? parsed.editorVisible : defaults.editorVisible,
             editorWidth: clampEditorWidth(parsed.editorWidth ?? DEFAULT_EDITOR_WIDTH),
-            dockPane: parsed.dockPane === 'editor' ? 'editor' : 'inspector',
+            editorView: parsed.editorView === 'graph' ? 'graph' : 'code',
+            dockPane: parsed.dockPane === 'editor' || parsed.dockPane === 'graph' ? parsed.dockPane : 'inspector',
         };
     } catch {
         return defaults;
@@ -96,6 +102,7 @@ function persistPreferences(state: WorkspaceState): void {
         overlayVisible: state.overlayVisible,
         editorVisible: state.editorVisible,
         editorWidth: state.editorWidth,
+        editorView: state.editorView,
         dockPane: state.dockPane,
     };
 
@@ -199,6 +206,12 @@ export function createWorkspaceStore(initialLabels: Pick<WorkspaceState, 'active
             update((state) => ({
                 ...state,
                 isEditorResizing,
+            }));
+        },
+        setEditorView(editorView: EditorView): void {
+            mutate((state) => ({
+                ...state,
+                editorView,
             }));
         },
         /** Shows the given pane in the single side panel and opens it. */

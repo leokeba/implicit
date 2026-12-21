@@ -232,6 +232,40 @@ export function stepMenu(list: ShapeFeatureList, selected: string[]): ShapeMenuI
     return items;
 }
 
+/**
+ * New steps that take step `name` as their input (an output dropped on
+ * the node canvas): a shape or section is wrapped (later readers then read
+ * the wrapper), a number feeds a new field step after it.
+ */
+export function outputMenu(list: ShapeFeatureList, name: string): ShapeMenuItem[] {
+    const feature = list.features.find((candidate) => candidate.name === name);
+    if (!feature) {
+        return [];
+    }
+    if (feature.role === 'shape' || feature.role === 'section') {
+        const role = feature.role;
+        return SHAPE_WRAPS
+            .filter((wrap) => wrap.kind === role && wrap.min === 1)
+            .map((wrap) => ({
+                group: 'Wrap in',
+                label: wrap.name,
+                detail: wrap.description,
+                action: { kind: 'name', title: `${wrap.name}: name the new step`, base: wrapBase(wrap.name, [name]), make: (step: string): ShapeEdit => ({ kind: 'wrap', names: [name], op: wrap.name, name: step }) },
+            }));
+    }
+    if (feature.role === 'field' || feature.role === 'value' || feature.role === 'uniform') {
+        return VALUE_WRAPS
+            .filter((wrap) => !wrap.fieldOnly || feature.role === 'field')
+            .map((wrap) => ({
+                group: 'New field from it',
+                label: wrap.name,
+                detail: wrap.code(name),
+                action: { kind: 'name', title: `${wrap.name}: name the new step`, base: `${name}${wrap.name[0].toUpperCase()}${wrap.name.slice(1)}`, make: (step: string): ShapeEdit => ({ kind: 'insert', after: name, name: step, code: wrap.code(name) }) },
+            }));
+    }
+    return [];
+}
+
 /** New steps, inserted after `after` (or last). */
 export function paletteMenu(after: string | null): ShapeMenuItem[] {
     return PALETTE.flatMap(({ group, entries }) => entries.map((entry) => ({

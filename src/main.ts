@@ -29,6 +29,7 @@ if (import.meta.env.DEV) {
     (window as unknown as { implicitDev: unknown }).implicitDev = {
         parity: (sceneA: string, sceneB: string, options?: ParityOptions) => studio.measureSceneParity(sceneA, sceneB, options),
         bound: (sceneId: string, options?: ParityOptions) => studio.measureSceneBound(sceneId, options),
+        graph: (sceneId?: string) => studio.reportShapeGraphs(sceneId),
     };
 }
 

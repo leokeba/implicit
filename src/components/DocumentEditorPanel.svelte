@@ -32,6 +32,8 @@
     export let onSave: () => void | Promise<void>;
     export let onRevert: () => void;
     export let onSwitchDocument: () => void | Promise<void>;
+    /** Switches the column to a shape program's node graph; null hides the Code | Graph switch. */
+    export let onShowGraph: (() => void) | null = null;
     /** Null where the surrounding panel owns closing (the shared side panel). */
     export let onClose: (() => void) | null = null;
     /** Selects and scrolls to a span of `documentFileName`; a new nonce repeats it. */
@@ -169,6 +171,12 @@
 
 <section class="scene-editor-shell" aria-label={panelLabel} bind:this={panelElement}>
     <header class="scene-editor-header">
+        {#if onShowGraph}
+            <div class="segmented" role="group" aria-label="Editor view">
+                <button type="button" aria-pressed="true">Code</button>
+                <button type="button" aria-pressed="false" on:click={onShowGraph}>Graph</button>
+            </div>
+        {/if}
         <div class="segmented" role="group" aria-label="Document type">
             <button type="button" aria-pressed={documentMode === 'scene'} on:click={() => documentMode !== 'scene' && onSwitchDocument()}>Scene</button>
             <button type="button" aria-pressed={documentMode === 'postprocess'} on:click={() => documentMode !== 'postprocess' && onSwitchDocument()}>Scripts</button>

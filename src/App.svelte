@@ -11,6 +11,7 @@
     import StatusStrip from './components/StatusStrip.svelte';
     import TopBar from './components/TopBar.svelte';
     import ViewportPanel from './components/ViewportPanel.svelte';
+    import ShapeGraph from './components/shape-graph/ShapeGraph.svelte';
     import type { LightSession } from './optics/light-session';
     import { type StudioController } from './studio-controller';
     import type { SceneOverrides, SlicerSettingsUpdateResult } from './studio/types';
@@ -111,7 +112,7 @@
         config: () => config,
         sceneId: () => sceneId,
         panelOpen: () => shapePanelOpen,
-        editorShowing: () => showEditorColumn || (layoutMode !== 'wide' && showSidePanel && $workspace.dockPane === 'editor'),
+        editorShowing: () => (showEditorColumn && editorColumnView === 'code') || (layoutMode !== 'wide' && showSidePanel && dockPane === 'editor'),
         revealEditor,
         updateUniformValue,
         resetUniform: (key) => resetFieldOverride('uniform', key),
@@ -120,12 +121,20 @@
 
     const showEditorColumn = $derived(layoutMode === 'wide' && $workspace.editorVisible && !viewerFullscreen);
     const showSidePanel = $derived(!$workspace.inspectorCollapsed && !viewerFullscreen);
-    // The viewport draws the pick variant only while the Shape tab is open. It
-    // stays asked for while a GLSL scene shows the Scene tab in its place
-    // (GLSL scenes have no variant), so switching back costs no extra compile.
-    const shapePanelOpen = $derived($workspace.activeTab === 'shape'
+    // A shape program can also be shown as a node graph: in the wide layout in
+    // place of the code, below it as a third pane of the side panel.
+    const graphAvailable = $derived(shape.panelState !== null);
+    const editorColumnView = $derived(graphAvailable && $workspace.editorView === 'graph' ? 'graph' : 'code');
+    const dockPane = $derived($workspace.dockPane === 'graph' && !graphAvailable ? 'editor' : $workspace.dockPane);
+    const graphShowing = $derived(graphAvailable && (layoutMode === 'wide'
+        ? showEditorColumn && editorColumnView === 'graph'
+        : showSidePanel && workbench === 'slice' && dockPane === 'graph'));
+    // The viewport draws the pick variant only while the Shape tab or the graph
+    // is open. It stays asked for while a GLSL scene shows the Scene tab in its
+    // place (GLSL scenes have no variant), so switching back costs no extra compile.
+    const shapePanelOpen = $derived(graphShowing || ($workspace.activeTab === 'shape'
         && showSidePanel
-        && (workbench === 'light' ? lightPane === 'scene' : layoutMode === 'wide' || $workspace.dockPane === 'inspector'));
+        && (workbench === 'light' ? lightPane === 'scene' : layoutMode === 'wide' || dockPane === 'inspector')));
 
     // One reactive prop bag for the editor panel so the side-dock and
     // bottom-dock placements cannot drift apart. The shared side panel closes
@@ -271,6 +280,7 @@
     function revealEditor(): void {
         if (layoutMode === 'wide') {
             workspace.setEditorVisible(true);
+            workspace.setEditorView('code');
         } else {
             workspace.showDockPane('editor');
         }
@@ -297,7 +307,7 @@
         }
         if (layoutMode === 'wide') {
             workspace.toggleEditor();
-        } else if ($workspace.dockPane === 'editor' && !$workspace.inspectorCollapsed) {
+        } else if (dockPane !== 'inspector' && !$workspace.inspectorCollapsed) {
             workspace.setInspectorCollapsed(true);
         } else {
             workspace.showDockPane('editor');
@@ -609,7 +619,17 @@
     <div class="workspace">
         {#if showEditorColumn}
             <div class="editor-column">
-                <DocumentEditorPanel {...documentEditorProps} />
+                {#if editorColumnView === 'graph' && shape.panelState}
+                    <ShapeGraph
+                        panel={shape.panelState}
+                        handlers={shape.handlers}
+                        {sceneId}
+                        onShowCode={() => workspace.setEditorView('code')}
+                        onClose={toggleEditor}
+                    />
+                {:else}
+                    <DocumentEditorPanel {...documentEditorProps} onShowGraph={graphAvailable ? () => workspace.setEditorView('graph') : null} />
+                {/if}
             </div>
             <button
                 class="column-resizer"
@@ -675,13 +695,18 @@
                     {#if layoutMode !== 'wide'}
                         <div class="side-panel-switch">
                             <div class="segmented" role="group" aria-label="Side panel content">
-                                <button type="button" aria-pressed={$workspace.dockPane === 'inspector'} onclick={() => workspace.showDockPane('inspector')}>Parameters</button>
-                                <button type="button" aria-pressed={$workspace.dockPane === 'editor'} onclick={() => revealEditor()}>Code</button>
+                                <button type="button" aria-pressed={dockPane === 'inspector'} onclick={() => workspace.showDockPane('inspector')}>Parameters</button>
+                                <button type="button" aria-pressed={dockPane === 'editor'} onclick={() => revealEditor()}>Code</button>
+                                {#if graphAvailable}
+                                    <button type="button" aria-pressed={dockPane === 'graph'} onclick={() => workspace.showDockPane('graph')}>Graph</button>
+                                {/if}
                             </div>
                         </div>
                     {/if}
-                    {#if layoutMode === 'wide' || $workspace.dockPane === 'inspector'}
+                    {#if layoutMode === 'wide' || dockPane === 'inspector'}
                         <InspectorPanel activeTab={$workspace.activeTab} state={inspectorState} handlers={inspectorHandlers} onSelectTab={selectTab} shapeState={shape.panelState} shapeHandlers={shape.handlers} />
+                    {:else if dockPane === 'graph' && shape.panelState}
+                        <ShapeGraph panel={shape.panelState} handlers={shape.handlers} {sceneId} />
                     {:else}
                         <DocumentEditorPanel {...documentEditorProps} />
                     {/if}

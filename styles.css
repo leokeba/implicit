@@ -41,6 +41,9 @@
   --danger: #c42b1c;
   --warning-soft: rgba(176, 116, 0, 0.12);
   --shadow: 0 8px 24px rgba(15, 23, 34, 0.14);
+  /* The viewport's pick marks, echoed by the Shape tab and the node canvas. */
+  --pick-selected: #ff9429;
+  --pick-hovered: #59bfff;
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237d8796' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
@@ -1906,4 +1909,71 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   white-space: pre-wrap;
+}
+
+/* ---------------------------------------------------------------------------
+   Shape programs: step chips and number literals, shared by the Shape tab's
+   feature list and the node canvas.
+--------------------------------------------------------------------------- */
+
+.shape-ref {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  margin: 0 1px;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel-raised);
+  color: var(--ink);
+  font: var(--text-sm) var(--font-mono);
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.shape-ref:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.shape-ref[data-role='shape'] {
+  border-color: color-mix(in srgb, var(--pick-selected) 55%, var(--line-strong));
+}
+
+.shape-ref[data-role='uniform'] {
+  border-style: dashed;
+}
+
+.shape-ref-value {
+  color: var(--ink-faint);
+}
+
+.shape-literal {
+  min-width: 3ch;
+  height: 20px;
+  margin: 0 1px;
+  padding: 0 3px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 500 var(--text-sm) var(--font-mono);
+  text-align: right;
+  cursor: ew-resize;
+}
+
+.shape-literal:hover {
+  border-color: var(--accent);
+}
+
+.shape-literal:focus {
+  border-color: var(--accent);
+  background: var(--input-bg);
+  color: var(--ink);
+  cursor: text;
+  outline: none;
+}
+
+.shape-literal.is-draft {
+  color: var(--ink);
 }

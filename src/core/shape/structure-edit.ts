@@ -1,6 +1,7 @@
 /**
  * Structural edits to a shape program (SHAPE-AUTHORING-PLAN.md Phase S4):
- * add, delete, rename, move, wrap and inline steps, and replace, add or
+ * add, delete, rename, move, wrap and inline steps, connect one to an
+ * argument (the node canvas), and replace, add or
  * remove arguments. Each is a text edit of scene.ts found through the TS
  * AST: the statements it touches are rewritten, everything else is kept as
  * written. Every edit ends by bringing the `implicit/shape` import list in
@@ -35,7 +36,14 @@ export type ShapeEdit =
     | { kind: 'add-option'; object: SourceSpan; expected: string; name: string; code: string }
     /** Moves the expression at `span` into a new step before the step that holds it. */
     | { kind: 'extract'; span: SourceSpan; expected: string; name: string }
-    | { kind: 'set-string'; span: SourceSpan; expected: string; value: string };
+    | { kind: 'set-string'; span: SourceSpan; expected: string; value: string }
+    /**
+     * Makes the value at `span` read step `name`: replaces it, or (`append`)
+     * adds `name` as another argument of the call at `span`. When `name` is
+     * declared below the step that will read it, it moves above that step
+     * with the steps it reads.
+     */
+    | { kind: 'connect'; name: string; span: SourceSpan; expected: string; mode: 'replace' | 'append'; shorthand?: string };
 
 export interface ShapeEditContext {
     source: string;
@@ -238,6 +246,8 @@ function runEdit(program: Program, context: ShapeEditContext, edit: ShapeEdit): 
             return extractStep(program, edit.span, edit.expected, edit.name);
         case 'set-string':
             return setString(program, edit.span, edit.expected, edit.value);
+        case 'connect':
+            return connectStep(program, edit.name, edit.span, edit.expected, edit.mode, edit.shorthand);
     }
 }
 
@@ -591,6 +601,127 @@ function setString(program: Program, span: SourceSpan, expected: string, value: 
     const quote = value.includes(own) && !value.includes(other) ? other : own;
     const escaped = value.replace(/\\/g, '\\\\').replace(new RegExp(quote, 'g'), `\\${quote}`).replace(/\n/g, '\\n');
     return { ok: true, source: replaceSpan(program.source, span, `${quote}${escaped}${quote}`), summary: `Set ${value}`, select: null };
+}
+
+function connectStep(
+    program: Program,
+    name: string,
+    span: SourceSpan,
+    expected: string,
+    mode: 'replace' | 'append',
+    shorthand?: string,
+): ShapeEditResult {
+    const stale = checkSpan(program, span, expected);
+    if (stale) {
+        return stale;
+    }
+    if (!program.step(name)) {
+        return { ok: false, reason: `There is no step '${name}'.` };
+    }
+    const node = program.nodeAt(span);
+    if (!node) {
+        return { ok: false, reason: 'Nothing to connect there.' };
+    }
+    const consumer = program.ownerOf(node);
+    if (consumer === name) {
+        return { ok: false, reason: `${name} cannot read itself.` };
+    }
+    const reads = stepReads(program);
+    const cycle = readPath(reads, name, consumer);
+    if (cycle) {
+        return { ok: false, reason: `${consumer} cannot read ${name}: ${[...cycle, name].join(' reads ')}, a cycle.` };
+    }
+
+    const written = mode === 'replace'
+        ? replaceValue(program, span, expected, name, shorthand)
+        : appendArgument(program, span, expected, name);
+    if (!written.ok) {
+        return written;
+    }
+    const { source, moved } = hoistAbove(new Program(written.source, program.file.fileName), name, consumer);
+    return {
+        ok: true,
+        source,
+        summary: `${consumer} reads ${name}${moved.length > 0 ? `; moved ${moved.join(', ')} above ${consumer}` : ''}`,
+        select: null,
+    };
+}
+
+/**
+ * Moves step `name`, and the steps below `consumer` that it reads, to just
+ * above `consumer`, in their order: a const read before its declaration
+ * throws at runtime.
+ */
+function hoistAbove(program: Program, name: string, consumer: string): { source: string; moved: string[] } {
+    const index = (stepName: string): number => program.steps.findIndex((step) => step.name === stepName);
+    const target = program.step(consumer);
+    const source = program.step(name);
+    if (!target || !source || isFunctionStep(source) || index(name) < index(consumer)) {
+        return { source: program.source, moved: [] };
+    }
+    const reads = stepReads(program);
+    const moving = new Set<string>();
+    const stack = [name];
+    while (stack.length > 0) {
+        const next = stack.pop()!;
+        const step = program.step(next);
+        if (moving.has(next) || !step || isFunctionStep(step) || index(next) < index(consumer)) {
+            continue;
+        }
+        moving.add(next);
+        stack.push(...(reads.get(next) ?? []));
+    }
+    const steps = program.steps.filter((step) => moving.has(step.name));
+    const chunks = steps.map((step) => program.chunk(step.statement));
+    const text = chunks.map((chunk) => program.source.slice(chunk.start, chunk.end)).join('');
+    // Every moved chunk lies below the consumer's, so removing them bottom-up keeps its offset.
+    let next = program.source;
+    for (const chunk of chunks.slice().reverse()) {
+        next = removeChunk(next, chunk);
+    }
+    const position = program.chunk(target.statement).start;
+    next = next.slice(0, position) + text + next.slice(position);
+    return { source: next, moved: steps.map((step) => step.name) };
+}
+
+/** For each step, the steps it reads. */
+function stepReads(program: Program): Map<string, string[]> {
+    const names = new Set(program.steps.map((step) => step.name));
+    const reads = new Map<string, string[]>();
+    for (const step of program.steps) {
+        const found = new Set<string>();
+        const visit = (node: ts.Node): void => {
+            if (ts.isIdentifier(node) && names.has(node.text) && node.text !== step.name && isReference(node)) {
+                found.add(node.text);
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(step.statement);
+        reads.set(step.name, [...found]);
+    }
+    return reads;
+}
+
+/** A chain `from`, …, `to` of steps each reading the next, or null. */
+function readPath(reads: Map<string, string[]>, from: string, to: string): string[] | null {
+    const seen = new Set<string>();
+    const walk = (name: string): string[] | null => {
+        if (name === to) {
+            return [name];
+        }
+        if (seen.has(name)) {
+            return null;
+        }
+        seen.add(name);
+        for (const next of reads.get(name) ?? []) {
+            const path = walk(next);
+            if (path) {
+                return [name, ...path];
+            }
+        }
+        return null;
+    };
+    return walk(from);
 }
 
 // ---------------------------------------------------------------------------

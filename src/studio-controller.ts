@@ -12,6 +12,7 @@ import { SHAPE_SLOT_ARRAY } from './core/gl/shape-slots';
 import { measureDistanceBound, measureSceneBound, measureSceneParity, type MeasuredBound, type ParityOptions, type ParityReport, type SceneBoundCheck } from './core/shape/parity';
 import type { ShapeBound } from './core/shape/bounds';
 import { buildShapeFeatureList, type ShapeFeatureList } from './core/shape/features';
+import { reportShapeGraph, type ShapeGraphReport } from './core/shape/graph';
 import { buildShapeHandles, describeCurveStep, type ShapeCurveStep, type ShapeHandle } from './core/shape/handles';
 import { measureSilhouette, type SceneSilhouette } from './core/shape/silhouette';
 import { getShapeProgramRecord } from './core/scene-manifest';
@@ -29,6 +30,7 @@ import {
     getAvailableScenes,
     getSceneBundles,
     getActiveSceneGeneratedGlsl,
+    getSceneManifestById,
     getActiveScenePickSteps,
     getSceneControlDefinitions,
     getSceneFieldDefinitions,
@@ -1008,6 +1010,27 @@ export class StudioController {
     /** Dev tool: a scene's measured distance bound on its slicing bounds. */
     public measureSceneBound(sceneId: string, options?: ParityOptions): Promise<SceneBoundCheck> {
         return measureSceneBound(sceneId, { printerModels: this.printerModels, filamentProfiles: this.filamentProfiles }, options);
+    }
+
+    /**
+     * Dev tool: the node canvas's layout of a shape program, with chips and
+     * with value nodes, and any nodes that overlap. Without an id, every
+     * shape-program scene (bundled and workspace), without the layouts.
+     */
+    public reportShapeGraphs(sceneId?: string): Array<{ sceneId: string; graphs: ShapeGraphReport[] }> {
+        const ids = sceneId ? [sceneId] : getAvailableScenes().map((scene) => scene.id);
+        const reports: Array<{ sceneId: string; graphs: ShapeGraphReport[] }> = [];
+        for (const id of ids) {
+            const entry = getSceneManifestById(id);
+            const record = entry ? getShapeProgramRecord(entry.manifest) : null;
+            if (!record) {
+                continue;
+            }
+            const features = buildShapeFeatureList(record);
+            const graphs = [false, true].map((showValues) => reportShapeGraph(features, { showValues }));
+            reports.push({ sceneId: id, graphs: sceneId ? graphs : graphs.map((graph) => ({ ...graph, layout: [] })) });
+        }
+        return reports;
     }
 
     /** Header lines that make the exported file traceable back to its sources. */
