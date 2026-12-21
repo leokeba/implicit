@@ -120,7 +120,7 @@ export interface StudyBuildContext {
 }
 
 export interface StudyWorldInput {
-    /** Up to eight bodies from followedScene(), pinnedScene(), shapeBody() and glslBody(), ids distinct; omit for an empty world. */
+    /** Up to eight bodies from followedScene(), pinnedScene(), shapeBody(), glslBody() and room(), ids distinct; omit for an empty world. */
     bodies?: BodySpec[];
     /**
      * One to sixteen sources (filament.*, led.*, lambertDisc(), sphereSource();
@@ -477,6 +477,118 @@ export function shapeBody(options: {
         transform: toTransform(options.transform),
         lipschitz: options.lipschitz ?? 1,
     };
+}
+
+/** A side of a room(): its floor, its ceiling, or the wall closing it towards −x, +x, −z or +z. */
+export type RoomSide = 'floor' | 'ceiling' | '-x' | '+x' | '-z' | '+z';
+
+const ROOM_SIDES: RoomSide[] = ['floor', 'ceiling', '-x', '+x', '-z', '+z'];
+
+// A hollow box, floor centre at the origin: the inside box cut out of one
+// wall thickness larger, the inside reaching past the wall on open sides.
+// Both boxes are exact distances, so the field is a bound with L = 1.
+const ROOM_GLSL = `
+float roomBox(vec3 p, vec3 lo, vec3 hi) {
+    vec3 q = abs(p - 0.5 * (lo + hi)) - 0.5 * (hi - lo);
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+
+float field(vec3 p) {
+    vec3 lo = vec3(-uRoomHalfX, 0.0, -uRoomHalfZ);
+    vec3 hi = vec3(uRoomHalfX, uRoomHeight, uRoomHalfZ);
+    vec3 wall = vec3(uRoomWall);
+    vec3 innerLo = lo - 2.0 * wall * vec3(uRoomOpenMinX, uRoomOpenFloor, uRoomOpenMinZ);
+    vec3 innerHi = hi + 2.0 * wall * vec3(uRoomOpenMaxX, uRoomOpenCeiling, uRoomOpenMaxZ);
+    return max(roomBox(p, lo - wall, hi + wall), -roomBox(p, innerLo, innerHi));
+}
+`;
+
+// Floor (0), walls (1) and ceiling (2), by height; the edges of the walls
+// on an open floor or ceiling take the walls' material.
+const ROOM_REGIONS = `
+int region(vec3 p) {
+    if (p.y < 0.5 && uRoomOpenFloor < 0.5) {
+        return 0;
+    }
+    if (p.y > uRoomHeight - 0.5 && uRoomOpenCeiling < 0.5) {
+        return 2;
+    }
+    return 1;
+}
+`;
+
+/**
+ * A room around the study: floor, four walls and a ceiling, one body
+ * (id 'room') with three of the world's materials. `sizeMm` is the inside
+ * (width along x, height, depth along z) and `floorMm` the centre of the
+ * floor; walls are `wallMm` thick, outside that. Defaults are the usual
+ * interior reflectances (EN 12464-1): floor 0.2, walls 0.5, ceiling 0.7,
+ * all Lambertian. `open` leaves sides out, for a camera looking in from
+ * outside or light let out through the top.
+ *
+ * A closed room keeps every photon until it is absorbed, so a farField()
+ * sees nothing; the irradiance grid spreads over the room's box, so curved
+ * surfaces seen in mirrors and through glass come out soft.
+ */
+export function room(options: {
+    sizeMm: Vec3;
+    floorMm?: Vec3;
+    wallMm?: number;
+    floor?: SurfaceMaterial;
+    walls?: SurfaceMaterial;
+    ceiling?: SurfaceMaterial;
+    open?: RoomSide[];
+    id?: string;
+}): BodySpec {
+    requireVec(options.sizeMm, 'room(): sizeMm');
+    const [width, height, depth] = options.sizeMm;
+    if (!(width > 0 && height > 0 && depth > 0)) {
+        throw new Error('room(): sizeMm must be positive in every axis.');
+    }
+    const wallMm = options.wallMm ?? 20;
+    requireRange(wallMm, 0.1, 1000, 'room(): wallMm');
+    const open = new Set(options.open ?? []);
+    for (const side of open) {
+        if (!ROOM_SIDES.includes(side)) {
+            throw new Error(`room(): '${String(side)}' is not a side (${ROOM_SIDES.join(', ')}).`);
+        }
+    }
+    const surfaces = {
+        floor: options.floor ?? lambert({ reflectance: 0.2 }),
+        walls: options.walls ?? lambert({ reflectance: 0.5 }),
+        ceiling: options.ceiling ?? lambert({ reflectance: 0.7 }),
+    };
+    for (const [name, surface] of Object.entries(surfaces)) {
+        if (!['absorber', 'lambert', 'glossy', 'mirror'].includes(surface?.kind)) {
+            throw new Error(`room(): ${name} must be absorber(), lambert(), glossy() or mirror().`);
+        }
+    }
+    const flag = (side: RoomSide) => (open.has(side) ? 1 : 0);
+    const halfX = width / 2;
+    const halfZ = depth / 2;
+    return glslBody({
+        id: options.id ?? 'room',
+        glsl: ROOM_GLSL,
+        uniforms: {
+            uRoomHalfX: halfX,
+            uRoomHalfZ: halfZ,
+            uRoomHeight: height,
+            uRoomWall: wallMm,
+            uRoomOpenFloor: flag('floor'),
+            uRoomOpenCeiling: flag('ceiling'),
+            uRoomOpenMinX: flag('-x'),
+            uRoomOpenMaxX: flag('+x'),
+            uRoomOpenMinZ: flag('-z'),
+            uRoomOpenMaxZ: flag('+z'),
+        },
+        boundsMm: { min: [-halfX - wallMm, -wallMm, -halfZ - wallMm], max: [halfX + wallMm, height + wallMm, halfZ + wallMm] },
+        material: regions({
+            glsl: ROOM_REGIONS,
+            uniforms: { uRoomHeight: height, uRoomOpenFloor: flag('floor'), uRoomOpenCeiling: flag('ceiling') },
+            materials: [surfaces.floor, surfaces.walls, surfaces.ceiling],
+        }),
+        transform: { translateMm: options.floorMm ?? [0, 0, 0] },
+    });
 }
 
 export function absorber(): SurfaceMaterial {

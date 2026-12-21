@@ -304,7 +304,7 @@
         context.imageSmoothingEnabled = shown.kind === 'camera';
         context.drawImage(source, 0, 0, canvas.width, canvas.height);
         const name = shown.kind === 'camera'
-            ? `light-${view.studyId ?? 'study'}-${shown.id}-${view.exposureEv >= 0 ? '+' : ''}${view.exposureEv}ev.png`
+            ? `light-${view.studyId ?? 'study'}-${shown.id}-${view.exposureEv >= 0 ? '+' : ''}${view.exposureEv}ev-${view.whiteBalance === 'source' ? 'source' : 'd65'}-${view.shoulder ? 'shoulder' : 'clip'}.png`
             : `light-${view.studyId ?? 'study'}-${shown.id}-${view.scale}-max${shown.scaleLux.toPrecision(3)}lx.png`;
         canvas.toBlob((blob) => {
             if (blob) {
@@ -671,6 +671,18 @@
                     <input type="range" min="-6" max="6" step="0.5" value={view.exposureEv} oninput={(event) => session.setExposure(Number(event.currentTarget.value))} />
                     <span>{view.exposureEv >= 0 ? '+' : ''}{view.exposureEv} EV</span>
                 </label>
+                <div class="light-display">
+                    <span>White</span>
+                    <div class="segmented" role="group" aria-label="White balance">
+                        <button type="button" aria-pressed={view.whiteBalance === 'source'} onclick={() => session.setWhiteBalance('source')} title="The emitted light, all sources mixed, shows as white">Source</button>
+                        <button type="button" aria-pressed={view.whiteBalance === 'none'} onclick={() => session.setWhiteBalance('none')} title="No adaptation: sRGB's D65 shows as white, so warm sources look warm">D65</button>
+                    </div>
+                    <span>Highlights</span>
+                    <div class="segmented" role="group" aria-label="Highlights">
+                        <button type="button" aria-pressed={view.shoulder} onclick={() => session.setShoulder(true)} title="Linear up to 0.6 of the white, then rolled off to white 4 EV past it">Shoulder</button>
+                        <button type="button" aria-pressed={!view.shoulder} onclick={() => session.setShoulder(false)} title="Linear, clipped at the white">Clip</button>
+                    </div>
+                </div>
                 <p class="group-caption light-hover">
                     {#if cameraHover}
                         Pixel ({cameraHover.u}, {cameraHover.v}): {formatNits(cameraHover.luminance)}{Number.isFinite(cameraHover.error) ? ` ± ${(cameraHover.error * 100).toFixed(1)} %` : ''}
@@ -678,7 +690,7 @@
                         Point at the picture to read a pixel's luminance. White at 0 EV: {formatNits(cameraView.scaleLuminance)} (the 99th percentile); brightest pixel {formatNits(cameraView.maxLuminance)}.
                     {/if}
                 </p>
-                <p class="group-caption">Light traced to a pinhole: each emission point, each diffuse or glossy hit, each light a thin sheet lets through diffusely and each later scattering in hazy air with a clear line to the camera adds its light to the pixel it falls in. A second pass from the camera shows the sources in mirrors, through glass and through clear sheets, the diffuse surfaces seen that way from an irradiance grid the photons fill (glossy ones stay dark there), and the haze lit straight by the sources along each pixel's ray; sensors do not show. Colours are sRGB with no white balance, so warm sources look warm.</p>
+                <p class="group-caption">Light traced to a pinhole: each emission point, each diffuse or glossy hit, each light a thin sheet lets through diffusely and each later scattering in hazy air with a clear line to the camera adds its light to the pixel it falls in. A second pass from the camera shows the sources in mirrors, through glass and through clear sheets, the diffuse surfaces seen that way from an irradiance grid the photons fill (glossy ones stay dark there), and the haze lit straight by the sources along each pixel's ray; sensors do not show. Colours are sRGB, white balanced to the emitted light (Source) or not at all (D65, warm sources look warm); the shoulder keeps highlights up to 4 EV past the white from clipping. Both change the picture only: hover readings and the CSV are the measured luminance and XYZ.</p>
             </section>
         {:else}
             <section class="inspector-group">

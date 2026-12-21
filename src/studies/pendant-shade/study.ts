@@ -1,10 +1,14 @@
 import { add, angle, cylinder, mul, radial, sin, twist } from 'implicit/shape';
-import { camera, defineStudy, farField, led, mirror, shapeBody, thinSheet } from 'implicit/study';
+import { camera, defineStudy, farField, lambert, led, mirror, room, shapeBody, thinSheet } from 'implicit/study';
 
 // A pendant shade written as a shape program (implicit/shape) rather than
 // GLSL: a ribbed body of revolution, twisted into a spiral and read as a
 // printed wall of translucent plastic, with a mirror disc under its top
 // sending an LED die's light down and out through the wall.
+//
+// Setting 'Room' hangs it in a living room (room()), seen from eye height:
+// the light it throws on the floor and walls, and what the room returns to
+// the shade. A closed room lets no light out, so it has no far field.
 //
 // The ribs and the twist stretch the field, so it is a bound on the distance
 // rather than the distance itself. shapeBody() computes that bound from the
@@ -13,7 +17,7 @@ import { camera, defineStudy, farField, led, mirror, shapeBody, thinSheet } from
 // slider uploads new values without recompiling.
 export default defineStudy({
     title: 'Pendant shade',
-    description: 'A ribbed, twisted translucent shade written with implicit/shape, a mirror disc under its top and an LED die facing down. Shows a study body built from a shape program, its distance bound computed from the shape.',
+    description: 'A ribbed, twisted translucent shade written with implicit/shape, a mirror disc under its top and an LED die facing down. Shows a study body built from a shape program, its distance bound computed from the shape. Setting: Room hangs it in a living room, seen from eye height.',
 
     params: {
         radiusMm: { default: 60, min: 20, max: 150, step: 1, unit: 'mm', label: 'Radius', section: 'Shade' },
@@ -25,6 +29,11 @@ export default defineStudy({
         wallReflectance: { default: 0.3, min: 0, max: 1, step: 0.01, label: 'Wall reflectance', section: 'Shade' },
         wallTransmittance: { default: 0.5, min: 0, max: 1, step: 0.01, label: 'Wall transmittance', section: 'Shade', description: 'With the reflectance at most 1; the rest is absorbed.' },
         wallDiffusion: { default: 0.9, min: 0, max: 1, step: 0.01, label: 'Wall diffusion', section: 'Shade', description: 'The share of the light through that leaves diffusely (0 clear, 1 opal).' },
+        setting: { default: 0, options: ['Void', 'Room'], label: 'Setting', section: 'Shade', description: 'Alone, measured by its far field, or hung in a room and seen from eye height.' },
+        hangMm: { default: 1900, min: 500, max: 2500, step: 10, unit: 'mm', label: 'Hanging height', section: 'Room', description: 'The shade\'s centre above the floor.' },
+        roomFloor: { default: 0.2, min: 0, max: 1, step: 0.01, label: 'Floor', section: 'Room' },
+        roomWalls: { default: 0.5, min: 0, max: 1, step: 0.01, label: 'Walls', section: 'Room' },
+        roomCeiling: { default: 0.7, min: 0, max: 1, step: 0.01, label: 'Ceiling', section: 'Room' },
         capReflectance: { default: 0.9, min: 0, max: 1, step: 0.01, label: 'Reflector', section: 'Shade', description: 'The mirror disc under the top.' },
 
         ledLumens: { default: 800, min: 1, max: 20000, step: 10, unit: 'lm', label: 'Luminous flux', section: 'LED' },
@@ -57,30 +66,58 @@ export default defineStudy({
         const reflectorRadius = params.radiusMm - params.ribDepthMm - 1;
         const reflectorY = half - 4;
 
+        const shadeBodies = [
+            shapeBody({
+                id: 'shade',
+                shape: shade,
+                shellMm: params.wallMm,
+                // Short of ±half, so the flat ends of the radial are not wall: the shade is open.
+                boundsMm: { min: [-outer, -half + 0.5, -outer], max: [outer, half - 0.5, outer] },
+                material: thinSheet({ reflectance: params.wallReflectance, transmittance: params.wallTransmittance, diffusion: params.wallDiffusion }),
+            }),
+            shapeBody({
+                id: 'reflector',
+                shape: cylinder({ radius: reflectorRadius, halfHeight: 0.5 }),
+                boundsMm: { min: [-reflectorRadius, -0.5, -reflectorRadius], max: [reflectorRadius, 0.5, reflectorRadius] },
+                material: mirror({ reflectance: params.capReflectance }),
+                transform: { translateMm: [0, reflectorY + 0.5, 0] },
+            }),
+        ];
+        const emitters = [led.die({ center: [0, reflectorY - 2, 0], normal: [0, -1, 0], diameterMm: params.ledDiameterMm, cct: params.ledCct, power: { luminousLm: params.ledLumens } })];
+        const trace = { maxBounces: params.maxBounces, photonBudget: params.photonBudgetM * 1e6, seed: params.seed };
+
+        if (params.setting === 1) {
+            // A 4 × 3.5 m living room, 2.7 m high, seen from a standing eye
+            // 1.6 m above the floor, about 2 m from the shade towards a
+            // corner, looking a little down: the shade near the top of the
+            // picture, the floor under it near the bottom, two walls behind.
+            const floorY = -params.hangMm;
+            const eyeY = floorY + 1600;
+            return {
+                bodies: [
+                    ...shadeBodies,
+                    room({
+                        sizeMm: [4000, 2700, 3500],
+                        floorMm: [0, floorY, 0],
+                        floor: lambert({ reflectance: params.roomFloor }),
+                        walls: lambert({ reflectance: params.roomWalls }),
+                        ceiling: lambert({ reflectance: params.roomCeiling }),
+                    }),
+                ],
+                emitters,
+                sensors: [camera({ position: [1400, eyeY, 1500], target: [0, eyeY - 550, 0], fovDeg: 60, resolution: [480, 320] })],
+                trace,
+            };
+        }
+
         return {
-            bodies: [
-                shapeBody({
-                    id: 'shade',
-                    shape: shade,
-                    shellMm: params.wallMm,
-                    // Short of ±half, so the flat ends of the radial are not wall: the shade is open.
-                    boundsMm: { min: [-outer, -half + 0.5, -outer], max: [outer, half - 0.5, outer] },
-                    material: thinSheet({ reflectance: params.wallReflectance, transmittance: params.wallTransmittance, diffusion: params.wallDiffusion }),
-                }),
-                shapeBody({
-                    id: 'reflector',
-                    shape: cylinder({ radius: reflectorRadius, halfHeight: 0.5 }),
-                    boundsMm: { min: [-reflectorRadius, -0.5, -reflectorRadius], max: [reflectorRadius, 0.5, reflectorRadius] },
-                    material: mirror({ reflectance: params.capReflectance }),
-                    transform: { translateMm: [0, reflectorY + 0.5, 0] },
-                }),
-            ],
-            emitters: [led.die({ center: [0, reflectorY - 2, 0], normal: [0, -1, 0], diameterMm: params.ledDiameterMm, cct: params.ledCct, power: { luminousLm: params.ledLumens } })],
+            bodies: shadeBodies,
+            emitters,
             sensors: [
                 camera({ position: [0, -0.6 * params.heightMm, 4 * outer], target: [0, -0.1 * params.heightMm, 0], fovDeg: 45, resolution: [240, 180] }),
                 farField(),
             ],
-            trace: { maxBounces: params.maxBounces, photonBudget: params.photonBudgetM * 1e6, seed: params.seed },
+            trace,
         };
     },
 });

@@ -1661,6 +1661,19 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   font-size: 12px;
 }
 
+.light-display {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.light-display .segmented + span {
+  margin-left: 6px;
+}
+
 .light-profile-overlay {
   position: absolute;
   inset: 0;

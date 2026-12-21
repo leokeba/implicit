@@ -156,6 +156,10 @@ export interface LightSessionState {
     scale: MapScale;
     /** Camera pictures: stops above (+) or below (−) the exposure that makes the 99th-percentile luminance white. */
     exposureEv: number;
+    /** Camera pictures: 'source' shows the emitted light (all sources mixed) as white, 'none' shows sRGB's D65 as white. */
+    whiteBalance: CameraWhiteBalance;
+    /** Camera pictures: roll highlights off past the exposure's white instead of clipping them. */
+    shoulder: boolean;
     /** Whether a camera following the viewport (sensor 'view') replaces the study's own. */
     viewCamera: boolean;
     checks: CheckResult[];
@@ -198,6 +202,9 @@ const CAMERA_PASS_EVERY = 4;
 /** Submitted frames of trace work allowed in flight before backing off. */
 const MAX_FRAMES_IN_FLIGHT = 3;
 const DEFAULT_STUDY_ID = 'first-light';
+/** What a camera picture shows as white: the emitted light, or sRGB's D65 (no adaptation). */
+export type CameraWhiteBalance = 'source' | 'none';
+
 /** The camera following the viewport: its sensor id and the pixels along its longer side. */
 const VIEW_CAMERA_ID = 'view';
 const VIEW_CAMERA_PIXELS = 320;
@@ -273,6 +280,8 @@ export class LightSession {
             photonsPerSecond: 0,
             scale: 'linear',
             exposureEv: 0,
+            whiteBalance: 'source',
+            shoulder: true,
             viewCamera: false,
             checks: [],
             checksError: null,
@@ -760,6 +769,16 @@ export class LightSession {
 
     public setExposure(exposureEv: number): void {
         this.publish({ exposureEv });
+        this.refreshPixels();
+    }
+
+    public setWhiteBalance(whiteBalance: CameraWhiteBalance): void {
+        this.publish({ whiteBalance });
+        this.refreshPixels();
+    }
+
+    public setShoulder(shoulder: boolean): void {
+        this.publish({ shoulder });
         this.refreshPixels();
     }
 
@@ -1280,7 +1299,11 @@ export class LightSession {
         }
         const selected = this.selectedReadout();
         if (selected?.kind === 'camera') {
-            this.pixels = renderCameraImage(selected, this.state.exposureEv);
+            this.pixels = renderCameraImage(selected, {
+                exposureEv: this.state.exposureEv,
+                white: this.state.whiteBalance === 'source' ? this.emission?.chromaticity ?? null : null,
+                shoulder: this.state.shoulder,
+            });
             this.tracer.clearMap();
         } else if (!readout) {
             this.pixels = null;
