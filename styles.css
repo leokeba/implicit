@@ -1687,24 +1687,47 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   backdrop-filter: blur(10px);
 }
 
-.picture-bar {
+.picture-dock {
   position: absolute;
+  right: 10px;
   bottom: 10px;
-  left: 50%;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.picture-bar,
+.picture-saved {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 6px 12px;
-  width: max-content;
-  max-width: calc(100% - 20px);
+  max-width: 100%;
   padding: 6px 10px;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--overlay);
   backdrop-filter: blur(10px);
   font-size: var(--text-sm);
-  transform: translateX(-50%);
+  pointer-events: auto;
+}
+
+.picture-saved p {
+  margin: 0;
+}
+
+.picture-saved.is-error p {
+  color: var(--danger);
+}
+
+.picture-saved code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .picture-slider {

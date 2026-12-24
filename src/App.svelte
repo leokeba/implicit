@@ -664,7 +664,7 @@
         >
             {#if workbench === 'light' && lightMode && lightSession}
                 {@const PictureView = lightMode.PictureView}
-                <PictureView session={lightSession} />
+                <PictureView session={lightSession} saveCamera={editor.writable ? editor.savePictureCamera : null} />
             {/if}
         </ViewportPanel>
 

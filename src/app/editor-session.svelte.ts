@@ -27,6 +27,7 @@ import {
     type SceneBundle,
 } from '../core/shader-pipeline';
 import { mergeWithBundledStudies, type StudyLibrary } from '../core/study-library';
+import { saveStudyCamera, type StudyCameraView } from '../core/study-camera-edit';
 import type { StudioController } from '../studio-controller';
 import type { SceneRegistrySyncResult } from '../studio/types';
 import { createPostprocessDocumentSet, createSceneDocumentSet, hasUnsavedSceneEdits, isSceneBundleEqual } from '../ui/documents';
@@ -59,6 +60,13 @@ export interface EditorSessionDeps {
     resizeViewportAfterLayout: () => Promise<void>;
     /** A postprocess script changed: regenerate if auto-update wants to. */
     postprocessChanged: () => void;
+}
+
+/** How saving the picture's camera went; `code` is the camera to paste by hand when the source could not be edited. */
+export interface StudyCameraSave {
+    ok: boolean;
+    message: string;
+    code: string | null;
 }
 
 /** scene.glsl first, then the manifest, then the rest by name. */
@@ -538,6 +546,33 @@ export function createEditorSession(deps: EditorSessionDeps) {
         setSceneStatus(message);
     }
 
+    /** Writes the picture's camera into the study's source; the light session picks the change up from the study library. */
+    async function savePictureCamera(studyId: string, from: StudyCameraView, to: StudyCameraView): Promise<StudyCameraSave> {
+        try {
+            // From the files as they are now: the study may have been edited since the last poll.
+            const contents = await backend.listContents();
+            if (!contents) {
+                return { ok: false, message: `${backend.label} could not be read.`, code: null };
+            }
+            const bundle = mergeWithBundledStudies(contents.studies).find((candidate) => candidate.id === studyId);
+            if (!bundle) {
+                return { ok: false, message: `The study '${studyId}' is gone.`, code: null };
+            }
+            const edit = saveStudyCamera(bundle.files, from, to);
+            if (!edit.ok) {
+                return { ok: false, message: edit.reason, code: edit.code };
+            }
+            await backend.saveStudyFile(studyId, edit.fileName, edit.source);
+            const saved = await backend.listContents();
+            if (saved) {
+                applyWorkspaceContents(saved);
+            }
+            return { ok: true, message: `Camera saved to ${backend.label}/studies/${studyId}/${edit.fileName}.`, code: null };
+        } catch (error) {
+            return { ok: false, message: `Saving the camera failed: ${error instanceof Error ? error.message : String(error)}`, code: null };
+        }
+    }
+
     let refreshInFlight = false;
     async function refreshWorkspace(): Promise<void> {
         if (!backend.writable || refreshInFlight) {
@@ -601,7 +636,12 @@ export function createEditorSession(deps: EditorSessionDeps) {
             return sceneOverrides;
         },
 
+        get writable() {
+            return backend.writable;
+        },
+
         applyManifestEdit,
+        savePictureCamera,
         saveSceneFile,
         savePostprocessScript,
         selectPostprocessScript,

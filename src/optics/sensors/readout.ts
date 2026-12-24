@@ -10,7 +10,7 @@
 import { chromaticity, correlatedColourTemperature, LUMENS_PER_WATT_AT_PEAK } from '../spectra/spectra';
 import { CAMERA_SLOT, CROSSING_SLOT, EVENT_KINDS, type EventKindKey } from '../tracer/events';
 import type { EmissionSummary } from '../world/emission';
-import type { CameraSensorSpec, FarFieldSensorSpec, LightWorld, PlaneMode, PlaneSensorSpec } from '../world/types';
+import { MAX_SENSOR_BINS, type CameraSensorSpec, type FarFieldSensorSpec, type LightWorld, type PlaneMode, type PlaneSensorSpec } from '../world/types';
 import type { TallyAccumulator } from './accumulator';
 import type { AtlasSlot } from './atlas';
 
@@ -372,6 +372,38 @@ function readCamera(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Came
     };
 }
 
+/** The picture at 1 / `scale` of its resolution: each pixel the mean of `scale` × `scale`, as a camera that coarse would have measured it. */
+export function binCamera(readout: CameraReadout, scale: number): CameraReadout {
+    if (scale === 1) {
+        return readout;
+    }
+    const [width, height] = [readout.width / scale, readout.height / scale];
+    const luminance = new Float64Array(width * height);
+    const xyz = new Float64Array(width * height * 3);
+    const relativeError = new Float64Array(width * height);
+    const sharedError = new Float64Array(width * height);
+    let maxLuminance = 0;
+    for (let pixel = 0; pixel < luminance.length; pixel++) {
+        const [u, v] = [pixel % width, Math.floor(pixel / width)];
+        const block = cameraBlock(readout, u * scale, v * scale, scale);
+        luminance[pixel] = block.luminance;
+        relativeError[pixel] = block.luminance > 0 ? block.luminanceSigma / block.luminance : Infinity;
+        let shared = 0;
+        for (let row = v * scale; row < (v + 1) * scale; row++) {
+            for (let column = u * scale; column < (u + 1) * scale; column++) {
+                const from = row * readout.width + column;
+                shared += readout.sharedError[from] * readout.luminance[from];
+                for (let channel = 0; channel < 3; channel++) {
+                    xyz[pixel * 3 + channel] += readout.xyz[from * 3 + channel] / (scale * scale);
+                }
+            }
+        }
+        sharedError[pixel] = block.luminance > 0 ? shared / (scale * scale) / block.luminance : 0;
+        maxLuminance = Math.max(maxLuminance, block.luminance);
+    }
+    return { ...readout, width, height, luminance, xyz, relativeError, sharedError, maxLuminance, scaleLuminance: litPercentile(luminance, 0.99, maxLuminance) };
+}
+
 /** Mean luminance over a block of pixels, with its standard error. */
 export interface CameraBlock {
     luminance: number;
@@ -453,9 +485,14 @@ function standardError(sumY: number, sumY2: number, photons: number): number {
     return Math.sqrt(Math.max(0, sumY2 - (sumY * sumY) / photons));
 }
 
+/** Percentiles of more values than any study's sensor has (a full-resolution picture) come from a sample of them: sorting takes too long. */
+const PERCENTILE_VALUES = MAX_SENSOR_BINS * MAX_SENSOR_BINS;
+
 /** The `share` percentile of the bins above zero; `fallback` when none is. */
 export function litPercentile(values: Float64Array, share: number, fallback: number): number {
-    const lit = values.filter((value) => value > 0).sort();
+    // An odd stride, so the sample is not a few columns of the picture.
+    const stride = values.length > PERCENTILE_VALUES ? Math.ceil(values.length / 50_000) | 1 : 1;
+    const lit = values.filter((value, index) => value > 0 && index % stride === 0).sort();
     return lit.length > 0 ? lit[Math.min(lit.length - 1, Math.floor(share * lit.length))] : fallback;
 }
 

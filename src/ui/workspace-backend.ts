@@ -18,7 +18,7 @@ export interface WorkspaceContents {
     postprocessScripts: PostprocessScriptDocument[];
     printerModels: PrinterModel[];
     filamentProfiles: FilamentProfile[];
-    /** Light studies, edited outside the app and picked up by polling. */
+    /** Light studies, written outside the app and picked up by polling; the app only saves a camera into them. */
     studies: StudyBundle[];
 }
 
@@ -43,6 +43,7 @@ export interface WorkspaceBackend {
     /** Null means "keep whatever is currently loaded" (bundled snapshots). */
     listContents(): Promise<WorkspaceContents | null>;
     saveSceneFile(sceneId: string, fileName: string, source: string): Promise<SceneBundle>;
+    saveStudyFile(studyId: string, fileName: string, source: string): Promise<void>;
     /** Deletes a scene folder's scene files (and the folder, once empty). */
     removeScene(sceneId: string): Promise<void>;
     savePostprocessDocument(document: PostprocessScriptDocument): Promise<PostprocessScriptDocument>;
@@ -70,6 +71,9 @@ export const bundledWorkspaceBackend: WorkspaceBackend = {
     listContents: async () => null,
     saveSceneFile: async () => {
         throw new Error('Bundled scenes are read-only.');
+    },
+    saveStudyFile: async () => {
+        throw new Error('Bundled studies are read-only.');
     },
     removeScene: async () => {
         throw new Error('Bundled scenes are read-only.');

@@ -624,7 +624,7 @@
                 {/if}
                 <details class="light-about">
                     <summary>About the picture</summary>
-                    <p class="group-caption">Light traced to a pinhole: each emission point and each diffuse or glossy hit with a clear line to the camera adds its light to the pixel it falls in, and a pass from the camera adds what shows in mirrors, through glass and in haze.{#if view.picture?.live} Until that has little noise left, and while the camera moves, the picture leans on the light stored on the surfaces, which has no grain but coarse shadows and shows glossy surfaces matt.{/if} Readings, figures and the CSV always come from the traced light. Sensors do not show.</p>
+                    <p class="group-caption">Light traced to a pinhole: each emission point and each diffuse or glossy hit with a clear line to the camera adds its light to the pixel it falls in, and a pass from the camera adds what shows in mirrors, through glass and in haze.{#if view.picture?.live} Until that has little noise left, and while the camera moves, the picture leans on the light stored on the surfaces, which has no grain but coarse shadows and shows glossy surfaces matt.{/if} Readings, figures and the CSV always come from the traced light, before the denoiser. Sensors do not show.</p>
                 </details>
             </section>
         {:else}

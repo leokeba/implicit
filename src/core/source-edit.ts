@@ -364,7 +364,7 @@ function unwrapParentheses(expression: ts.Expression): ts.Expression {
 }
 
 /** `1.5`, `-0.25` or `+2`. */
-function isNumberLiteral(expression: ts.Expression): boolean {
+export function isNumberLiteral(expression: ts.Expression): boolean {
     if (ts.isNumericLiteral(expression)) {
         return true;
     }

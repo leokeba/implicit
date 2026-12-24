@@ -233,6 +233,17 @@ async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promis
             return readSceneBundle(sceneId, sceneDir);
         },
 
+        async saveStudyFile(studyId, fileName, source) {
+            if (!SCENE_ID_PATTERN.test(studyId) || !STUDY_FILE_PATTERN.test(fileName)) {
+                throw new Error(`Unsafe study path: ${studyId}/${fileName}`);
+            }
+            const studiesDir = await getSubdirectory(root, STUDIES_DIR_NAME, true);
+            if (!studiesDir) {
+                throw new Error(`Could not create ${root.name}/${STUDIES_DIR_NAME}.`);
+            }
+            await writeFile(await studiesDir.getDirectoryHandle(studyId, { create: true }), fileName, source);
+        },
+
         async removeScene(sceneId) {
             if (!SCENE_ID_PATTERN.test(sceneId)) {
                 throw new Error(`Unsafe scene id: ${sceneId}`);

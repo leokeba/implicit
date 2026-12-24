@@ -7,6 +7,7 @@ import type { WorkspaceBackend, WorkspaceContents } from './workspace-backend';
 
 const WORKSPACE_ENDPOINT = '/__implicit_api/workspace';
 const SCENE_ENDPOINT = '/__implicit_api/scenes';
+const STUDY_ENDPOINT = '/__implicit_api/studies';
 const POSTPROCESS_ENDPOINT = '/__implicit_api/postprocess-scripts';
 
 interface WorkspaceApiFile {
@@ -45,6 +46,7 @@ export async function probeDevServerBackend(): Promise<WorkspaceBackend | null> 
             return next ? normalizeWorkspace(next) : null;
         },
         saveSceneFile,
+        saveStudyFile,
         removeScene,
         savePostprocessDocument,
     };
@@ -104,22 +106,29 @@ function normalizeFiles(value: unknown): Array<{ fileName: string; source: strin
     ));
 }
 
-async function saveSceneFile(sceneId: string, fileName: string, source: string): Promise<SceneBundle> {
+async function putFolderFile(endpoint: string, id: string, fileName: string, source: string, action: string): Promise<Response> {
     const response = await fetch(
-        `${SCENE_ENDPOINT}/${encodeURIComponent(sceneId)}/${encodeURIComponent(fileName)}`,
+        `${endpoint}/${encodeURIComponent(id)}/${encodeURIComponent(fileName)}`,
         {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ source }),
         }
     );
-
     if (!response.ok) {
-        throw new Error(await readErrorPayload(response, 'Scene save'));
+        throw new Error(await readErrorPayload(response, action));
     }
+    return response;
+}
 
-    const payload = (await response.json()) as { scene?: unknown };
-    const bundle = normalizeSceneBundle(payload.scene);
+async function saveStudyFile(studyId: string, fileName: string, source: string): Promise<void> {
+    await putFolderFile(STUDY_ENDPOINT, studyId, fileName, source, 'Study save');
+}
+
+async function saveSceneFile(sceneId: string, fileName: string, source: string): Promise<SceneBundle> {
+    const response = await putFolderFile(SCENE_ENDPOINT, sceneId, fileName, source, 'Scene save');
+    const payload = (await response.json()) as { bundle?: unknown };
+    const bundle = normalizeSceneBundle(payload.bundle);
     if (!bundle) {
         throw new Error('Scene save returned an invalid payload.');
     }

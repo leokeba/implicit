@@ -7,6 +7,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 const WORKSPACE_API = '/__implicit_api/workspace';
 const SCENE_API_PREFIX = '/__implicit_api/scenes';
+const STUDY_API_PREFIX = '/__implicit_api/studies';
 const POSTPROCESS_API_PREFIX = '/__implicit_api/postprocess-scripts';
 const SCENE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/i;
 const SCENE_FILE_PATTERN = /^[a-z0-9][a-z0-9 _.()-]*\.(glsl|ts|js)$/i;
@@ -35,9 +36,8 @@ interface WorkspaceApiFile {
 
 /**
  * The folder the in-app editors read and write: scenes/, postprocess-scripts/,
- * printers/, filaments/ and studies/ under one root (studies are read-only
- * here: they are edited outside the app). IMPLICIT_WORKSPACE (env or
- * .env.local) points it at a private designs checkout; unset, it is this
+ * printers/, filaments/ and studies/ under one root. IMPLICIT_WORKSPACE (env
+ * or .env.local) points it at a private designs checkout; unset, it is this
  * repo's src/, i.e. the bundled defaults themselves.
  */
 interface WorkspaceRoot {
@@ -100,8 +100,9 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
     const url = new URL(requestUrl, 'http://localhost');
     const isWorkspaceRequest = url.pathname === WORKSPACE_API;
     const isSceneRequest = url.pathname.startsWith(`${SCENE_API_PREFIX}/`);
+    const isStudyRequest = url.pathname.startsWith(`${STUDY_API_PREFIX}/`);
     const isPostprocessRequest = url.pathname.startsWith(`${POSTPROCESS_API_PREFIX}/`);
-    if (!isWorkspaceRequest && !isSceneRequest && !isPostprocessRequest) {
+    if (!isWorkspaceRequest && !isSceneRequest && !isStudyRequest && !isPostprocessRequest) {
       next();
       return;
     }
@@ -119,27 +120,29 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
         return;
       }
 
-      if (isSceneRequest && req.method === 'PUT') {
+      if ((isSceneRequest || isStudyRequest) && req.method === 'PUT') {
+        const { prefix, directory, pattern } = isSceneRequest
+          ? { prefix: SCENE_API_PREFIX, directory: scenesDirectory, pattern: SCENE_FILE_PATTERN }
+          : { prefix: STUDY_API_PREFIX, directory: studiesDirectory, pattern: STUDY_FILE_PATTERN };
         const segments = url.pathname
-          .slice(`${SCENE_API_PREFIX}/`.length)
+          .slice(`${prefix}/`.length)
           .split('/')
           .map((segment) => decodeURIComponent(segment));
-        const [sceneId, fileName] = segments;
-        if (segments.length !== 2 || !isSafeSceneId(sceneId) || !isSafeFileName(fileName, SCENE_FILE_PATTERN)) {
-          sendJson(res, 400, { error: 'Expected /scenes/<sceneId>/<fileName> with safe names.' });
+        const [id, fileName] = segments;
+        if (segments.length !== 2 || !isSafeSceneId(id) || !isSafeFileName(fileName, pattern)) {
+          sendJson(res, 400, { error: `Expected ${prefix}/<id>/<fileName> with safe names.` });
           return;
         }
 
         const source = readSourcePayload(await readJsonBody(req));
         if (source === null) {
-          sendJson(res, 400, { error: 'Scene source is required.' });
+          sendJson(res, 400, { error: 'A source is required.' });
           return;
         }
 
-        const sceneDirectory = path.join(scenesDirectory, sceneId);
-        await fs.mkdir(sceneDirectory, { recursive: true });
-        await fs.writeFile(path.join(sceneDirectory, fileName), source, 'utf8');
-        sendJson(res, 200, { scene: await readFolderBundle(scenesDirectory, sceneId, SCENE_FILE_PATTERN) });
+        await fs.mkdir(path.join(directory, id), { recursive: true });
+        await fs.writeFile(path.join(directory, id, fileName), source, 'utf8');
+        sendJson(res, 200, { bundle: await readFolderBundle(directory, id, pattern) });
         return;
       }
 

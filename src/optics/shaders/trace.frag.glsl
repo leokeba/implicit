@@ -174,6 +174,9 @@ uniform ivec2 uOptCameraSize;                 // pixels
 // surfaces' light too.
 uniform int uOptLivePass;
 uniform int uOptLiveView;
+// 1 while a camera pass draws what each pixel sees, for the denoiser.
+uniform int uOptGuidePass;
+uniform float uOptCameraTarget;               // distance to the point the camera looks at, mm
 
 // The irradiance grids (see "The irradiance grids"), one per body with a
 // diffuse surface (uOptIrrGridA and B below), their patches one after the
@@ -2268,6 +2271,39 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
     return sum;
 }
 
+// What a pixel sees, through mirrors but not glass: the surface's normal and
+// how far its tangent plane lies from the camera's target, in distances to
+// that target (the same all over a flat wall). An emitter has no normal and
+// an offset of its own; nothing is all zeros.
+vec4 optGuideSample(vec2 pixel) {
+    vec2 s = (pixel + vec2(optRandom(), optRandom())) / vec2(uOptCameraSize) * 2.0 - 1.0;
+    vec3 rd = normalize(uOptCameraForward + uOptCameraRight * (s.x * uOptCameraTan.x) + uOptCameraUp * (s.y * uOptCameraTan.y));
+    vec3 ro = uOptCameraPos;
+    vec3 origin = uOptCameraPos + uOptCameraForward * uOptCameraTarget;
+    for (int bounce = 0; bounce < 4; bounce++) {
+        int emitter;
+        float tEmitter = optNearestEmitter(ro, rd, emitter);
+        float tLimit = min(tEmitter, optWorldExit(ro, rd));
+#if OPT_BODY_COUNT > 0
+        int body = -1;
+        float tBody = optTraceBodies(ro, rd, tLimit, body);
+        if (tBody >= 0.0 && tBody < tLimit) {
+            vec3 p = ro + rd * tBody;
+            vec3 n = optBodyNormal(body, p);
+            n = dot(n, rd) > 0.0 ? -n : n;
+            if (uOptMaterial[optSurfaceMaterial(body, p)] == 2) {
+                rd = reflect(rd, n);
+                ro = p + n * optSurfaceOffset(body);
+                continue;
+            }
+            return vec4(n, dot(n, p - origin) / uOptCameraTarget);
+        }
+#endif
+        return emitter >= 0 && tEmitter <= tLimit ? vec4(vec3(0.0), 10.0 * float(emitter + 1)) : vec4(0.0);
+    }
+    return vec4(0.0);
+}
+
 // --- One photon ------------------------------------------------------------------
 
 void main() {
@@ -2289,6 +2325,10 @@ void main() {
 #endif
     if (uOptCameraPass == 1) {
         optState = optPcg(uint(uOptSeed) ^ optPcg(uint(uOptCameraPassIndex) ^ optPcg(uint(texel.y * uOptCameraSize.x + texel.x) + 0x85ebca6bu)));
+        if (uOptGuidePass == 1) {
+            outStateA = optGuideSample(vec2(texel));
+            return;
+        }
         float gridVariance;
         vec3 xyz = optCameraSample(vec2(texel), gridVariance);
         outStateA = vec4(xyz, 1.0);

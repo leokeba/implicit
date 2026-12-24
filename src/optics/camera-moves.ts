@@ -10,6 +10,18 @@ import type { CameraSensorSpec } from './world/types';
 /** How close to straight up or down an orbit goes, radians. */
 const PITCH_LIMIT = 1.5;
 
+/** A camera as camera({...}) takes it. */
+export interface CameraView {
+    position: Vec3;
+    target: Vec3;
+    up: Vec3;
+    fovDeg: number;
+}
+
+export function cameraView(camera: CameraSensorSpec): CameraView {
+    return { position: camera.position, target: target(camera), up: camera.up, fovDeg: camera.fovDeg };
+}
+
 function target(camera: CameraSensorSpec): Vec3 {
     return [0, 1, 2].map((axis) => camera.position[axis] + camera.forward[axis] * camera.distanceMm) as Vec3;
 }

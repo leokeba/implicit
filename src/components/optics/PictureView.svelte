@@ -1,4 +1,6 @@
 <script lang="ts">
+    import { tick } from 'svelte';
+    import type { CameraView } from '../../optics/camera-moves';
     import { fitPicture, type LightSession, type LightSessionState } from '../../optics/light-session';
     import { downloadBlob } from '../../ui/file-export';
     import { formatNits } from './format';
@@ -8,7 +10,11 @@
      * overlay canvas underneath; this layer moves the camera, reads pixels
      * and holds the display controls.
      */
-    let { session }: { session: LightSession } = $props();
+    let { session, saveCamera }: {
+        session: LightSession;
+        /** Writes a camera into the study's source; null while nothing can be saved. */
+        saveCamera: ((studyId: string, from: CameraView, to: CameraView) => Promise<{ ok: boolean; message: string; code: string | null }>) | null;
+    } = $props();
 
     let view = $state<LightSessionState | null>(null);
     $effect(() => session.subscribe((next) => {
@@ -36,10 +42,14 @@
     let hover = $state<Pixel | null>(null);
     let pins = $state<Pixel[]>([]);
 
-    // Pins mark pixels, not places: they go when the camera moves or the study changes.
+    let saveResult = $state<{ ok: boolean; message: string; code: string | null } | null>(null);
+
+    // Pins mark pixels, not places: they go when the camera moves or the study
+    // changes, and so does what the last save said.
     function dropPins(): void {
         pins = [];
         hover = null;
+        saveResult = null;
     }
     let pinnedFor = '';
     $effect(() => {
@@ -209,6 +219,34 @@
         move();
     }
 
+    let saving = $state(false);
+    let copied = $state(false);
+
+    async function saveToStudy(): Promise<void> {
+        const request = session.cameraToSave();
+        if (!request || !saveCamera || saving) {
+            return;
+        }
+        saving = true;
+        saveResult = null;
+        copied = false;
+        const result = await saveCamera(request.studyId, request.from, request.to);
+        saving = false;
+        if (result.ok) {
+            // The study now places its camera here (rounded).
+            moveCamera(() => session.resetPictureCamera());
+        }
+        await tick();
+        saveResult = result;
+    }
+
+    async function copyCode(): Promise<void> {
+        if (saveResult?.code) {
+            await navigator.clipboard.writeText(saveResult.code);
+            copied = true;
+        }
+    }
+
     function savePng(): void {
         const shot = session.exportPicture();
         const canvas = document.createElement('canvas');
@@ -258,28 +296,49 @@
                 {#if dark}
                     <p class="picture-note">No light reaches the camera: the surfaces in view absorb it all, or face away. A diffuse or translucent material would show.</p>
                 {/if}
-                <div class="picture-bar" role="toolbar" aria-label="Picture">
-                    <label class="picture-slider" title="Stops above or below the exposure that shows the picture's 99th percentile ({formatNits(picture.whiteNits)}) as white">
-                        <span>Exposure</span>
-                        <input type="range" min="-6" max="6" step="0.5" value={view.exposureEv} oninput={(event) => session.setExposure(Number(event.currentTarget.value))} ondblclick={() => session.setExposure(0)} />
-                        <output>{view.exposureEv >= 0 ? '+' : ''}{view.exposureEv} EV</output>
-                    </label>
-                    <label class="picture-slider" title="The camera's vertical field of view">
-                        <span>Lens</span>
-                        <input type="range" min="10" max="100" step="1" value={picture.fovDeg} disabled={batchRunning} oninput={(event) => { const fov = Number(event.currentTarget.value); moveCamera(() => session.setPictureFov(fov)); }} />
-                        <output>{Math.round(picture.fovDeg)}°</output>
-                    </label>
-                    <div class="segmented" role="group" aria-label="White balance">
-                        <button type="button" aria-pressed={view.whiteBalance === 'source'} onclick={() => session.setWhiteBalance('source')} title="White balance: the emitted light, all sources mixed, shows as white">Balanced</button>
-                        <button type="button" aria-pressed={view.whiteBalance === 'none'} onclick={() => session.setWhiteBalance('none')} title="No white balance: warm sources look warm">Daylight</button>
+                <div class="picture-dock">
+                    {#if saveResult}
+                        <div class="picture-saved" class:is-error={!saveResult.ok} role="status">
+                            <p>{saveResult.message}</p>
+                            {#if saveResult.code}
+                                <code>{saveResult.code}</code>
+                                <button class="action-button action-button-secondary" type="button" onclick={copyCode}>{copied ? 'Copied' : 'Copy camera'}</button>
+                            {/if}
+                            <button class="action-button action-button-secondary" type="button" onclick={() => { saveResult = null; }}>Close</button>
+                        </div>
+                    {/if}
+                    <div class="picture-bar" role="toolbar" aria-label="Picture">
+                        <label class="picture-slider" title="Stops above or below the exposure that shows the picture's 99th percentile ({formatNits(picture.whiteNits)}) as white">
+                            <span>Exposure</span>
+                            <input type="range" min="-6" max="6" step="0.5" value={view.exposureEv} oninput={(event) => session.setExposure(Number(event.currentTarget.value))} ondblclick={() => session.setExposure(0)} />
+                            <output>{view.exposureEv >= 0 ? '+' : ''}{view.exposureEv} EV</output>
+                        </label>
+                        <label class="picture-slider" title="The camera's vertical field of view">
+                            <span>Lens</span>
+                            <input type="range" min="10" max="100" step="1" value={picture.fovDeg} disabled={batchRunning} oninput={(event) => { const fov = Number(event.currentTarget.value); moveCamera(() => session.setPictureFov(fov)); }} />
+                            <output>{Math.round(picture.fovDeg)}°</output>
+                        </label>
+                        <div class="segmented" role="group" aria-label="White balance">
+                            <button type="button" aria-pressed={view.whiteBalance === 'source'} onclick={() => session.setWhiteBalance('source')} title="White balance: the emitted light, all sources mixed, shows as white">Balanced</button>
+                            <button type="button" aria-pressed={view.whiteBalance === 'none'} onclick={() => session.setWhiteBalance('none')} title="No white balance: warm sources look warm">Daylight</button>
+                        </div>
+                        <div class="segmented" role="group" aria-label="Highlights">
+                            <button type="button" aria-pressed={view.shoulder} onclick={() => session.setShoulder(true)} title="Highlights roll off softly, up to 4 EV past white">Soft</button>
+                            <button type="button" aria-pressed={!view.shoulder} onclick={() => session.setShoulder(false)} title="Highlights clip at white">Clip</button>
+                        </div>
+                        <div class="segmented" role="group" aria-label="Resolution">
+                            <button type="button" aria-pressed={!view.fullPicture} disabled={batchRunning} onclick={() => session.setFullPicture(false)} title="The study's own resolution. The run starts again">Draft</button>
+                            <button type="button" aria-pressed={view.fullPicture} disabled={batchRunning} onclick={() => session.setFullPicture(true)} title="As fine as 1440 pixels allow, in whole multiples of the study's resolution; slower to clear up. The run starts again">Full</button>
+                        </div>
+                        <div class="segmented" role="group" aria-label="Noise">
+                            <button type="button" aria-pressed={view.denoise} onclick={() => session.setDenoise(true)} title="Smooths the traced light's noise in the picture as shown. Readings, figures and the CSV keep the raw values">Denoised</button>
+                            <button type="button" aria-pressed={!view.denoise} onclick={() => session.setDenoise(false)} title="The traced light as it is">Raw</button>
+                        </div>
+                        <button class="action-button action-button-secondary" type="button" disabled={batchRunning} onclick={() => moveCamera(() => session.pictureFromViewport())} title="Look from where the model viewport does">Match model view</button>
+                        <button class="action-button action-button-secondary" type="button" disabled={batchRunning || !picture.moved} onclick={() => moveCamera(() => session.resetPictureCamera())} title="Back to where the study puts its camera">Study camera</button>
+                        <button class="action-button action-button-secondary" type="button" disabled={batchRunning || saving || !saveCamera || !(picture.moved || picture.given)} onclick={saveToStudy} title={saveCamera ? 'Write this camera into the study\'s study.ts' : 'Run the dev server or connect a project folder to save'}>Save to study</button>
+                        <button class="action-button action-button-secondary" type="button" onclick={savePng} title="The picture as shown">PNG</button>
                     </div>
-                    <div class="segmented" role="group" aria-label="Highlights">
-                        <button type="button" aria-pressed={view.shoulder} onclick={() => session.setShoulder(true)} title="Highlights roll off softly, up to 4 EV past white">Soft</button>
-                        <button type="button" aria-pressed={!view.shoulder} onclick={() => session.setShoulder(false)} title="Highlights clip at white">Clip</button>
-                    </div>
-                    <button class="action-button action-button-secondary" type="button" disabled={batchRunning} onclick={() => moveCamera(() => session.pictureFromViewport())} title="Look from where the model viewport does">Match model view</button>
-                    <button class="action-button action-button-secondary" type="button" disabled={batchRunning || !picture.moved} onclick={() => moveCamera(() => session.resetPictureCamera())} title="Back to where the study puts its camera">Study camera</button>
-                    <button class="action-button action-button-secondary" type="button" onclick={savePng} title="The picture as shown">PNG</button>
                 </div>
             {:else}
                 <p class="picture-empty">{view.status === 'error' ? 'The study cannot run; see the Light panel.' : view.status === 'compiling' || view.status === 'starting' ? 'Preparing the picture…' : 'No picture: this study has no camera, or no room for one next to its slices.'}</p>
