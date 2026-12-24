@@ -382,11 +382,17 @@ export function sensorBinGrid(sensor: SensorSpec): [number, number] {
 /** Events one trace pass can write per photon, at most (trace.frag.glsl OPT_EVENT_OUTPUTS). */
 export const MAX_EVENT_OUTPUTS = 5;
 
+/** Whether a surface sends light back diffusely: what an irradiance grid stores (Lambert, a thin sheet's diffuse faces). */
+export function isDiffuseSurface(surface: SurfaceMaterial): boolean {
+    return surface.kind === 'lambert'
+        || (surface.kind === 'thinSheet' && (spectralPeak(surface.reflectance) > 0 || spectralPeak(surface.transmittance) * surface.diffusion > 0));
+}
+
 /**
- * Whether the camera pass needs the irradiance grid (trace.frag.glsl, "The
- * irradiance grid"): a camera, a surface it sees through or in (a mirror, a
+ * Whether the camera pass needs the irradiance grids (trace.frag.glsl, "The
+ * irradiance grids"): a camera, a surface it sees through or in (a mirror, a
  * dielectric, a thin sheet's clear share), and a diffuse surface it can see
- * that way (Lambert, a thin sheet's diffuse faces).
+ * that way.
  */
 export function irradianceGridNeeded(world: Pick<LightWorld, 'bodies' | 'sensors'>): boolean {
     if (!world.sensors.some((sensor) => sensor.kind === 'camera')) {
@@ -396,12 +402,10 @@ export function irradianceGridNeeded(world: Pick<LightWorld, 'bodies' | 'sensors
     const specular = surfaces.some((surface) => surface.kind === 'mirror'
         || surface.kind === 'dielectric'
         || (surface.kind === 'thinSheet' && spectralPeak(surface.transmittance) * (1 - surface.diffusion) > 0));
-    const diffuse = surfaces.some((surface) => surface.kind === 'lambert'
-        || (surface.kind === 'thinSheet' && (spectralPeak(surface.reflectance) > 0 || spectralPeak(surface.transmittance) * surface.diffusion > 0)));
-    return specular && diffuse;
+    return specular && surfaces.some(isDiffuseSurface);
 }
 
-/** Event outputs one trace pass needs: one per slice, two with a camera, one for the irradiance grid, one terminal. */
+/** Event outputs one trace pass needs: one per slice, two with a camera, one for the irradiance grids, one terminal. */
 export function eventOutputsNeeded(world: Pick<LightWorld, 'bodies' | 'sensors'>): number {
     const slices = world.sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
     const cameras = world.sensors.filter((sensor) => sensor.kind === 'camera').length;

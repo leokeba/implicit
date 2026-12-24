@@ -170,13 +170,10 @@ uniform int uOptCameraPass;
 uniform int uOptCameraPassIndex;              // keys the pass's random numbers
 uniform ivec2 uOptCameraSize;                 // pixels
 
-// The irradiance grid (see "The irradiance grid"): cubic cells over the
-// bodies' box, six patches each (the dominant axis of a face's normal and
-// its sign), then OPT_IRR_COUNTERS counters of ended photons.
+// The irradiance grids (see "The irradiance grids"), one per body with a
+// diffuse surface (uOptIrrGridA and B below), their patches one after the
+// other, then OPT_IRR_COUNTERS counters of ended photons.
 uniform int uOptIrrOn;
-uniform vec3 uOptIrrOrigin;
-uniform float uOptIrrCell;                    // mm
-uniform ivec3 uOptIrrDims;
 uniform int uOptIrrPatches;
 uniform sampler2D uOptIrrTally;               // (ΣwX, ΣwY, ΣwZ, Σ(wY)²) per patch
 
@@ -222,6 +219,10 @@ uniform int uOptTransmissive;                      // bodies with a dielectric s
 // (minY, band height), and per band (1 / L, cap below, cap above, 0).
 uniform vec2 uOptStepBandRange[OPT_BODY_COUNT];
 uniform vec4 uOptStepBands[OPT_BODY_COUNT * STEP_BAND_COUNT];
+// Each body's irradiance grid: (origin, cell edge), world mm, and (cells per
+// axis, first patch), no cells for a body without a diffuse surface.
+uniform vec4 uOptIrrGridA[OPT_BODY_COUNT];
+uniform ivec4 uOptIrrGridB[OPT_BODY_COUNT];
 uniform vec3 uOptBodiesMin;                        // world mm, all bodies
 uniform vec3 uOptBodiesMax;
 #endif
@@ -1781,10 +1782,14 @@ void optCameraFromSheet(int body, int material, vec3 exit, vec3 nOut) {
 }
 #endif
 
-// --- The irradiance grid -------------------------------------------------------
+#if OPT_BODY_COUNT > 0
+// --- The irradiance grids ------------------------------------------------------
 // What the camera pass needs to see a diffuse surface through a mirror, a
 // dielectric or a clear sheet: the light it sends back, which only the
-// photons know. Each photon hitting a Lambert surface adds its flux times
+// photons know. Each body with a diffuse surface has a grid of cubic cells
+// over its own box, six patches a cell (the dominant axis of a face's normal
+// and its sign), so a small fixture keeps fine cells in a wide room and no
+// two bodies share a patch. Each photon hitting a Lambert surface adds its flux times
 // ρ(λ) / ρ̄ (an OPT_EVENT_GRID event, splatted into uOptIrrTally) to the
 // patch of its cell and normal bin, before its fate there is drawn; ρ̄ is the
 // material's scale (uOptReflectance), so a grey surface adds its flux as it
@@ -1801,26 +1806,28 @@ void optCameraFromSheet(int body, int material, vec3 exit, vec3 nOut) {
 // surface, so a face lying on a cell's boundary falls in one cell, the same
 // for photons and camera rays, and the area is that of the moved plane.
 
-// The patch of a face point (n towards the side its light comes from), -1
-// outside the grid; `cellMin` the cell's corner, `moved` the moved point.
-int optIrrPatch(vec3 p, vec3 n, out vec3 cellMin, out vec3 moved) {
-    moved = p - n * (0.1 * uOptIrrCell);
-    ivec3 c = ivec3(floor((moved - uOptIrrOrigin) / uOptIrrCell));
-    if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, uOptIrrDims))) {
+// The patch of a point on body i's face (n towards the side its light comes
+// from), -1 outside its grid; `cellMin` the cell's corner, `moved` the moved point.
+int optIrrPatch(int i, vec3 p, vec3 n, out vec3 cellMin, out vec3 moved) {
+    vec4 grid = uOptIrrGridA[i];
+    ivec4 cells = uOptIrrGridB[i];
+    moved = p - n * (0.1 * grid.w);
+    ivec3 c = ivec3(floor((moved - grid.xyz) / grid.w));
+    if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, cells.xyz))) {
         return -1;
     }
-    cellMin = uOptIrrOrigin + vec3(c) * uOptIrrCell;
+    cellMin = grid.xyz + vec3(c) * grid.w;
     vec3 a = abs(n);
     int axis = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
     int bin = axis * 2 + (n[axis] < 0.0 ? 1 : 0);
-    return ((c.z * uOptIrrDims.y + c.y) * uOptIrrDims.x + c.x) * 6 + bin;
+    return cells.w + ((c.z * cells.y + c.y) * cells.x + c.x) * 6 + bin;
 }
 
-// Adds to the patch of the face at p (n towards the side it is seen from).
-void optDepositIrradiance(vec3 p, vec3 n, vec4 weights) {
+// Adds to the patch of body i's face at p (n towards the side it is seen from).
+void optDepositIrradiance(int i, vec3 p, vec3 n, vec4 weights) {
     vec3 cellMin;
     vec3 moved;
-    int patchIndex = optIrrPatch(p, n, cellMin, moved);
+    int patchIndex = optIrrPatch(i, p, n, cellMin, moved);
     if (patchIndex >= 0) {
         optPushBin(uint(patchIndex), OPT_EVENT_GRID, -1, weights);
     }
@@ -1899,7 +1906,7 @@ vec4 optIrrFetch(int index) {
     return texelFetch(uOptIrrTally, ivec2(index % OPT_IRR_WIDTH, index / OPT_IRR_WIDTH), 0);
 }
 
-// The photons ended so far: the N the grid's sums are over.
+// The photons ended so far: the N the grids' sums are over.
 float optIrrPhotons() {
     float photons = 0.0;
     for (int i = 0; i < OPT_IRR_COUNTERS; i++) {
@@ -1908,18 +1915,19 @@ float optIrrPhotons() {
     return photons;
 }
 
-// The patch's flux per area on the face at p (n towards the side it is seen
+// The patch's flux per area on body i's face at p (n towards the side it is seen
 // from), CIE XYZ per watt of in-band flux per mm², and the variance of its Y.
-vec3 optIrradiance(vec3 p, vec3 n, float photons, out float varianceY) {
+vec3 optIrradiance(int i, vec3 p, vec3 n, float photons, out float varianceY) {
     varianceY = 0.0;
     vec3 cellMin;
     vec3 moved;
-    int patchIndex = optIrrPatch(p, n, cellMin, moved);
+    int patchIndex = optIrrPatch(i, p, n, cellMin, moved);
     if (patchIndex < 0 || photons <= 0.0) {
         return vec3(0.0);
     }
-    float area = optPlaneCellArea(cellMin, uOptIrrCell, moved, n);
-    if (area <= 1e-6 * uOptIrrCell * uOptIrrCell) {
+    float cell = uOptIrrGridA[i].w;
+    float area = optPlaneCellArea(cellMin, cell, moved, n);
+    if (area <= 1e-6 * cell * cell) {
         return vec3(0.0);
     }
     vec4 tally = optIrrFetch(patchIndex);
@@ -1928,15 +1936,14 @@ vec3 optIrradiance(vec3 p, vec3 n, float photons, out float varianceY) {
     return tally.xyz * scale;
 }
 
-#if OPT_BODY_COUNT > 0
 // The scale a thin sheet's patches are read with: R̄ + T̄ d.
 float optSheetScale(int slot) {
     return uOptReflectance[slot] + uOptTransmission[slot].x * uOptTransmission[slot].y;
 }
 
-// A photon on a thin sheet: what its near face at p (normal n) reflects, or
+// A photon on body i's thin sheet: what its near face at p (normal n) reflects, or
 // what its far face at `exit` lets out diffusely.
-void optDepositSheet(int slot, vec3 p, vec3 n, bool through, vec3 exit) {
+void optDepositSheet(int i, int slot, vec3 p, vec3 n, bool through, vec3 exit) {
     float scale = optSheetScale(slot);
     if (scale <= 0.0) {
         return;
@@ -1945,9 +1952,9 @@ void optDepositSheet(int slot, vec3 p, vec3 n, bool through, vec3 exit) {
     vec4 transmittance;
     optSurfaceSpectra(slot, reflectance, transmittance);
     if (optRandom() * scale < uOptReflectance[slot]) {
-        optDepositIrradiance(p, n, optWeights * reflectance / uOptReflectance[slot]);
+        optDepositIrradiance(i, p, n, optWeights * reflectance / uOptReflectance[slot]);
     } else if (through) {
-        optDepositIrradiance(exit, -n, optWeights * transmittance / uOptTransmission[slot].x);
+        optDepositIrradiance(i, exit, -n, optWeights * transmittance / uOptTransmission[slot].x);
     }
 }
 #endif
@@ -2069,21 +2076,25 @@ void optAddRadiance(vec4 radiance, inout vec3 sum) {
     sum += optColours * (optRayShare * optRayThroughput * radiance) * 0.25;
 }
 
-// Adds a diffuse face's light from the grid, times `scale` (its material's
+#if OPT_BODY_COUNT > 0
+// Adds a diffuse face's light from body i's grid, times `scale` (its material's
 // scale over π), through the ray's tint, to `sum` and `variance`.
-void optAddIrradiance(vec3 p, vec3 n, float photons, float scale, inout vec3 sum, inout float variance) {
+void optAddIrradiance(int i, vec3 p, vec3 n, float photons, float scale, inout vec3 sum, inout float variance) {
     float varianceY;
-    vec3 xyz = optIrradiance(p, n, photons, varianceY);
+    vec3 xyz = optIrradiance(i, p, n, photons, varianceY);
     vec3 tint = vec3(optRayGrey)
         + optColours * (optRayShare * (optRayThroughput - optRayGrey)) * 0.25 / max(uOptEmissionXyz, vec3(1e-30));
     sum += xyz * tint * scale;
     variance += varianceY * scale * scale * tint.y * tint.y;
 }
+#endif
 
 vec3 optCameraSample(vec2 pixel, out float gridVariance) {
     gridVariance = 0.0;
     vec3 sum = vec3(0.0);
+#if OPT_BODY_COUNT > 0
     float photons = uOptIrrOn == 1 ? optIrrPhotons() : 0.0;
+#endif
     optDrawWavelengths(optPickEmitter());
     optPrepareAir();
     vec2 s = (pixel + vec2(optRandom(), optRandom())) / vec2(uOptCameraSize) * 2.0 - 1.0;
@@ -2172,7 +2183,7 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
                 bool through = optSheetExit(body, p, n, exit);
                 vec2 transmission = uOptTransmission[slot];
                 if (specular > 0 && uOptIrrOn == 1) {
-                    optAddIrradiance(p, n, photons, optSheetScale(slot) / OPT_PI, sum, gridVariance);
+                    optAddIrradiance(body, p, n, photons, optSheetScale(slot) / OPT_PI, sum, gridVariance);
                 }
                 if (!through) {
                     return sum;
@@ -2184,7 +2195,7 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
                 if (material == 1 && specular > 0 && uOptIrrOn == 1) {
                     vec3 n = optBodyNormal(body, p);
                     n = dot(n, rd) > 0.0 ? -n : n;
-                    optAddIrradiance(p, n, photons, uOptReflectance[slot] / OPT_PI, sum, gridVariance);
+                    optAddIrradiance(body, p, n, photons, uOptReflectance[slot] / OPT_PI, sum, gridVariance);
                 }
                 return sum;
             }
@@ -2428,7 +2439,7 @@ void main() {
                 vec3 exit;
                 bool through = optSheetExit(body, p, n, exit);
                 if (gridEvent == 1) {
-                    optDepositSheet(slot, p, n, through, exit);
+                    optDepositSheet(body, slot, p, n, through, exit);
                 }
                 // The camera sees the face on its side: the near one by
                 // reflection, the far one by diffuse transmission.
@@ -2481,7 +2492,7 @@ void main() {
                 vec4 reflectance;
                 vec4 transmittance;
                 optSurfaceSpectra(slot, reflectance, transmittance);
-                optDepositIrradiance(p, n, uOptReflectance[slot] > 0.0 ? optWeights * reflectance / uOptReflectance[slot] : optWeights);
+                optDepositIrradiance(body, p, n, uOptReflectance[slot] > 0.0 ? optWeights * reflectance / uOptReflectance[slot] : optWeights);
             }
             if (cameraEvent == 1 && (material == 1 || material == 3)) {
                 optCameraFromSurface(body, slot, p, n, rd);

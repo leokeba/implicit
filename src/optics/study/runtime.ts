@@ -529,8 +529,7 @@ int region(vec3 p) {
  * outside or light let out through the top.
  *
  * A closed room keeps every photon until it is absorbed, so a farField()
- * sees nothing; the irradiance grid spreads over the room's box, so curved
- * surfaces seen in mirrors and through glass come out soft.
+ * sees nothing.
  */
 export function room(options: {
     sizeMm: Vec3;

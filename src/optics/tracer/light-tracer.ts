@@ -30,7 +30,7 @@ import { spectralBins, spectralScale, type SpectralValue } from '../spectra/mate
 import { BAND_BINS, BAND_MIN_NM, cieX, cieY, cieZ } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName, regionUniformName } from '../world/compose';
-import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, irradianceGridNeeded, MAX_BODIES, MAX_EMITTERS, MAX_EVENT_OUTPUTS, MAX_MATERIALS, sensorBinGrid, type EmitterSpec, type LightWorld, type MediumSpec, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
+import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, irradianceGridNeeded, isDiffuseSurface, MAX_BODIES, MAX_EMITTERS, MAX_EVENT_OUTPUTS, MAX_MATERIALS, sensorBinGrid, type EmitterSpec, type LightWorld, type MediumSpec, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -54,12 +54,17 @@ const SURFACE_CELL_WIDTH = 1024;
 const SHELL_EPS_CELLS = 0.2;
 
 /**
- * The irradiance grid (trace.frag.glsl, "The irradiance grid"): at most this
- * many patches (cells × 6 normal bins), in a target IRRADIANCE_WIDTH wide
- * (OPT_IRR_WIDTH), followed by IRRADIANCE_COUNTERS ended-photon counters
- * (OPT_IRR_COUNTERS). 2²¹ patches of RGBA32F are 32 MB.
+ * The irradiance grids (trace.frag.glsl, "The irradiance grids"), one per
+ * body with a diffuse surface: IRRADIANCE_CELLS_ACROSS cells along the
+ * longest side of its box, fewer when the grids together would pass
+ * IRRADIANCE_PATCHES patches (cells × 6 normal bins). Finer cells follow a
+ * curved surface better but catch fewer photons each. The patches sit in one
+ * target IRRADIANCE_WIDTH wide (OPT_IRR_WIDTH), followed by
+ * IRRADIANCE_COUNTERS ended-photon counters (OPT_IRR_COUNTERS). 2²² patches
+ * of RGBA32F are 64 MB.
  */
-const IRRADIANCE_PATCHES = 1 << 21;
+const IRRADIANCE_CELLS_ACROSS = 64;
+const IRRADIANCE_PATCHES = 1 << 22;
 const IRRADIANCE_WIDTH = 2048;
 const IRRADIANCE_COUNTERS = 64;
 
@@ -89,13 +94,40 @@ interface LocalGrid {
     offset: number;
 }
 
-/** The irradiance grid over the bodies' box: cubic cells, `dims` of them. */
-interface IrradianceLayout {
+/** A body's irradiance grid: cubic cells, `dims` of them, their patches from `offset` on. */
+interface IrradianceGrid {
     origin: Vec3;
     cell: number;
     dims: [number, number, number];
+    offset: number;
+}
+
+/** Per body, its irradiance grid, or null without a diffuse surface. */
+interface IrradianceLayout {
+    grids: Array<IrradianceGrid | null>;
     patches: number;
     rows: number;
+}
+
+/** The bodies' irradiance grids with cells `growth` times their finest. */
+function irradianceLayout(bodies: TraceBody[], growth: number): IrradianceLayout {
+    let patches = 0;
+    const grids = bodies.map((body): IrradianceGrid | null => {
+        if (!body.materials.some(isDiffuseSurface)) {
+            return null;
+        }
+        const { min, max } = body.worldBounds;
+        const extent = [0, 1, 2].map((axis) => max[axis] - min[axis]);
+        const cell = (growth * Math.max(1e-3, ...extent)) / IRRADIANCE_CELLS_ACROSS;
+        // Points move a tenth of a cell into the surface before their cell is
+        // chosen: a margin of twice that keeps those of a thin body inside.
+        const margin = 0.2 * cell;
+        const dims = extent.map((length) => Math.ceil((length + 2 * margin) / cell)) as [number, number, number];
+        const grid = { origin: min.map((value) => value - margin) as Vec3, cell, dims, offset: patches };
+        patches += dims[0] * dims[1] * dims[2] * 6;
+        return grid;
+    });
+    return { grids, patches, rows: Math.ceil((patches + IRRADIANCE_COUNTERS) / IRRADIANCE_WIDTH) };
 }
 
 /** An emissive body's grid and where its cells sit in the cell list. */
@@ -194,7 +226,7 @@ export class LightTracer {
      */
     private cameraSums: { targets: [FloatTarget, FloatTarget]; fbo: WebGLFramebuffer } | null = null;
     /**
-     * The irradiance grid's sums, kept for the whole run (cleared with the
+     * The irradiance grids' sums, kept for the whole run (cleared with the
      * photons, not at folds: the camera pass reads them on the GPU), and the
      * layout they were made for; null when the world needs no grid.
      */
@@ -453,7 +485,7 @@ export class LightTracer {
 
     // --- Trace and splat -------------------------------------------------------
 
-    /** Ends every slot's photon and zeroes its launches and the irradiance grid: a new run starts from photon 0. */
+    /** Ends every slot's photon and zeroes its launches and the irradiance grids: a new run starts from photon 0. */
     public resetPhotons(): void {
         const gl = this.gl;
         const ended = new Float32Array([-1, 0, 0, 0]);
@@ -608,34 +640,21 @@ export class LightTracer {
     }
 
     /**
-     * Sizes the irradiance grid for this frame's world: cubic cells over the
-     * bodies' box, as many as IRRADIANCE_PATCHES allows. (Re)allocates and
-     * clears it when the layout changes; null, and released, when the world
-     * needs no grid.
+     * Sizes the irradiance grids for this frame's world. (Re)allocates and
+     * clears their target when the layout changes; null, and released, when
+     * the world needs none.
      */
     private prepareIrradiance(frame: TraceFrame): { layout: IrradianceLayout; target: FloatTarget; fbo: WebGLFramebuffer } | null {
         const gl = this.gl;
-        const bounds = frame.bodiesBounds;
-        if (!bounds || !irradianceGridNeeded(frame.world)) {
+        if (!irradianceGridNeeded(frame.world)) {
             this.releaseIrradiance();
             return null;
         }
-        const extent = [0, 1, 2].map((axis) => Math.max(1e-3, bounds.max[axis] - bounds.min[axis]));
-        const cells = Math.floor(IRRADIANCE_PATCHES / 6);
-        let cell = Math.cbrt((extent[0] * extent[1] * extent[2]) / cells);
-        let dims = extent.map((length) => Math.max(1, Math.ceil(length / cell))) as [number, number, number];
-        while (dims[0] * dims[1] * dims[2] > cells) {
-            cell *= 1.02;
-            dims = extent.map((length) => Math.max(1, Math.ceil(length / cell))) as [number, number, number];
+        // Every body's cells grow by the same factor until all fit the budget.
+        let layout = irradianceLayout(frame.bodies, 1);
+        for (let growth = 1.02; layout.patches > IRRADIANCE_PATCHES; growth *= 1.02) {
+            layout = irradianceLayout(frame.bodies, growth);
         }
-        const patches = dims[0] * dims[1] * dims[2] * 6;
-        const layout: IrradianceLayout = {
-            origin: [...bounds.min],
-            cell,
-            dims,
-            patches,
-            rows: Math.ceil((patches + IRRADIANCE_COUNTERS) / IRRADIANCE_WIDTH),
-        };
         if (this.irradiance && JSON.stringify(this.irradiance.layout) === JSON.stringify(layout)) {
             return this.irradiance;
         }
@@ -706,23 +725,14 @@ export class LightTracer {
         this.gl.bindTexture(this.gl.TEXTURE_2D, this.localBoundsTexture);
         this.gl.activeTexture(this.gl.TEXTURE0);
 
-        // The irradiance grid, read by the camera pass on its own unit.
+        // The irradiance grids, read by the camera pass on their own unit.
         const irradiance = this.irradiance;
         uniforms.set1i('uOptIrrOn', irradiance ? 1 : 0);
         uniforms.set1i('uOptIrrTally', TRACE_IRRADIANCE_UNIT);
         this.gl.activeTexture(this.gl.TEXTURE0 + TRACE_IRRADIANCE_UNIT);
         this.gl.bindTexture(this.gl.TEXTURE_2D, irradiance?.target.texture ?? null);
         this.gl.activeTexture(this.gl.TEXTURE0);
-        if (irradiance) {
-            const { layout } = irradiance;
-            uniforms.set3f('uOptIrrOrigin', ...layout.origin);
-            uniforms.set1f('uOptIrrCell', layout.cell);
-            const dims = uniforms.location('uOptIrrDims');
-            if (dims !== null) {
-                this.gl.uniform3i(dims, ...layout.dims);
-            }
-            uniforms.set1i('uOptIrrPatches', layout.patches);
-        }
+        uniforms.set1i('uOptIrrPatches', irradiance?.layout.patches ?? 0);
         uniforms.set1i('uOptEmitterCount', emitters.length);
         const { portal } = trace;
         uniforms.set4f('uOptPortal', portal?.center[0] ?? 0, portal?.center[1] ?? 0, portal?.center[2] ?? 0, portal?.radiusMm ?? 0);
@@ -815,6 +825,12 @@ export class LightTracer {
             const grid = this.localGrids[index] ?? null;
             uniforms.set4f(at('uOptLocalGridA'), grid?.origin[0] ?? 0, grid?.origin[1] ?? 0, grid?.origin[2] ?? 0, grid?.cell ?? 1);
             uniforms.set4f(at('uOptLocalGridB'), grid?.dims[0] ?? 0, grid?.dims[1] ?? 0, grid?.dims[2] ?? 0, grid ? grid.offset : -1);
+            const irradianceGrid = irradiance?.layout.grids[index] ?? null;
+            uniforms.set4f(at('uOptIrrGridA'), ...(irradianceGrid?.origin ?? [0, 0, 0] as Vec3), irradianceGrid?.cell ?? 1);
+            const irradianceCells = uniforms.location(at('uOptIrrGridB'));
+            if (irradianceCells !== null) {
+                this.gl.uniform4i(irradianceCells, ...(irradianceGrid?.dims ?? [0, 0, 0] as [number, number, number]), irradianceGrid?.offset ?? 0);
+            }
             const interior = bodyInterior(body.material);
             const cauchy = interior ? cauchyCoefficients(interior.ior, interior.abbe) : { a: 0, b: 0 };
             uniforms.set2f(at('uOptBodyCauchy'), cauchy.a, cauchy.b);
