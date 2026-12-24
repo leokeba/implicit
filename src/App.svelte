@@ -660,8 +660,13 @@
             onToolpathLayerRange={print.setToolpathLayerRange}
             onToggleToolpathTravels={(visible) => studio.setToolpathTravelsVisible(visible)}
             onToggleToolpathAutoScale={print.setToolpathAutoScale}
-            shapeHandles={shape.handleProps}
-        />
+            shapeHandles={lightSession && $lightSession?.pictureOpen ? null : shape.handleProps}
+        >
+            {#if workbench === 'light' && lightMode && lightSession}
+                {@const PictureView = lightMode.PictureView}
+                <PictureView session={lightSession} />
+            {/if}
+        </ViewportPanel>
 
         {#if showSidePanel}
             {#if layoutMode !== 'narrow'}

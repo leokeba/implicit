@@ -1019,6 +1019,7 @@ export function camera(options: { id?: string; position: Vec3; target: Vec3; up?
         forward,
         right,
         up: cross(forward, right),
+        distanceMm: Math.hypot(...[0, 1, 2].map((axis) => options.target[axis] - options.position[axis])),
         fovDeg: options.fovDeg ?? 40,
         resolution: [Math.round(resolution[0]), Math.round(resolution[1])],
     };
@@ -1364,7 +1365,7 @@ export function normalizeStudyWorld(input: unknown): LightWorld {
         }
     }
     const sensors = normalizeSensors(world.sensors);
-    if (eventOutputsNeeded({ bodies, sensors }) > MAX_EVENT_OUTPUTS) {
+    if (eventOutputsNeeded({ bodies, sensors, liveView: false }) > MAX_EVENT_OUTPUTS) {
         throw new Error(`A camera that sees diffuse surfaces through mirrors, glass or clear sheets also needs room for its irradiance grid: with it, a world holds at most ${MAX_SLICES - 3} slices.`);
     }
     return {
@@ -1373,6 +1374,7 @@ export function normalizeStudyWorld(input: unknown): LightWorld {
         sensors,
         air: world.air === undefined ? null : normalizeMedium(world.air, 'air'),
         trace: normalizeTrace(world.trace),
+        liveView: false,
     };
 }
 
@@ -1762,7 +1764,7 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
     if (cameras > 1) {
         throw new Error('A world holds at most one camera.');
     }
-    if (eventOutputsNeeded({ bodies: [], sensors: normalized }) > MAX_EVENT_OUTPUTS) {
+    if (eventOutputsNeeded({ bodies: [], sensors: normalized, liveView: false }) > MAX_EVENT_OUTPUTS) {
         throw new Error(`A camera takes the room of two slices: with one, a world holds at most ${MAX_SLICES - 2} slices.`);
     }
     return normalized;
@@ -1778,6 +1780,7 @@ function normalizeCamera(sensor: CameraSensorSpec): CameraSensorSpec {
         throw new Error(`${label} axes must be orthogonal; build it with camera().`);
     }
     requireRange(sensor.fovDeg, 1, 170, `${label} fovDeg`);
+    requireRange(sensor.distanceMm, 1e-6, 1e9, `${label} distance to its target`);
     requireRange(sensor.resolution?.[0], 8, MAX_SENSOR_BINS, `${label} resolution (width)`);
     requireRange(sensor.resolution?.[1], 8, MAX_SENSOR_BINS, `${label} resolution (height)`);
     return {

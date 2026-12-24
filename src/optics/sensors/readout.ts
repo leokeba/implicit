@@ -318,7 +318,8 @@ function readFarField(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Fa
 }
 
 function readCamera(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: CameraSensorSpec, emission: EmissionSummary): CameraReadout {
-    const { photons } = accumulator;
+    // A camera that moved mid-run counts from its move (TallyAccumulator.takeCamera).
+    const photons = accumulator.cameraPhotons;
     const { tally, squared } = sliceSlot(accumulator, slot);
     const pixels = slot.width * slot.height;
     // The trace weights each event by 1 / (d² Ω) with d in mm: 1e6 turns that into per m².
@@ -453,7 +454,7 @@ function standardError(sumY: number, sumY2: number, photons: number): number {
 }
 
 /** The `share` percentile of the bins above zero; `fallback` when none is. */
-function litPercentile(values: Float64Array, share: number, fallback: number): number {
+export function litPercentile(values: Float64Array, share: number, fallback: number): number {
     const lit = values.filter((value) => value > 0).sort();
     return lit.length > 0 ? lit[Math.min(lit.length - 1, Math.floor(share * lit.length))] : fallback;
 }

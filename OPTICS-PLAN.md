@@ -540,7 +540,7 @@ Still open: in the viewport, a study without a followed scene still shades the o
   - **What each pixel holds:** the mean luminance over its solid angle, cd/m², with CIE XYZ for colour.
   - **Limits:** a pinhole cannot be reached through a perfect mirror, so light tracing leaves mirrors dark; the camera pass (*Camera pass* below) shows the emitters in them. Sensors are instruments and do not show.
 - **Event budget:** a camera takes two event outputs, its emission event and one per segment, so with a camera a world holds at most two slices (`eventOutputsNeeded`).
-- **Viewport camera:** **See from the viewport** adds a camera `view` that follows the viewport, replacing the study's: the scene lit, from where you look. It is a session view, and moving the viewport restarts the run.
+- **Viewport camera:** a study without a camera gets one from the viewport when its picture is opened; see *The picture in the viewport* below, which replaced the panel's thumbnail.
 - **Panel:** the picture is sRGB from XYZ, with no white balance, exposed so the 99th-percentile luminance is white at 0 EV, plus an EV slider. It shows a pixel's luminance on hover, exports as PNG, and its pixels export as CSV (luminance, XYZ, error). The viewport overlay draws the camera's frustum.
 - **Validation:** V13 checks a Lambertian sphere seen directly (`Φ / 4π²R²`) and a lit Lambertian floor at two points (`ρE/π`, averaged over each pixel's footprint), at the speed of a world without a camera. V1–V12 trace exactly as before.
 
@@ -670,6 +670,18 @@ A photon leaving a surface (a bounce, a refraction, a camera connection, an emis
 - **Limit:** where a curved surface's normal passes from one bin to the next (45° between axes), a cell's light splits over two patches and both read low. The seam is as wide as a cell, so it now shows as faint dashes along the shade's ribs.
 - **Effect:** the pendant's ribs show clearly through its wall, at the same speed to within a few percent (the room 1.21 M/s against 1.23).
 - **Validation:** V27 (section 6), a 40 mm ball in a 4 m room seen in a mirror: 72 % and 78 % too dark with one grid, within 0.3 % on average over six seeds now. The whole suite, V1 to V27, passes.
+
+### The picture in the viewport (done, 2026-12-24)
+
+- **Why:** the camera's picture was a thumbnail deep in the panel, while the viewport showed wireframe boxes for every body it cannot draw. Its camera was numbers in a file, and following the viewport restarted the run at every move.
+- **Where it shows:** the viewport switches between **Model** and **Picture**; a study with a camera opens on its picture. Exposure, lens, white balance, highlights and PNG sit in a bar over it; pointing reads a pixel, clicking keeps the reading.
+- **Moving the camera:** drag to orbit, shift or right drag to pan, wheel to come closer, as in the viewport, about the point the study aims at (`distanceMm`). The world is not rebuilt and no other sensor loses anything: the tracer takes the camera apart from the world (`TraceFrame.camera`), and the accumulator empties only the camera's part (`takeCamera`), whose N then counts from the move. What the study's own viewpoint had gathered is set aside, serves its checks and figures meanwhile, and comes back with the camera. Each new viewpoint gets the study's photon budget on top.
+- **The live picture:** the camera pass with grid reads allowed at the first surface and emitters shown directly, from the light already stored on the surfaces, so it needs no new photons. Reads are shifted at random by up to half a cell along the face, which blends the cells. Its run keeps every scattering body's light in the grids, glossy ones as if matt (`LightWorld.liveView`), if the event outputs allow; otherwise only the traced picture shows. A glowing body's radiance needs its area, which the cell pass now measures (a 20 mm sphere: 0.35 % low, its box cutting the shell).
+- **Mixing:** the traced picture's weight is 1 / (1 + (e / 0.15)²), e its median relative error, one weight for the whole picture, so that noise does not bias it. Display only: readings, figures and the CSV are the traced picture's.
+- **Exposure:** metered on the live picture where there is one, held while the camera moves, then eased to the new reading.
+- **Effect:** Evening room orbits at 60 frames/s on this Mac. Its live picture agrees with the traced one within 0.3 % at the median 20-pixel block (5th percentile 13 % low, at corners and edges), and at 10 M photons the mixed picture is cleaner than the traced one was at 30 M.
+- **Limits:** a cell is 63 mm on the walls of a 4 m room, so shadows and caustics are soft until the traced picture takes over, and room corners get a dark line about a cell wide. Suite and comparison runs trace the study as written, with no live picture.
+- **Next:** write the chosen viewpoint back into `study.ts`; draft and full resolution; a display-only denoiser.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 

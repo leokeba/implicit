@@ -169,6 +169,11 @@ uniform float uOptCameraPixelArea;            // one pixel on the image plane at
 uniform int uOptCameraPass;
 uniform int uOptCameraPassIndex;              // keys the pass's random numbers
 uniform ivec2 uOptCameraSize;                 // pixels
+// The live picture (see "The camera pass"): 1 while a camera pass draws it,
+// and 1 throughout a run that offers it, whose grids then hold glossy
+// surfaces' light too.
+uniform int uOptLivePass;
+uniform int uOptLiveView;
 
 // The irradiance grids (see "The irradiance grids"), one per body with a
 // diffuse surface (uOptIrrGridA and B below), their patches one after the
@@ -1038,8 +1043,8 @@ vec4 optEmitterShare(int e) {
 // of the world's in-band flux, per mm² sr. A Lambertian emitter of flux P
 // and area A has radiance P / (π A); at λ that is its share times its
 // density over the density λ was drawn with. Only emitting surfaces shine:
-// a tube's side (not its rounded ends), a disc's front. A body surface does
-// not show here yet (its area is not known on the GPU).
+// a tube's side (not its rounded ends), a disc's front. A body surface's
+// area is the one the cell pass measured (optCellShellShare).
 vec4 optEmitterRadiance(int e, vec3 x, vec3 rd) {
     vec4 info = uOptEmitterInfo[e];
     if (info.w <= 0.0) {
@@ -1522,6 +1527,23 @@ float optCellActive(int index) {
     return distanceBound <= 0.5 * sqrt(3.0) * uOptCellSize + uOptCellEps ? 1.0 : 0.0;
 }
 
+// The share of that cell inside the shell, over a jittered lattice of points.
+// The shell is 2ε thick, so the cells' shell volumes over 2ε add up to the
+// body's emitting area.
+float optCellShellShare(int index) {
+    ivec3 dims = ivec3(uOptCellDims + 0.5);
+    ivec3 c = ivec3(index % dims.x, (index / dims.x) % dims.y, index / (dims.x * dims.y));
+    vec3 cellMin = uOptCellOrigin + vec3(c) * uOptCellSize;
+    float inside = 0.0;
+    for (int s = 0; s < 64; s++) {
+        vec3 lattice = vec3(float(s % 4), float((s / 4) % 4), float(s / 16));
+        vec3 q = cellMin + (lattice + vec3(optRandom(), optRandom(), optRandom())) / 4.0 * uOptCellSize;
+        float f = optBodyLocalField(uOptCellBody, q);
+        inside += abs(f) < uOptCellEps * length(optBodyLocalGradient(uOptCellBody, q)) ? 1.0 : 0.0;
+    }
+    return inside / 64.0;
+}
+
 #ifdef OPT_LOCAL_BOUNDS
 // One cell of body uOptLocalBody's bound grid: the largest |∇f| at a
 // jittered lattice of points in it, by central differences a hundredth of a
@@ -1552,6 +1574,10 @@ bool optEmitSurface(int e, out vec3 origin, out vec3 normal) {
 }
 
 float optCellActive(int index) {
+    return 0.0;
+}
+
+float optCellShellShare(int index) {
     return 0.0;
 }
 #endif
@@ -1982,6 +2008,14 @@ void optDepositSheet(int i, int slot, vec3 p, vec3 n, bool through, vec3 exit) {
 // in front of it can only tint its X, Y and Z: each by the tint's mean over
 // the emitted light. Exact for a grey surface lit by that light; near enough
 // for coloured ones, less so the more saturated both are.
+//
+// The live picture (uOptLivePass) is the same pass without the photons'
+// share: it also reads the grid where the ray meets a diffuse face straight
+// away, and shows emitters seen directly. The grid does not depend on the
+// camera, so it follows a moving one at once. It is display only: light and
+// shadow come out as coarse as the cells, each read moved by up to half a
+// cell along the face so that cells blend instead of showing as squares, and
+// glossy surfaces look matt.
 
 // What each wavelength's part of a camera ray is worth (1, or after a
 // dispersive refraction 0 and one with all of it), and the ray's throughput
@@ -2081,7 +2115,18 @@ void optAddRadiance(vec4 radiance, inout vec3 sum) {
 // scale over π), through the ray's tint, to `sum` and `variance`.
 void optAddIrradiance(int i, vec3 p, vec3 n, float photons, float scale, inout vec3 sum, inout float variance) {
     float varianceY;
-    vec3 xyz = optIrradiance(i, p, n, photons, varianceY);
+    vec3 xyz = vec3(0.0);
+    if (uOptLivePass == 1) {
+        vec3 t;
+        vec3 b;
+        optBasis(n, t, b);
+        vec2 shift = (vec2(optRandom(), optRandom()) - 0.5) * uOptIrrGridA[i].w;
+        xyz = optIrradiance(i, p + t * shift.x + b * shift.y, n, photons, varianceY);
+    }
+    // Past the face's edge there is nothing to read: stay at the point.
+    if (xyz.y <= 0.0) {
+        xyz = optIrradiance(i, p, n, photons, varianceY);
+    }
     vec3 tint = vec3(optRayGrey)
         + optColours * (optRayShare * (optRayThroughput - optRayGrey)) * 0.25 / max(uOptEmissionXyz, vec3(1e-30));
     sum += xyz * tint * scale;
@@ -2182,7 +2227,7 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
                 vec3 exit;
                 bool through = optSheetExit(body, p, n, exit);
                 vec2 transmission = uOptTransmission[slot];
-                if (specular > 0 && uOptIrrOn == 1) {
+                if ((specular > 0 || uOptLivePass == 1) && uOptIrrOn == 1) {
                     optAddIrradiance(body, p, n, photons, optSheetScale(slot) / OPT_PI, sum, gridVariance);
                 }
                 if (!through) {
@@ -2192,7 +2237,16 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
                 optRayGrey *= transmission.x * (1.0 - transmission.y);
                 ro = exit - n * optSurfaceOffset(body);
             } else {
-                if (material == 1 && specular > 0 && uOptIrrOn == 1) {
+                if (uOptLivePass == 1 && specular == 0) {
+                    // A glowing body, seen directly like the photons show it.
+                    for (int e = 0; e < OPT_MAX_EMITTERS; e++) {
+                        if (e < uOptEmitterCount && optEmitterKind(e) == 5 && int(uOptEmitterN[e].z + 0.5) == body) {
+                            optAddRadiance(optEmitterRadiance(e, p, rd), sum);
+                        }
+                    }
+                }
+                bool stored = uOptLivePass == 1 ? material == 1 || material == 3 : material == 1 && specular > 0;
+                if (stored && uOptIrrOn == 1) {
                     vec3 n = optBodyNormal(body, p);
                     n = dot(n, rd) > 0.0 ? -n : n;
                     optAddIrradiance(body, p, n, photons, uOptReflectance[slot] / OPT_PI, sum, gridVariance);
@@ -2206,7 +2260,7 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
             continue;
         }
 #endif
-        if (emitter >= 0 && tEmitter <= tLimit && specular > 0) {
+        if (emitter >= 0 && tEmitter <= tLimit && (specular > 0 || uOptLivePass == 1)) {
             optAddRadiance(optEmitterRadiance(emitter, ro + rd * tEmitter, rd), sum);
         }
         return sum;
@@ -2219,7 +2273,10 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     if (uOptCellPass == 1) {
-        outStateA = vec4(optCellActive(texel.y * OPT_CELL_PASS_WIDTH + texel.x), 0.0, 0.0, 0.0);
+        int index = texel.y * OPT_CELL_PASS_WIDTH + texel.x;
+        optState = optPcg(uint(index) ^ 0x2545f491u);
+        float reached = optCellActive(index);
+        outStateA = vec4(reached, reached > 0.0 ? optCellShellShare(index) : 0.0, 0.0, 0.0);
         return;
     }
 #ifdef OPT_LOCAL_BOUNDS
@@ -2483,12 +2540,13 @@ void main() {
             }
             vec3 n = vec3(0.0);
             bool hasNormal = false;
-            if ((cameraEvent == 1 && (material == 1 || material == 3)) || (gridEvent == 1 && material == 1)) {
+            bool stored = gridEvent == 1 && (material == 1 || (material == 3 && uOptLiveView == 1));
+            if ((cameraEvent == 1 && (material == 1 || material == 3)) || stored) {
                 n = optBodyNormal(body, p);
                 n = dot(n, rd) > 0.0 ? -n : n;
                 hasNormal = true;
             }
-            if (gridEvent == 1 && material == 1) {
+            if (stored) {
                 vec4 reflectance;
                 vec4 transmittance;
                 optSurfaceSpectra(slot, reflectance, transmittance);

@@ -16,6 +16,12 @@ export interface LightWorld {
     /** The medium filling the world outside the bodies (haze); null: clear air. */
     air: MediumSpec | null;
     trace: TraceSettings;
+    /**
+     * Keep every body's light in the irradiance grids, whether the camera
+     * pass needs them or not, for the picture that follows a moving camera
+     * (trace.frag.glsl, "The camera pass"). The session sets it; a study does not.
+     */
+    liveView: boolean;
 }
 
 /** Bodies one world can hold; each adds its module to the trace shader. */
@@ -341,6 +347,8 @@ export interface CameraSensorSpec {
     forward: Vec3;
     right: Vec3;
     up: Vec3;
+    /** How far ahead its target lies, mm: the point the picture orbits about. */
+    distanceMm: number;
     /** Vertical field of view, degrees; the horizontal one follows from the aspect of `resolution`. */
     fovDeg: number;
     resolution: [number, number];
@@ -388,17 +396,25 @@ export function isDiffuseSurface(surface: SurfaceMaterial): boolean {
         || (surface.kind === 'thinSheet' && (spectralPeak(surface.reflectance) > 0 || spectralPeak(surface.transmittance) * surface.diffusion > 0));
 }
 
+/** Whether photons leave this surface's light in its body's irradiance grid. */
+export function keepsIrradiance(surface: SurfaceMaterial, liveView: boolean): boolean {
+    return isDiffuseSurface(surface) || (liveView && surface.kind === 'glossy');
+}
+
 /**
  * Whether the camera pass needs the irradiance grids (trace.frag.glsl, "The
  * irradiance grids"): a camera, a surface it sees through or in (a mirror, a
  * dielectric, a thin sheet's clear share), and a diffuse surface it can see
- * that way.
+ * that way. The live picture needs them for any surface that scatters light.
  */
-export function irradianceGridNeeded(world: Pick<LightWorld, 'bodies' | 'sensors'>): boolean {
+export function irradianceGridNeeded(world: Pick<LightWorld, 'bodies' | 'sensors' | 'liveView'>): boolean {
     if (!world.sensors.some((sensor) => sensor.kind === 'camera')) {
         return false;
     }
     const surfaces = world.bodies.flatMap((body) => bodySurfaceMaterials(body.material));
+    if (world.liveView) {
+        return surfaces.some((surface) => keepsIrradiance(surface, true));
+    }
     const specular = surfaces.some((surface) => surface.kind === 'mirror'
         || surface.kind === 'dielectric'
         || (surface.kind === 'thinSheet' && spectralPeak(surface.transmittance) * (1 - surface.diffusion) > 0));
@@ -406,7 +422,7 @@ export function irradianceGridNeeded(world: Pick<LightWorld, 'bodies' | 'sensors
 }
 
 /** Event outputs one trace pass needs: one per slice, two with a camera, one for the irradiance grids, one terminal. */
-export function eventOutputsNeeded(world: Pick<LightWorld, 'bodies' | 'sensors'>): number {
+export function eventOutputsNeeded(world: Pick<LightWorld, 'bodies' | 'sensors' | 'liveView'>): number {
     const slices = world.sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
     const cameras = world.sensors.filter((sensor) => sensor.kind === 'camera').length;
     return slices + 2 * cameras + (irradianceGridNeeded(world) ? 1 : 0) + 1;

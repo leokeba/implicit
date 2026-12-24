@@ -19,22 +19,23 @@ import type {
     GeometryValues,
     Vec3,
 } from './geometry/contract';
-import { TallyAccumulator } from './sensors/accumulator';
+import { dollyCamera, orbitCamera, panCamera } from './camera-moves';
+import { TallyAccumulator, type CameraTallies } from './sensors/accumulator';
 import { layoutAtlas } from './sensors/atlas';
-import { renderCameraImage } from './sensors/camera-image';
+import { displayMatrix } from './sensors/camera-image';
 import { renderFalseColour, type MapScale } from './sensors/false-colour';
 import { farFieldToEulumdat, farFieldToIes } from './sensors/photometry-files';
-import { readWorld, type PlaneReadout, type SensorReadout, type WorldReadout } from './sensors/readout';
-import { correlatedColourTemperature } from './spectra/spectra';
+import { litPercentile, readWorld, type CameraReadout, type PlaneReadout, type SensorReadout, type WorldReadout } from './sensors/readout';
+import { correlatedColourTemperature, LUMENS_PER_WATT_AT_PEAK } from './spectra/spectra';
 import type { StudyCatalog, StudyEntry } from './study/catalog';
 import { clampStudyParam, resolveStudyParams, type StudyParamSpec, type StudyParamValues } from './study/params';
 import { buildStudyRecord, compareWithRecord, formatStudyRecord, runFigures, STUDY_RECORD_FILE, type RecordComparison, type RecordFigure } from './study/record';
 import { normalizeStudyWorld, type StudySceneInfo, type StudyScenes } from './study/runtime';
-import { LightTracer, LOCAL_BOUNDS_FROM, PHOTONS_PER_BATCH, type OverlayCamera } from './tracer/light-tracer';
+import { LightTracer, LOCAL_BOUNDS_FROM, PHOTONS_PER_BATCH, type OverlayCamera, type PictureLook, type TraceFrame } from './tracer/light-tracer';
 import { bodiesBounds, resolveBodies, scaleBounds, type TraceBody } from './world/bodies';
 import { composeTraceFragmentSource, traceProgramKey } from './world/compose';
 import { emissionSpectrum, emissionSummary, spectrumKey, type EmissionSummary } from './world/emission';
-import { eventOutputsNeeded, type BodyFormRequest, type CameraSensorSpec, type LightWorld, type PlaneSensorSpec, type SensorSpec } from './world/types';
+import { eventOutputsNeeded, irradianceGridNeeded, type BodyFormRequest, type CameraSensorSpec, type LightWorld, type PlaneSensorSpec, type SensorSpec } from './world/types';
 
 export interface LightSessionHost {
     studies: StudyCatalog;
@@ -137,6 +138,20 @@ export const VALIDATION_PREFIX = 'validation-';
 /** A check passes within this many standard errors. */
 export const CHECK_TOLERANCE_SIGMA = 3;
 
+/** The camera whose picture the viewport can show. */
+export interface PictureState {
+    width: number;
+    height: number;
+    /** Vertical field of view, degrees. */
+    fovDeg: number;
+    /** Whether it has left the viewpoint the study gives it. */
+    moved: boolean;
+    /** Whether the picture can follow the camera at once, from the light stored on the surfaces. */
+    live: boolean;
+    /** The luminance shown as white at 0 EV: the picture's 99th percentile, cd/m². */
+    whiteNits: number;
+}
+
 export interface LightSessionState {
     status: LightSessionStatus;
     message: string;
@@ -160,8 +175,10 @@ export interface LightSessionState {
     whiteBalance: CameraWhiteBalance;
     /** Camera pictures: roll highlights off past the exposure's white instead of clipping them. */
     shoulder: boolean;
-    /** Whether a camera following the viewport (sensor 'view') replaces the study's own. */
-    viewCamera: boolean;
+    /** Whether the viewport shows the camera's picture instead of the model. */
+    pictureOpen: boolean;
+    /** The world's camera as it stands; null without one. */
+    picture: PictureState | null;
     checks: CheckResult[];
     /** Set when the study's checks() threw; tracing goes on. */
     checksError: string | null;
@@ -205,9 +222,15 @@ const DEFAULT_STUDY_ID = 'first-light';
 /** What a camera picture shows as white: the emitted light, or sRGB's D65 (no adaptation). */
 export type CameraWhiteBalance = 'source' | 'none';
 
-/** The camera following the viewport: its sensor id and the pixels along its longer side. */
+/** The camera a study without one gets, from the viewport: its sensor id and the pixels along its longer side. */
 const VIEW_CAMERA_ID = 'view';
-const VIEW_CAMERA_PIXELS = 320;
+const VIEW_CAMERA_PIXELS = 480;
+/** A camera that has not moved for this long, ms, has come to rest: the photons then trace its picture. */
+const CAMERA_REST_MS = 250;
+/** Samples per pixel of the live picture. */
+const LIVE_SAMPLES = 64;
+/** The live picture's typical relative error (its cells' coarseness): the traced one, at this error, shows half and half with it. */
+const LIVE_PICTURE_ERROR = 0.15;
 const STUDY_STORAGE_KEY = 'implicit.lightStudy.v1';
 
 export class LightSession {
@@ -245,17 +268,47 @@ export class LightSession {
     private accumulator: TallyAccumulator | null = null;
     /** Trace passes submitted in this run, and since the last fold. */
     private passesIssued = 0;
-    /** Camera passes run so far: one per CAMERA_PASS_EVERY trace passes, up to the photon quota, so a run's count is fixed. */
+    /** Photons the run launches: the study's budget, and more once the camera has moved. */
+    private targetPhotons = 0;
+    /** Camera passes run so far, which key their random numbers. */
     private cameraPassesIssued = 0;
+    /** The trace pass the camera took its viewpoint at, and its camera passes since: one per CAMERA_PASS_EVERY, up to the photon quota, so a run's count is fixed. */
+    private cameraPassesFrom = 0;
+    private cameraPassesSince = 0;
     private passesSinceFold = 0;
     private lastFoldMs = 0;
-    private runStartMs = 0;
+    /** Time spent tracing this run, s. */
+    private traceSeconds = 0;
     private passesPerFrame = 2;
     private paused = false;
     private pixels: Uint8ClampedArray | null = null;
     private overlayKey = '';
-    /** The view camera the current world was built with, to notice the viewport moving. */
-    private viewCameraKey = '';
+    /** The world's camera as it stands, as the study placed it, and as the tallies saw it. */
+    private camera: CameraSensorSpec | null = null;
+    private studyCamera: CameraSensorSpec | null = null;
+    private tracedCamera: CameraSensorSpec | null = null;
+    /** Where the user moved it, kept through rebuilds and comparisons while the study is open; null at the study's viewpoint. */
+    private movedCamera: CameraSensorSpec | null = null;
+    /** The camera a study without one was given from the viewport, kept while the study is open. */
+    private givenCamera: CameraSensorSpec | null = null;
+    /** The camera moved and its picture has not started again yet; and when it last moved. */
+    private cameraPending = false;
+    private cameraMovedMs = 0;
+    /** What the study's own viewpoint had gathered when the camera left it. */
+    private studyTallies: CameraTallies | null = null;
+    private studyCameraReadout: CameraReadout | null = null;
+    /** The live picture: samples per pixel so far, passes ever run, and the photons its grids held when it began. */
+    private liveSamples = 0;
+    private livePasses = 0;
+    private livePhotons = 0;
+    /** The live picture's samples when its exposure was last metered. */
+    private meteredSamples = 0;
+    private tracedShare = 0;
+    /** The luminance shown as white at 0 EV: as metered, and as shown while it eases there. */
+    private targetWhite = 0;
+    private shownWhite = 0;
+    /** A study was just opened: show its picture if it has a camera, the model if not. */
+    private chooseView = true;
 
     /** The batch's queue, the job it is on, and where to return afterwards. */
     private jobQueue: BatchJob[] = [];
@@ -284,7 +337,8 @@ export class LightSession {
             exposureEv: 0,
             whiteBalance: 'source',
             shoulder: true,
-            viewCamera: false,
+            pictureOpen: false,
+            picture: null,
             checks: [],
             checksError: null,
             results: [],
@@ -375,20 +429,6 @@ export class LightSession {
         storeStudyId(id);
         this.publish({ comparison: null });
         this.onCatalog(this.catalogEntries, id);
-    }
-
-    /**
-     * Adds a camera that follows the viewport (sensor 'view', replacing the
-     * study's camera if it has one): moving the viewport restarts the run.
-     * A session-only view, like a param override.
-     */
-    public setViewCamera(on: boolean): void {
-        if (on === this.state.viewCamera) {
-            return;
-        }
-        this.publish({ viewCamera: on, ...(on ? { selectedSensorId: VIEW_CAMERA_ID } : {}) });
-        this.viewCameraKey = '';
-        this.rebuild();
     }
 
     public selectSensor(id: string): void {
@@ -669,6 +709,15 @@ export class LightSession {
             ?? entries.find((candidate) => candidate.id === DEFAULT_STUDY_ID)
             ?? entries[0]
             ?? null;
+        if (entry?.id !== this.study?.id) {
+            this.camera = null;
+            this.studyCamera = null;
+            this.movedCamera = null;
+            this.givenCamera = null;
+            this.targetWhite = 0;
+            this.shownWhite = 0;
+            this.chooseView = true;
+        }
         this.study = entry;
         if (entry && !this.overridesByStudy.has(entry.id)) {
             this.overridesByStudy.set(entry.id, {});
@@ -771,17 +820,17 @@ export class LightSession {
 
     public setExposure(exposureEv: number): void {
         this.publish({ exposureEv });
-        this.refreshPixels();
+        this.overlayKey = '';
     }
 
     public setWhiteBalance(whiteBalance: CameraWhiteBalance): void {
         this.publish({ whiteBalance });
-        this.refreshPixels();
+        this.overlayKey = '';
     }
 
     public setShoulder(shoulder: boolean): void {
         this.publish({ shoulder });
-        this.refreshPixels();
+        this.overlayKey = '';
     }
 
     public togglePause(): void {
@@ -794,16 +843,10 @@ export class LightSession {
         this.resetAccumulation();
     }
 
-    /** The selected plane's map as RGBA8 pixels, row-major with v rows of u bins. */
-    /** The selected plane's false-colour map, or the selected camera's picture. */
+    /** The selected plane's false-colour map as RGBA8 pixels, row-major with v rows of u bins. */
     public mapPixels(): { pixels: Uint8ClampedArray; width: number; height: number } | null {
-        const readout = this.selectedReadout();
-        if (!this.pixels || !readout || readout.kind === 'farField') {
-            return null;
-        }
-        return readout.kind === 'plane'
-            ? { pixels: this.pixels, width: readout.binsU, height: readout.binsV }
-            : { pixels: this.pixels, width: readout.width, height: readout.height };
+        const readout = this.selectedPlaneReadout();
+        return this.pixels && readout ? { pixels: this.pixels, width: readout.binsU, height: readout.binsV } : null;
     }
 
     private selectedReadout(): SensorReadout | null {
@@ -828,7 +871,8 @@ export class LightSession {
     public exportCsv(): { name: string; csv: string } | null {
         const world = this.world;
         const readout = this.selectedReadout();
-        const sensor = world?.sensors.find((candidate) => candidate.id === readout?.id);
+        const declared = world?.sensors.find((candidate) => candidate.id === readout?.id);
+        const sensor = declared?.kind === 'camera' ? this.tracedCamera : declared;
         if (!world || !readout || !sensor || !this.state.readout) {
             return null;
         }
@@ -841,7 +885,7 @@ export class LightSession {
             ...(this.bodies.length > 0
                 ? this.bodies.map((body) => `# body = ${body.id}: ${body.provenance} ${JSON.stringify({ material: body.material, uniforms: body.uniforms, translateMm: body.translateMm })}`)
                 : ['# bodies = none']),
-            `# photons = ${this.state.readout.photons}`,
+            `# photons = ${readout.kind === 'camera' ? this.accumulator?.cameraPhotons ?? 0 : this.state.readout.photons}`,
             `# seed = ${world.trace.seed}`,
             `# portal = ${JSON.stringify(world.trace.portal)}`,
             ...world.emitters.map((emitter) => `# emitter = ${JSON.stringify(emitter)}`),
@@ -960,14 +1004,7 @@ export class LightSession {
         }
         this.studyError = null;
         this.measuringBound = false;
-        // Suite and comparison runs trace the study as written.
-        if (this.state.viewCamera && !this.job) {
-            const view = this.viewCameraSensor();
-            this.viewCameraKey = JSON.stringify(view);
-            if (view) {
-                world = { ...world, sensors: [...world.sensors.filter((sensor) => sensor.kind !== 'camera'), view] };
-            }
-        }
+        world = this.placeCamera(world);
 
         // The printed and solid readings come from different feeds; switching
         // re-delivers the module, which rebuilds again.
@@ -1037,6 +1074,40 @@ export class LightSession {
             selectedSensorId: selected,
         });
         this.resetAccumulation();
+    }
+
+    /**
+     * Sets the picture's camera for a world just built: the study's, or for
+     * a study without one, while the picture is open, one looking as the
+     * viewport does. A viewpoint the user moved to stays. Suite and
+     * comparison runs trace the study as written.
+     */
+    private placeCamera(world: LightWorld): LightWorld {
+        let placed = world;
+        let camera = world.sensors.find((sensor): sensor is CameraSensorSpec => sensor.kind === 'camera') ?? null;
+        const fits = (candidate: LightWorld): boolean => eventOutputsNeeded(candidate) <= (this.tracer?.eventOutputs ?? 0);
+        if (!this.job && this.chooseView) {
+            this.chooseView = false;
+            this.publish({ pictureOpen: camera !== null });
+        }
+        if (!camera && !this.job && (this.givenCamera || this.state.pictureOpen)) {
+            const given = this.givenCamera ?? this.viewportCamera();
+            const withCamera = given && { ...world, sensors: [...world.sensors, given] };
+            if (withCamera && fits(withCamera)) {
+                this.givenCamera = given;
+                camera = given;
+                placed = withCamera;
+            }
+        }
+        if (camera && !this.job && fits({ ...placed, liveView: true }) && irradianceGridNeeded({ ...placed, liveView: true })) {
+            placed = { ...placed, liveView: true };
+        }
+        const moved = this.job ? null : this.movedCamera;
+        this.studyCamera = camera;
+        this.camera = camera && moved
+            ? { ...camera, position: moved.position, forward: moved.forward, right: moved.right, up: moved.up, distanceMm: moved.distanceMm, fovDeg: moved.fovDeg }
+            : camera;
+        return placed;
     }
 
     private subscribeGeometry(form: BodyFormRequest): void {
@@ -1133,15 +1204,24 @@ export class LightSession {
         this.pixels = null;
         this.overlayKey = '';
         this.tracer?.clearMap();
-        this.publish({ readout: null, sensors: [], emission: null, photonsPerSecond: 0, checksError: null, results: [], resultsError: null, record: null, mapVersion: this.state.mapVersion + 1 });
+        this.publish({ readout: null, picture: null, sensors: [], emission: null, photonsPerSecond: 0, checksError: null, results: [], resultsError: null, record: null, mapVersion: this.state.mapVersion + 1 });
     }
 
     private resetAccumulation(): void {
         if (!this.world || !this.tracer) {
             return;
         }
-        const camera = this.world.sensors.find((sensor) => sensor.kind === 'camera');
-        this.accumulator = new TallyAccumulator(layoutAtlas(this.world.sensors), camera?.kind === 'camera' ? camera.resolution[0] * camera.resolution[1] : 0);
+        const { camera } = this;
+        this.accumulator = new TallyAccumulator(layoutAtlas(this.world.sensors), camera ? camera.resolution[0] * camera.resolution[1] : 0);
+        this.tracedCamera = camera;
+        this.cameraPending = false;
+        this.studyTallies = null;
+        this.studyCameraReadout = null;
+        this.targetPhotons = this.world.trace.photonBudget;
+        this.liveSamples = 0;
+        this.livePhotons = 0;
+        this.tracedShare = 0;
+        this.tracer.clearLive();
         if (this.job && this.study?.id === this.job.studyId) {
             this.jobRunStarted = true;
         }
@@ -1150,13 +1230,17 @@ export class LightSession {
         this.tracer.clearMap();
         this.passesIssued = 0;
         this.cameraPassesIssued = 0;
+        this.cameraPassesFrom = 0;
+        this.cameraPassesSince = 0;
         this.passesSinceFold = 0;
         this.lastFoldMs = performance.now();
-        this.runStartMs = this.lastFoldMs;
+        this.traceSeconds = 0;
         this.pixels = null;
         this.overlayKey = '';
         this.publish({
             readout: null,
+            photonBudget: this.targetPhotons,
+            picture: this.pictureState(),
             checks: [],
             checksError: null,
             results: [],
@@ -1180,7 +1264,7 @@ export class LightSession {
         if (this.measuringBound || !this.tracer?.hasTraceProgram || this.tracer.isCompiling) {
             return 'compiling';
         }
-        if (this.accumulator && this.world && this.accumulator.photons >= this.world.trace.photonBudget && this.accumulator.inFlight === 0) {
+        if (this.accumulator && this.world && this.accumulator.photons >= this.targetPhotons && this.accumulator.inFlight === 0) {
             return 'done';
         }
         return this.paused ? 'paused' : 'tracing';
@@ -1227,17 +1311,40 @@ export class LightSession {
             this.compileError = `Trace shader: ${compile.message}`;
         }
 
+        const moving = this.cameraPending && nowMs - this.cameraMovedMs < CAMERA_REST_MS;
+        if (this.cameraPending && !moving && tracer.hasTraceProgram && !tracer.isCompiling) {
+            this.settleCamera();
+        }
+
         const status = this.currentStatus();
         if (status !== this.state.status || (status === 'error' && this.state.message !== this.statusMessage())) {
             this.publish({ status, message: this.statusMessage() });
         }
         this.pollBatch(status);
-        // A camera following the viewport: a new viewpoint is a new run.
-        if (this.state.viewCamera && !this.job && this.world && JSON.stringify(this.viewCameraSensor()) !== this.viewCameraKey) {
-            this.rebuild();
+        // The batch may have moved on to another world.
+        if (this.world !== world) {
+            return;
+        }
+        const frame: TraceFrame = {
+            world,
+            camera: this.camera,
+            bodies: this.bodies,
+            bodiesBounds: bodiesBounds(this.bodies),
+            worldCenter: this.worldCenter,
+            worldRadius: this.worldRadius,
+            emitterInBandW: this.emission?.emitterInBandW ?? [],
+            emissionXyz: this.emission?.xyzPerWatt ?? [0, 0, 0],
+        };
+        // The live picture first: while the camera moves the photons wait.
+        if (status === 'tracing' || status === 'paused' || status === 'done') {
+            const before = this.liveSamples;
+            this.traceLive(frame, tracer.pendingSubmissions());
+            if (this.liveSamples !== before && (moving || status !== 'tracing')) {
+                tracer.markSubmitted();
+            }
         }
 
-        if (status === 'tracing' && this.accumulator) {
+        if (status === 'tracing' && !moving && this.accumulator) {
             // Keep a short queue of submitted frames: grow the per-frame pass
             // count while the queue runs dry, hold it while one extra frame is
             // in flight, and back off once the queue is full, so the GPU stays
@@ -1248,7 +1355,7 @@ export class LightSession {
             // pass that launched it, so `quota` passes run the budget exactly;
             // otherwise some photons need more passes, and the run goes on
             // until a fold finds every slot finished.
-            const quota = Math.ceil(world.trace.photonBudget / PHOTONS_PER_BATCH);
+            const quota = Math.ceil(this.targetPhotons / PHOTONS_PER_BATCH);
             const multiPass = eventOutputsNeeded(world) > 1;
             if (pending >= MAX_FRAMES_IN_FLIGHT) {
                 this.passesPerFrame = Math.max(1, Math.floor(this.passesPerFrame * 0.75));
@@ -1258,14 +1365,14 @@ export class LightSession {
                 }
                 const passes = multiPass ? this.passesPerFrame : Math.max(0, Math.min(this.passesPerFrame, quota - this.passesIssued));
                 if (passes > 0) {
-                    const frame = { world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius, emitterInBandW: this.emission?.emitterInBandW ?? [], emissionXyz: this.emission?.xyzPerWatt ?? [0, 0, 0] as Vec3 };
                     tracer.trace(frame, passes, quota);
                     this.passesIssued += passes;
                     this.passesSinceFold += passes;
-                    const cameraPasses = Math.floor(Math.min(this.passesIssued, quota) / CAMERA_PASS_EVERY) - this.cameraPassesIssued;
-                    if (cameraPasses > 0 && world.sensors.some((sensor) => sensor.kind === 'camera')) {
+                    const cameraPasses = Math.floor((Math.min(this.passesIssued, quota) - this.cameraPassesFrom) / CAMERA_PASS_EVERY) - this.cameraPassesSince;
+                    if (cameraPasses > 0 && this.camera) {
                         tracer.traceCamera(frame, this.cameraPassesIssued, cameraPasses);
                         this.cameraPassesIssued += cameraPasses;
+                        this.cameraPassesSince += cameraPasses;
                     }
                     tracer.markSubmitted();
                 }
@@ -1282,29 +1389,41 @@ export class LightSession {
     };
 
     private fold(nowMs: number): void {
-        const tracer = this.tracer;
-        const world = this.world;
-        const accumulator = this.accumulator;
-        if (!tracer || !world || !accumulator || !this.emission) {
+        const { tracer, accumulator } = this;
+        if (!tracer || !accumulator) {
             return;
         }
+        const before = accumulator.photons;
         tracer.fold(accumulator);
         this.passesSinceFold = 0;
+        // Since the last fold: the time a moving camera held the photons back does not count.
+        const elapsedS = Math.max(1e-3, (nowMs - this.lastFoldMs) / 1000);
+        this.traceSeconds += Math.min(elapsedS, 2);
         this.lastFoldMs = nowMs;
+        this.publishReadout();
+        if (accumulator.photons > before) {
+            this.publish({ photonsPerSecond: accumulator.photons / this.traceSeconds });
+        }
+    }
 
-        const readout = readWorld(accumulator, world, this.emission);
-        const elapsedS = Math.max(1e-3, (nowMs - this.runStartMs) / 1000);
+    private publishReadout(): void {
+        const { world, accumulator, emission } = this;
+        if (!world || !accumulator || !emission) {
+            return;
+        }
+        const readout = readWorld(accumulator, world, emission);
+        const studied = this.studyReadout(readout);
         this.publish({
             readout,
-            photonsPerSecond: accumulator.photons / elapsedS,
-            ...this.runChecks(readout, world),
-            ...this.runResults(readout, world),
+            ...this.runChecks(studied, world),
+            ...this.runResults(studied, world),
             status: this.currentStatus(),
             message: this.statusMessage(),
         });
         // After the publish: the figures read this fold's results and checks.
         this.publish({ record: this.compareRecord(readout) });
         this.refreshPixels();
+        this.refreshPicture();
     }
 
     private refreshPixels(): void {
@@ -1312,15 +1431,7 @@ export class LightSession {
         if (!this.tracer) {
             return;
         }
-        const selected = this.selectedReadout();
-        if (selected?.kind === 'camera') {
-            this.pixels = renderCameraImage(selected, {
-                exposureEv: this.state.exposureEv,
-                white: this.state.whiteBalance === 'source' ? this.emission?.chromaticity ?? null : null,
-                shoulder: this.state.shoulder,
-            });
-            this.tracer.clearMap();
-        } else if (!readout) {
+        if (!readout) {
             this.pixels = null;
             this.tracer.clearMap();
         } else {
@@ -1389,12 +1500,147 @@ export class LightSession {
 
     // --- Overlay --------------------------------------------------------------------
 
+    // --- The picture --------------------------------------------------------------
+
+    /** Shows the camera's picture in the viewport instead of the model. A study without a camera gets one, from the viewport. */
+    public setPictureOpen(open: boolean): void {
+        if (open === this.state.pictureOpen) {
+            return;
+        }
+        this.publish({ pictureOpen: open });
+        this.overlayKey = '';
+        if (open && this.world && !this.camera && !this.job) {
+            this.rebuild();
+        } else {
+            this.refreshPicture();
+        }
+    }
+
+    /** Turns the picture's camera about its target, radians. */
+    public orbitPicture(yaw: number, pitch: number): void {
+        this.moveCamera((camera) => orbitCamera(camera, yaw, pitch));
+    }
+
+    /** Shifts the picture's camera sideways, in picture heights. */
+    public panPicture(right: number, up: number): void {
+        this.moveCamera((camera) => panCamera(camera, right, up));
+    }
+
+    public dollyPicture(factor: number): void {
+        this.moveCamera((camera) => dollyCamera(camera, factor));
+    }
+
+    /** The lens: the vertical field of view, degrees. */
+    public setPictureFov(fovDeg: number): void {
+        this.moveCamera((camera) => ({ ...camera, fovDeg: Math.max(5, Math.min(120, fovDeg)) }));
+    }
+
+    /** Back to where the study put its camera; what it had gathered there comes back too. */
+    public resetPictureCamera(): void {
+        this.moveCamera(() => this.studyCamera);
+    }
+
+    /** Looks from where the model viewport does. */
+    public pictureFromViewport(): void {
+        this.moveCamera((camera) => {
+            const view = this.viewportCamera();
+            return view && { ...view, id: camera.id, resolution: camera.resolution };
+        });
+    }
+
+    private moveCamera(move: (camera: CameraSensorSpec) => CameraSensorSpec | null): void {
+        const next = this.camera && !this.job ? move(this.camera) : null;
+        if (!next) {
+            return;
+        }
+        this.camera = next;
+        this.movedCamera = sameView(next, this.studyCamera) ? null : next;
+        this.cameraMovedMs = performance.now();
+        this.cameraPending = !sameView(next, this.tracedCamera);
+        this.liveSamples = 0;
+        this.overlayKey = '';
+        this.publish({ picture: this.pictureState() });
+    }
+
     /**
-     * The viewport camera as a camera sensor in mm, framed like the viewport
-     * (its shorter side spans 2 / focal), with the viewport's axes
-     * (right = +Y × forward, as camera() takes them).
+     * The camera has come to rest somewhere new: its picture starts again
+     * there, while every other sensor goes on gathering. The study's own
+     * viewpoint is set aside and put back on return, so its figures and
+     * checks never mix two viewpoints (studyReadout()).
      */
-    private viewCameraSensor(): CameraSensorSpec | null {
+    private settleCamera(): void {
+        const { world, accumulator, tracer, camera } = this;
+        const index = world?.sensors.findIndex((sensor) => sensor.kind === 'camera') ?? -1;
+        if (!world || !accumulator || !tracer || !camera || index < 0) {
+            return;
+        }
+        this.cameraPending = false;
+        if (this.passesSinceFold > 0) {
+            tracer.fold(accumulator);
+            this.passesSinceFold = 0;
+        }
+        this.lastFoldMs = performance.now();
+        const wasStudy = sameView(this.tracedCamera, this.studyCamera);
+        const slot = accumulator.layout.slots[index];
+        if (wasStudy && this.emission && accumulator.cameraPhotons > 0) {
+            const seen = readWorld(accumulator, world, this.emission).sensors[index];
+            this.studyCameraReadout = seen.kind === 'camera' ? seen : null;
+        }
+        const taken = accumulator.takeCamera(slot);
+        if (wasStudy) {
+            this.studyTallies = taken;
+        }
+        this.tracedCamera = camera;
+        if (sameView(camera, this.studyCamera) && this.studyTallies) {
+            accumulator.restoreCamera(slot, this.studyTallies);
+            this.studyTallies = null;
+        }
+        // The picture gets the study's photon budget wherever it looks from.
+        this.targetPhotons = accumulator.photons + Math.max(0, world.trace.photonBudget - accumulator.cameraPhotons);
+        this.passesIssued = Math.ceil(accumulator.photons / PHOTONS_PER_BATCH);
+        this.cameraPassesFrom = this.passesIssued;
+        this.cameraPassesSince = 0;
+        this.tracedShare = 0;
+        this.publish({ photonBudget: this.targetPhotons, status: this.currentStatus(), message: this.statusMessage() });
+        if (accumulator.cameraPhotons > 0) {
+            this.publishReadout();
+        }
+    }
+
+    /** The readout the study's own figures and checks see: its camera's picture as the study placed it, or none. */
+    private studyReadout(readout: WorldReadout): WorldReadout {
+        if (sameView(this.tracedCamera, this.studyCamera)) {
+            return readout;
+        }
+        return { ...readout, sensors: readout.sensors.flatMap((sensor): SensorReadout[] => (sensor.kind !== 'camera' ? [sensor] : this.studyCameraReadout ? [this.studyCameraReadout] : [])) };
+    }
+
+    private pictureState(): PictureState | null {
+        const { camera } = this;
+        if (!camera) {
+            return null;
+        }
+        return {
+            width: camera.resolution[0],
+            height: camera.resolution[1],
+            fovDeg: camera.fovDeg,
+            moved: !sameView(camera, this.studyCamera),
+            live: this.world?.liveView ?? false,
+            whiteNits: this.targetWhite,
+        };
+    }
+
+    /** The traced picture at the camera's present viewpoint, for readings; null while it moves or before any light. */
+    public pictureReadout(): CameraReadout | null {
+        if (this.cameraPending) {
+            return null;
+        }
+        const readout = this.state.readout?.sensors.find((sensor) => sensor.kind === 'camera');
+        return readout?.kind === 'camera' ? readout : null;
+    }
+
+    /** The viewport camera as a camera sensor in mm, framed like the viewport (its shorter side spans 2 / focal). */
+    private viewportCamera(): CameraSensorSpec | null {
         const camera = this.host.camera();
         const canvas = this.overlayCanvas;
         if (!camera || !canvas || !this.module || canvas.clientWidth <= 0 || canvas.clientHeight <= 0) {
@@ -1411,16 +1657,130 @@ export class LightSession {
             return [v.x / length, v.y / length, v.z / length];
         };
         const mm = this.module.unitsToMm;
+        const position: Vec3 = [camera.position.x * mm, camera.position.y * mm, camera.position.z * mm];
+        const forward = unit(camera.forward);
+        const { min, max } = this.module.bounds;
+        const ahead = [0, 1, 2].reduce((sum, axis) => sum + (((min[axis] + max[axis]) / 2) * mm - position[axis]) * forward[axis], 0);
         return {
             kind: 'camera',
             id: VIEW_CAMERA_ID,
-            position: [camera.position.x * mm, camera.position.y * mm, camera.position.z * mm],
-            forward: unit(camera.forward),
+            position,
+            forward,
             right: unit(camera.right),
             up: unit(camera.up),
+            distanceMm: Math.max(1, ahead),
             fovDeg: (2 * Math.atan(tanV) * 180) / Math.PI,
             resolution,
         };
+    }
+
+    /** Hands the traced picture to the tracer, weighs it against the live one, and meters the exposure. */
+    private refreshPicture(): void {
+        const { tracer, camera, emission } = this;
+        if (!tracer || !camera || !this.state.pictureOpen) {
+            return;
+        }
+        const readout = this.pictureReadout();
+        if (readout) {
+            tracer.setTracedPicture(readout.xyz, readout.width, readout.height);
+            const error = medianLitError(readout);
+            this.tracedShare = 1 / (1 + (error / LIVE_PICTURE_ERROR) ** 2);
+        }
+        let white = this.liveSamples > 0 ? 0 : readout?.scaleLuminance ?? 0;
+        if (this.liveSamples > 0 && this.liveSamples !== this.meteredSamples && emission) {
+            this.meteredSamples = this.liveSamples;
+            const sums = tracer.readLive();
+            if (sums) {
+                const nits = LUMENS_PER_WATT_AT_PEAK * emission.inBandW * 1e6;
+                const luminance = new Float64Array(sums.length / 4);
+                for (let pixel = 0; pixel < luminance.length; pixel++) {
+                    luminance[pixel] = sums[pixel * 4 + 3] > 0 ? (sums[pixel * 4 + 1] / sums[pixel * 4 + 3]) * nits : 0;
+                }
+                white = litPercentile(luminance, 0.99, 0);
+            }
+        }
+        if (white > 0) {
+            this.targetWhite = white;
+        }
+        this.overlayKey = '';
+        this.publish({ picture: this.pictureState() });
+    }
+
+    private pictureLook(): PictureLook {
+        return {
+            tracedShare: this.cameraPending ? 0 : this.tracedShare,
+            toRgb: displayMatrix(this.state.whiteBalance === 'source' ? this.emission?.chromaticity ?? null : null),
+            whiteNits: this.shownWhite / 2 ** this.state.exposureEv,
+            shoulder: this.state.shoulder,
+            liveNits: this.liveSamples > 0 ? LUMENS_PER_WATT_AT_PEAK * (this.emission?.inBandW ?? 0) * 1e6 : 0,
+        };
+    }
+
+    /** Adds to the live picture: from nothing after a move, and over again as the grids it reads fill up. */
+    private traceLive(frame: TraceFrame, pending: number): void {
+        const { tracer, accumulator } = this;
+        if (!tracer || !accumulator || !frame.world.liveView || !frame.camera || !this.state.pictureOpen || pending >= MAX_FRAMES_IN_FLIGHT || accumulator.photons === 0) {
+            return;
+        }
+        if (this.liveSamples >= LIVE_SAMPLES && accumulator.photons > this.livePhotons * 1.5) {
+            this.liveSamples = 0;
+        }
+        if (this.liveSamples >= LIVE_SAMPLES) {
+            return;
+        }
+        if (this.liveSamples === 0) {
+            tracer.clearLive();
+            this.livePhotons = accumulator.photons;
+        }
+        const count = pending === 0 ? 4 : 2;
+        tracer.traceLive(frame, this.livePasses, count);
+        this.livePasses += count;
+        this.liveSamples += count;
+        this.overlayKey = '';
+        if (this.liveSamples >= LIVE_SAMPLES) {
+            this.refreshPicture();
+        }
+    }
+
+    /** The picture as shown, as a PNG's pixels (row 0 at the top), at least 1024 across. */
+    public exportPicture(): { name: string; pixels: Uint8ClampedArray; width: number; height: number } | null {
+        const { tracer, camera } = this;
+        if (!tracer || !camera) {
+            return null;
+        }
+        const factor = Math.max(1, Math.ceil(1024 / Math.max(...camera.resolution)));
+        const [width, height] = camera.resolution.map((size) => size * factor);
+        const upward = tracer.readPicture(camera, this.pictureLook(), width, height);
+        const pixels = new Uint8ClampedArray(upward.length);
+        for (let row = 0; row < height; row++) {
+            pixels.set(upward.subarray(row * width * 4, (row + 1) * width * 4), (height - 1 - row) * width * 4);
+        }
+        const { exposureEv, whiteBalance, shoulder } = this.state;
+        return {
+            name: `light-${this.study?.id ?? 'study'}-${camera.id}-${exposureEv >= 0 ? '+' : ''}${exposureEv}ev-${whiteBalance === 'source' ? 'source' : 'd65'}-${shoulder ? 'shoulder' : 'clip'}.png`,
+            pixels,
+            width,
+            height,
+        };
+    }
+
+    private drawPicture(canvas: HTMLCanvasElement): void {
+        const { tracer, camera } = this;
+        if (!tracer || !camera) {
+            return;
+        }
+        if (this.targetWhite > 0 && this.shownWhite !== this.targetWhite) {
+            // The exposure eases to a new reading instead of jumping.
+            const step = Math.log(this.targetWhite / (this.shownWhite || this.targetWhite));
+            this.shownWhite = this.shownWhite > 0 && Math.abs(step) > 0.005 ? this.shownWhite * Math.exp(step * 0.12) : this.targetWhite;
+            this.overlayKey = '';
+        }
+        const key = `picture:${canvas.width}x${canvas.height}`;
+        if (key === this.overlayKey) {
+            return;
+        }
+        this.overlayKey = key;
+        tracer.drawPicture(camera, this.pictureLook(), fitPicture(canvas.width, canvas.height, camera.resolution));
     }
 
     private drawOverlay(): void {
@@ -1439,19 +1799,47 @@ export class LightSession {
             canvas.height = height;
             this.overlayKey = '';
         }
+        if (this.state.pictureOpen && this.camera) {
+            this.drawPicture(canvas);
+            return;
+        }
         const key = `${width}x${height}:${JSON.stringify(camera)}:${this.state.mapVersion}`;
         if (key === this.overlayKey) {
             return;
         }
         this.overlayKey = key;
         const mmToScene = 1 / (this.module?.unitsToMm ?? 1);
-        tracer.drawOverlay(camera, world, this.bodies, this.selectedPlaneSpec(), mmToScene, this.worldCenter);
+        tracer.drawOverlay(camera, world, this.camera, this.bodies, this.selectedPlaneSpec(), mmToScene, this.worldCenter);
     }
 
     private fail(message: string): void {
         this.fatalError = message;
         this.publish({ status: 'error', message });
     }
+}
+
+/** Where a camera's picture sits in a box of this size: as large as fits, centred (x, y, width, height). */
+export function fitPicture(width: number, height: number, resolution: readonly number[]): [number, number, number, number] {
+    const scale = Math.min(width / resolution[0], height / resolution[1]);
+    const [w, h] = [resolution[0] * scale, resolution[1] * scale];
+    return [(width - w) / 2, (height - h) / 2, w, h];
+}
+
+function sameView(a: CameraSensorSpec | null, b: CameraSensorSpec | null): boolean {
+    return a === b || (a !== null && b !== null && a.fovDeg === b.fovDeg
+        && [0, 1, 2].every((axis) => a.position[axis] === b.position[axis] && a.forward[axis] === b.forward[axis] && a.up[axis] === b.up[axis]));
+}
+
+/** The median relative error over a sample of the picture's lit pixels; infinite when none is. */
+function medianLitError(readout: CameraReadout): number {
+    const errors: number[] = [];
+    for (let pixel = 0; pixel < readout.luminance.length; pixel += 7) {
+        if (readout.luminance[pixel] > 0) {
+            errors.push(readout.relativeError[pixel]);
+        }
+    }
+    errors.sort((a, b) => a - b);
+    return errors.length > 0 ? errors[errors.length >> 1] : Infinity;
 }
 
 /** "following Sphere, bound 1.00 · pinned …": the scenes and shapes a world traces, for the panel header. */

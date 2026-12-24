@@ -6,7 +6,15 @@
  */
 
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from '../tracer/events';
-import type { AtlasLayout } from './atlas';
+import type { AtlasLayout, AtlasSlot } from './atlas';
+
+/** What a camera has gathered from one viewpoint, set aside while it looks from another. */
+export interface CameraTallies {
+    photons: number;
+    tally: Float64Array;
+    squared: Float64Array;
+    pass: { tally: Float64Array; squared: Float64Array; gridVariance: Float64Array };
+}
 
 export class TallyAccumulator {
     /** Per atlas texel: ΣX, ΣY, ΣZ, count (interleaved by 4). */
@@ -19,6 +27,8 @@ export class TallyAccumulator {
     public photons = 0;
     /** Launched photons that have not ended yet: their remaining events are still to come. */
     public inFlight = 0;
+    /** Photons launched before the camera took its present viewpoint; its picture is over the later ones. */
+    private cameraFrom = 0;
 
     /**
      * The camera pass's sums, when the world has a camera: per pixel ΣX, ΣY,
@@ -36,6 +46,57 @@ export class TallyAccumulator {
         this.camera = cameraPixels > 0
             ? { tally: new Float64Array(cameraPixels * 4), squared: new Float64Array(cameraPixels), gridVariance: new Float64Array(cameraPixels) }
             : null;
+    }
+
+    /** Photons launched since the camera took its present viewpoint, the N of its picture. */
+    public get cameraPhotons(): number {
+        return this.photons - this.cameraFrom;
+    }
+
+    /**
+     * Empties the camera's part (its atlas slot and its pass) for a new
+     * viewpoint and returns it; everything else keeps accumulating. The few
+     * photons in flight at the switch (one pass's worth at most) show their
+     * remaining hits to the new viewpoint without being counted in its N.
+     */
+    public takeCamera(slot: AtlasSlot): CameraTallies | null {
+        if (!this.camera) {
+            return null;
+        }
+        const taken: CameraTallies = {
+            photons: this.cameraPhotons,
+            tally: new Float64Array(slot.width * slot.height * 4),
+            squared: new Float64Array(slot.width * slot.height),
+            pass: { tally: this.camera.tally.slice(), squared: this.camera.squared.slice(), gridVariance: this.camera.gridVariance.slice() },
+        };
+        for (let row = 0; row < slot.height; row++) {
+            const from = (slot.y + row) * this.layout.width + slot.x;
+            taken.tally.set(this.tally.subarray(from * 4, (from + slot.width) * 4), row * slot.width * 4);
+            taken.squared.set(this.tallySquared.subarray(from, from + slot.width), row * slot.width);
+            this.tally.fill(0, from * 4, (from + slot.width) * 4);
+            this.tallySquared.fill(0, from, from + slot.width);
+        }
+        this.camera.tally.fill(0);
+        this.camera.squared.fill(0);
+        this.camera.gridVariance.fill(0);
+        this.cameraFrom = this.photons;
+        return taken;
+    }
+
+    /** Puts back what takeCamera() returned, the camera being back at that viewpoint. */
+    public restoreCamera(slot: AtlasSlot, saved: CameraTallies): void {
+        if (!this.camera) {
+            return;
+        }
+        for (let row = 0; row < slot.height; row++) {
+            const to = (slot.y + row) * this.layout.width + slot.x;
+            this.tally.set(saved.tally.subarray(row * slot.width * 4, (row + 1) * slot.width * 4), to * 4);
+            this.tallySquared.set(saved.squared.subarray(row * slot.width, (row + 1) * slot.width), to);
+        }
+        this.camera.tally.set(saved.pass.tally);
+        this.camera.squared.set(saved.pass.squared);
+        this.camera.gridVariance.set(saved.pass.gridVariance);
+        this.cameraFrom = this.photons - saved.photons;
     }
 
     /** Adds a fold of the camera pass's targets: (ΣX, ΣY, ΣZ, samples) and (ΣY², Σ grid variance, -, -) per pixel. */

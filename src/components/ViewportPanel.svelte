@@ -75,6 +75,8 @@
             {/if}
         </div>
         <section id="preview" aria-label="Surface preview"></section>
+        <!-- What the light workbench lays over the viewport. -->
+        <slot />
         {#if shapeHandles}
             <ShapeHandles {...shapeHandles} />
         {/if}

@@ -26,15 +26,17 @@ import { UniformBinder } from '../../core/gl/uniforms';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import type { TallyAccumulator } from '../sensors/accumulator';
 import type { AtlasLayout } from '../sensors/atlas';
+import { SHOULDER_KNEE, SHOULDER_WHITE } from '../sensors/camera-image';
 import { spectralBins, spectralScale, type SpectralValue } from '../spectra/materials';
 import { BAND_BINS, BAND_MIN_NM, cieX, cieY, cieZ } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName, regionUniformName } from '../world/compose';
-import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, irradianceGridNeeded, isDiffuseSurface, MAX_BODIES, MAX_EMITTERS, MAX_EVENT_OUTPUTS, MAX_MATERIALS, sensorBinGrid, type EmitterSpec, type LightWorld, type MediumSpec, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
+import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, irradianceGridNeeded, keepsIrradiance, MAX_BODIES, MAX_EMITTERS, MAX_EVENT_OUTPUTS, MAX_MATERIALS, sensorBinGrid, type CameraSensorSpec, type EmitterSpec, type LightWorld, type MediumSpec, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
 import overlayVertexSource from '../shaders/overlay.vert.glsl?raw';
+import pictureFragmentSource from '../shaders/picture.frag.glsl?raw';
 import splatFragmentSource from '../shaders/splat.frag.glsl?raw';
 import splatVertexSource from '../shaders/splat.vert.glsl?raw';
 
@@ -110,10 +112,10 @@ interface IrradianceLayout {
 }
 
 /** The bodies' irradiance grids with cells `growth` times their finest. */
-function irradianceLayout(bodies: TraceBody[], growth: number): IrradianceLayout {
+function irradianceLayout(bodies: TraceBody[], liveView: boolean, growth: number): IrradianceLayout {
     let patches = 0;
     const grids = bodies.map((body): IrradianceGrid | null => {
-        if (!body.materials.some(isDiffuseSurface)) {
+        if (!body.materials.some((material) => keepsIrradiance(material, liveView))) {
             return null;
         }
         const { min, max } = body.worldBounds;
@@ -139,10 +141,14 @@ interface SurfaceCells {
     eps: number;
     start: number;
     count: number;
+    /** The body's emitting area, mm². */
+    areaMm2: number;
 }
 
 export interface TraceFrame {
     world: LightWorld;
+    /** The world's camera as it stands now: the picture's can be moved without rebuilding the world. */
+    camera: CameraSensorSpec | null;
     /** The world's bodies, resolved, in the order the program was composed. */
     bodies: TraceBody[];
     /** Around all bodies, world mm; null without bodies. */
@@ -153,6 +159,25 @@ export interface TraceFrame {
     emitterInBandW: number[];
     /** CIE XYZ of the emitted light per watt of in-band flux, all emitters mixed. */
     emissionXyz: [number, number, number];
+}
+
+/** A camera-sized pair of targets the camera pass adds samples to. */
+interface CameraSums {
+    targets: [FloatTarget, FloatTarget];
+    fbo: WebGLFramebuffer;
+}
+
+/** How a picture is shown (picture.frag.glsl). */
+export interface PictureLook {
+    /** The traced picture's weight against the live one, 0 to 1. */
+    tracedShare: number;
+    /** XYZ to linear sRGB, by rows. */
+    toRgb: number[][];
+    /** The luminance shown as white, cd/m². */
+    whiteNits: number;
+    shoulder: boolean;
+    /** cd/m² per unit of the live sums. */
+    liveNits: number;
 }
 
 /** What the overlay needs from the viewport camera (core's CameraState fits). */
@@ -224,7 +249,13 @@ export class LightTracer {
      * The camera pass's sums, camera-sized: (ΣX, ΣY, ΣZ, samples) and
      * (ΣY², -, -, -) per pixel, cleared at every fold like the atlas.
      */
-    private cameraSums: { targets: [FloatTarget, FloatTarget]; fbo: WebGLFramebuffer } | null = null;
+    private cameraSums: CameraSums | null = null;
+    /** The live picture's sums, the same but kept until clearLive(). */
+    private liveSums: CameraSums | null = null;
+    private readonly pictureProgram: WebGLProgram;
+    private readonly pictureUniforms: UniformBinder;
+    /** The traced picture to show, XYZ in cd/m². */
+    private traced: FloatTarget | null = null;
     /**
      * The irradiance grids' sums, kept for the whole run (cleared with the
      * photons, not at folds: the camera pass reads them on the GPU), and the
@@ -272,6 +303,9 @@ export class LightTracer {
         this.splatUniforms = new UniformBinder(gl, this.splatProgram);
         this.overlayProgram = createProgram(gl, overlayVertexSource, overlayFragmentSource);
         this.overlayUniforms = new UniformBinder(gl, this.overlayProgram);
+
+        this.pictureProgram = createProgram(gl, fullscreenVertexSource, pictureFragmentSource);
+        this.pictureUniforms = new UniformBinder(gl, this.pictureProgram);
 
         // Three state targets plus the events, one draw buffer each.
         const drawBuffers = Math.min(gl.getParameter(gl.MAX_DRAW_BUFFERS) as number, gl.getParameter(gl.MAX_COLOR_ATTACHMENTS) as number);
@@ -475,12 +509,10 @@ export class LightTracer {
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.countersFbo);
         gl.clearBufferfv(gl.COLOR, 0, zero);
-        if (this.cameraSums) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, this.cameraSums.fbo);
-            gl.clearBufferfv(gl.COLOR, 0, zero);
-            gl.clearBufferfv(gl.COLOR, 1, zero);
-        }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (this.cameraSums) {
+            this.clearCameraSums(this.cameraSums);
+        }
     }
 
     // --- Trace and splat -------------------------------------------------------
@@ -596,21 +628,69 @@ export class LightTracer {
      * what it sees through mirrors, dielectrics and thin sheets.
      */
     public traceCamera(frame: TraceFrame, firstIndex: number, count: number): void {
+        if (frame.camera && count > 0) {
+            this.cameraSums = this.sizeCameraSums(this.cameraSums, frame.camera);
+            this.runCameraPasses(frame, this.cameraSums, firstIndex, count, false);
+        }
+    }
+
+    /** Adds `count` samples per pixel of the live picture, read from the irradiance grids as they stand. */
+    public traceLive(frame: TraceFrame, firstIndex: number, count: number): void {
+        if (frame.camera && count > 0) {
+            this.liveSums = this.sizeCameraSums(this.liveSums, frame.camera);
+            this.runCameraPasses(frame, this.liveSums, firstIndex, count, true);
+        }
+    }
+
+    /** Forgets the live picture: the camera moved, or the world changed. */
+    public clearLive(): void {
+        if (this.liveSums) {
+            this.clearCameraSums(this.liveSums);
+        }
+    }
+
+    /** The live picture's sums, (ΣX, ΣY, ΣZ, samples) per pixel, or null before any. */
+    public readLive(): Float32Array | null {
+        if (!this.liveSums) {
+            return null;
+        }
+        const gl = this.gl;
+        const { width, height } = this.liveSums.targets[0];
+        const sums = new Float32Array(width * height * 4);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.liveSums.fbo);
+        gl.readBuffer(gl.COLOR_ATTACHMENT0);
+        gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, sums);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        return sums;
+    }
+
+    private sizeCameraSums(sums: CameraSums | null, camera: CameraSensorSpec): CameraSums {
+        const [width, height] = camera.resolution;
+        if (sums && sums.targets[0].width === width && sums.targets[0].height === height) {
+            return sums;
+        }
+        this.releaseSums(sums);
+        const targets: [FloatTarget, FloatTarget] = [this.createFloatTarget(width, height), this.createFloatTarget(width, height)];
+        const made = { targets, fbo: this.createFramebuffer(targets) };
+        this.clearCameraSums(made);
+        return made;
+    }
+
+    private clearCameraSums(sums: CameraSums): void {
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sums.fbo);
+        gl.clearBufferfv(gl.COLOR, 0, new Float32Array(4));
+        gl.clearBufferfv(gl.COLOR, 1, new Float32Array(4));
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    private runCameraPasses(frame: TraceFrame, sums: CameraSums, firstIndex: number, count: number, live: boolean): void {
         const gl = this.gl;
         const uniforms = this.traceUniforms;
-        const sensor = frame.world.sensors.find((candidate) => candidate.kind === 'camera');
-        if (!this.traceProgram || !uniforms || !sensor || sensor.kind !== 'camera' || count <= 0) {
+        if (!this.traceProgram || !uniforms) {
             return;
         }
-        const [width, height] = sensor.resolution;
-        if (!this.cameraSums || this.cameraSums.targets[0].width !== width || this.cameraSums.targets[0].height !== height) {
-            this.releaseCameraSums();
-            const targets: [FloatTarget, FloatTarget] = [this.createFloatTarget(width, height), this.createFloatTarget(width, height)];
-            this.cameraSums = { targets, fbo: this.createFramebuffer(targets) };
-            gl.bindFramebuffer(gl.FRAMEBUFFER, this.cameraSums.fbo);
-            gl.clearBufferfv(gl.COLOR, 0, new Float32Array(4));
-            gl.clearBufferfv(gl.COLOR, 1, new Float32Array(4));
-        }
+        const { width, height } = sums.targets[0];
         this.prepareSurfaces(frame, uniforms);
         this.prepareLocalBounds(frame, uniforms);
         this.prepareIrradiance(frame);
@@ -622,7 +702,8 @@ export class LightTracer {
         gl.bindTexture(gl.TEXTURE_2D, this.surfaceCellsTexture);
         this.bindTraceUniforms(uniforms, frame);
         uniforms.set1i('uOptCameraPass', 1);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.cameraSums.fbo);
+        uniforms.set1i('uOptLivePass', live ? 1 : 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sums.fbo);
         gl.viewport(0, 0, width, height);
         gl.enable(gl.BLEND);
         gl.blendEquation(gl.FUNC_ADD);
@@ -632,6 +713,7 @@ export class LightTracer {
             gl.drawArrays(gl.TRIANGLES, 0, 3);
         }
         uniforms.set1i('uOptCameraPass', 0);
+        uniforms.set1i('uOptLivePass', 0);
         gl.disable(gl.BLEND);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -651,9 +733,9 @@ export class LightTracer {
             return null;
         }
         // Every body's cells grow by the same factor until all fit the budget.
-        let layout = irradianceLayout(frame.bodies, 1);
+        let layout = irradianceLayout(frame.bodies, frame.world.liveView, 1);
         for (let growth = 1.02; layout.patches > IRRADIANCE_PATCHES; growth *= 1.02) {
-            layout = irradianceLayout(frame.bodies, growth);
+            layout = irradianceLayout(frame.bodies, frame.world.liveView, growth);
         }
         if (this.irradiance && JSON.stringify(this.irradiance.layout) === JSON.stringify(layout)) {
             return this.irradiance;
@@ -681,15 +763,14 @@ export class LightTracer {
         this.irradiance = null;
     }
 
-    private releaseCameraSums(): void {
-        if (!this.cameraSums) {
+    private releaseSums(sums: CameraSums | null): void {
+        if (!sums) {
             return;
         }
-        this.gl.deleteFramebuffer(this.cameraSums.fbo);
-        for (const target of this.cameraSums.targets) {
+        this.gl.deleteFramebuffer(sums.fbo);
+        for (const target of sums.targets) {
             this.gl.deleteTexture(target.texture);
         }
-        this.cameraSums = null;
     }
 
     private setSplatTarget(mode: number, width: number, height: number): void {
@@ -719,6 +800,8 @@ export class LightTracer {
         uniforms.set1i('uOptCellPass', 0);
         uniforms.set1i('uOptLocalPass', 0);
         uniforms.set1i('uOptCameraPass', 0);
+        uniforms.set1i('uOptLivePass', 0);
+        uniforms.set1i('uOptLiveView', world.liveView ? 1 : 0);
         uniforms.set1i('uOptSurfaceCells', TRACE_SURFACE_UNIT);
         uniforms.set1i('uOptLocalBounds', TRACE_LOCAL_UNIT);
         this.gl.activeTexture(this.gl.TEXTURE0 + TRACE_LOCAL_UNIT);
@@ -757,13 +840,14 @@ export class LightTracer {
             }
             if (sensor.kind === 'camera') {
                 camera = index;
-                const [width, height] = sensor.resolution;
-                const tanV = Math.tan((sensor.fovDeg * Math.PI) / 360);
+                const now = frame.camera ?? sensor;
+                const [width, height] = now.resolution;
+                const tanV = Math.tan((now.fovDeg * Math.PI) / 360);
                 const tanU = (tanV * width) / height;
-                uniforms.set3f('uOptCameraPos', ...sensor.position);
-                uniforms.set3f('uOptCameraForward', ...sensor.forward);
-                uniforms.set3f('uOptCameraRight', ...sensor.right);
-                uniforms.set3f('uOptCameraUp', ...sensor.up);
+                uniforms.set3f('uOptCameraPos', ...now.position);
+                uniforms.set3f('uOptCameraForward', ...now.forward);
+                uniforms.set3f('uOptCameraRight', ...now.right);
+                uniforms.set3f('uOptCameraUp', ...now.up);
                 uniforms.set2f('uOptCameraTan', tanU, tanV);
                 uniforms.set1f('uOptCameraPixelArea', ((2 * tanU) / width) * ((2 * tanV) / height));
                 const size = uniforms.location('uOptCameraSize');
@@ -915,16 +999,18 @@ export class LightTracer {
             gl.readBuffer(gl.COLOR_ATTACHMENT0);
             gl.readPixels(0, 0, CELL_PASS_WIDTH, rows, gl.RGBA, gl.FLOAT, marks);
             const active: number[] = [];
+            let shellCells = 0;
             for (let cell = 0; cell < cells; cell++) {
                 if (marks[cell * 4] > 0.5) {
                     active.push(cell);
+                    shellCells += marks[cell * 4 + 1];
                 }
             }
             if (active.length === 0) {
                 this.surfaceError = `Emissive body '${emitter.body}' has no surface inside its bounds.`;
                 continue;
             }
-            this.surfaceCells.set(index, { body, origin: [...min], size, dims, eps, start, count: active.length });
+            this.surfaceCells.set(index, { body, origin: [...min], size, dims, eps, start, count: active.length, areaMm2: (shellCells * size ** 3) / (2 * eps) });
             lists.push(active);
             start += active.length;
         }
@@ -1099,6 +1185,89 @@ export class LightTracer {
         return this.fences.length;
     }
 
+    // --- The picture --------------------------------------------------------------
+
+    /** The traced picture to show: XYZ per pixel in cd/m², row 0 at the bottom. */
+    public setTracedPicture(xyz: Float64Array, width: number, height: number): void {
+        const gl = this.gl;
+        if (!this.traced || this.traced.width !== width || this.traced.height !== height) {
+            if (this.traced) {
+                gl.deleteTexture(this.traced.texture);
+            }
+            this.traced = this.createFloatTarget(width, height);
+        }
+        const texels = new Float32Array(width * height * 4);
+        for (let pixel = 0; pixel < width * height; pixel++) {
+            texels[pixel * 4] = xyz[pixel * 3];
+            texels[pixel * 4 + 1] = xyz[pixel * 3 + 1];
+            texels[pixel * 4 + 2] = xyz[pixel * 3 + 2];
+        }
+        gl.bindTexture(gl.TEXTURE_2D, this.traced.texture);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.FLOAT, texels);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+
+    /** Draws the picture over the whole canvas, fitted into `rect` (canvas pixels, y up). */
+    public drawPicture(camera: CameraSensorSpec, look: PictureLook, rect: [number, number, number, number]): void {
+        this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
+        this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        this.shadePicture(camera, look, rect);
+    }
+
+    /** The picture as RGBA8, row 0 at the bottom. */
+    public readPicture(camera: CameraSensorSpec, look: PictureLook, width: number, height: number): Uint8ClampedArray {
+        const gl = this.gl;
+        const buffer = requireObject(gl.createRenderbuffer(), 'renderbuffer');
+        const framebuffer = requireObject(gl.createFramebuffer(), 'framebuffer');
+        gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, height);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, buffer);
+        gl.viewport(0, 0, width, height);
+        this.shadePicture(camera, look, [0, 0, width, height]);
+        const pixels = new Uint8Array(width * height * 4);
+        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteFramebuffer(framebuffer);
+        gl.deleteRenderbuffer(buffer);
+        return new Uint8ClampedArray(pixels.buffer);
+    }
+
+    private shadePicture(camera: CameraSensorSpec, look: PictureLook, rect: [number, number, number, number]): void {
+        const gl = this.gl;
+        const [width, height] = camera.resolution;
+        const fits = (target: FloatTarget | undefined | null): WebGLTexture | null => (target && target.width === width && target.height === height ? target.texture : null);
+        const traced = fits(this.traced);
+        const live = fits(this.liveSums?.targets[0]);
+        const u = this.pictureUniforms;
+        gl.useProgram(this.pictureProgram);
+        gl.bindVertexArray(this.emptyVao);
+        gl.disable(gl.BLEND);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, live);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, traced);
+        u.set1i('uTraced', 0);
+        u.set1i('uLive', 1);
+        u.set1f('uLiveNits', live ? look.liveNits : 0);
+        u.set1f('uTracedShare', traced ? look.tracedShare : 0);
+        const pixels = u.location('uPixels');
+        if (pixels !== null) {
+            gl.uniform2i(pixels, width, height);
+        }
+        u.set4f('uRect', ...rect);
+        look.toRgb.forEach((row, index) => u.set3f(`uToRgb[${index}]`, row[0], row[1], row[2]));
+        u.set1f('uWhite', Math.max(1e-30, look.whiteNits));
+        u.set1i('uShoulder', look.shoulder ? 1 : 0);
+        u.set2f('uShoulderShape', SHOULDER_KNEE, SHOULDER_WHITE);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindVertexArray(null);
+    }
+
     // --- Viewport overlay -------------------------------------------------------
 
     public setMapPixels(pixels: Uint8ClampedArray, width: number, height: number): void {
@@ -1118,7 +1287,7 @@ export class LightTracer {
      * source over the viewport. `mmToScene` converts optics millimetres into
      * the viewport's scene units.
      */
-    public drawOverlay(camera: OverlayCamera, world: LightWorld, bodies: TraceBody[], mapPlane: PlaneSensorSpec | null, mmToScene: number, worldCenter: Vec3): void {
+    public drawOverlay(camera: OverlayCamera, world: LightWorld, worldCamera: CameraSensorSpec | null, bodies: TraceBody[], mapPlane: PlaneSensorSpec | null, mmToScene: number, worldCenter: Vec3): void {
         const gl = this.gl;
         const width = this.canvas.width;
         const height = this.canvas.height;
@@ -1166,10 +1335,7 @@ export class LightTracer {
         const outlineCount = values.length / OVERLAY_FLOATS_PER_VERTEX - outlineStart;
         // Cameras: a frustum reaching a third of the way to the world's centre (lines).
         const frustumStart = values.length / OVERLAY_FLOATS_PER_VERTEX;
-        for (const sensor of world.sensors) {
-            if (sensor.kind !== 'camera') {
-                continue;
-            }
+        for (const sensor of worldCamera ? [worldCamera] : []) {
             const toCentre = Math.hypot(...[0, 1, 2].map((axis) => worldCenter[axis] - sensor.position[axis]));
             const depth = Math.max(5, toCentre / 3);
             const tanV = Math.tan((sensor.fovDeg * Math.PI) / 360);
@@ -1274,7 +1440,12 @@ export class LightTracer {
         gl.deleteProgram(this.splatProgram);
         gl.deleteProgram(this.overlayProgram);
         this.releaseAtlas();
-        this.releaseCameraSums();
+        this.releaseSums(this.cameraSums);
+        this.releaseSums(this.liveSums);
+        gl.deleteProgram(this.pictureProgram);
+        if (this.traced) {
+            gl.deleteTexture(this.traced.texture);
+        }
         this.releaseIrradiance();
         if (this.cellPass) {
             gl.deleteTexture(this.cellPass.target.texture);
@@ -1458,6 +1629,7 @@ function packEmitters(emitters: EmitterSpec[], inBandW: number[], surfaces: Map<
                 a.set([...cells.origin, cells.size], o);
                 b.set([...cells.dims, cells.eps], o);
                 n.set([cells.start, cells.count, cells.body, 0], o);
+                info[o + 3] = cells.areaMm2;
             }
             return;
         }
