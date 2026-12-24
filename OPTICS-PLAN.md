@@ -131,7 +131,7 @@ interface GeometryModule {
      */
     form: { kind: 'solid' } | { kind: 'shell'; thicknessMm: number; floorMm: number };
     /** Declared Lipschitz bound of `entry` (1 = exact distance). */
-    lipschitz: number;
+    lipschitz: number | null;        // null while it is measured
     /** A shape program's bound per height band (src/core/gl/step-bands.ts), else null. */
     lipschitzBands: StepBands | null;
     /** Content hash of everything above, recorded in results. */
@@ -769,7 +769,7 @@ On demand or later:
 - **Hit tolerance in distance** (done, *Hits in distance* above).
 - **Over-relaxed marching:** steps of ω times the safe step (ω about 1.6), taken back when the new point's safe sphere and the old one don't overlap (Keinert et al., *Enhanced sphere tracing*). Safe, and it speeds the march wherever it creeps, as when leaving a surface: that would win back what the exact restart offset costs (about 10 % on Cell Vase).
 - **A study on a real design** (done 2026-12-24, in the private workspace: a printed pendant around an opal bulb, by filament, bead width, bulb height, cap and diffuser). What it found missing, most important first:
-  - **Distance bounds of pinned scenes:** a scene whose shape program holds a `glsl.field` step has no analytic bound, and `pinnedScene()` then traces it as if it were 1, without a word. The shade measured 1.95: photons stepped through its wall, which came out half as bright, with 82 % of the light getting out where 76 % does. The study declares `lipschitz` for now. It should be measured, as the viewport does, or refused, as `shapeBody()` does.
+  - **Distance bounds of scenes** (fixed 2026-12-24): a scene without an analytic bound (GLSL, or a `glsl.field` step) was traced as if it were 1, without a word. The shade measured 1.95: photons stepped through its wall, which came out half as bright, with 82 % of the light getting out where 76 % does. `src/core/scene-bound.ts` now measures such a scene, pinned or followed, on the slicer's GPU grid at its current values (never below the steepest slope found; 1 for an exact field), the run waits for it, and a failure is an error. The panel's geometry line shows the bound. The shade's figures now agree with those at any larger bound, for emboss depths up to 0.06. The grid is 128 × 128 × 96, so detail finer than its spacing can still be missed: raise `lipschitz` to check.
   - **Measured filaments** (Phase 2's swatches): the ranking of filaments and bead widths rests on guessed scattering and absorption.
   - **Emissive bodies through glass** (below): an opal bulb behind a partly clear wall is dark in the picture, so a natural-filament shade's look cannot be judged.
   - **The printed bead's width** comes from the scene's slicer block only; a study cannot set it on a pinned scene.

@@ -232,6 +232,8 @@ export class LightSession {
     private studyError: string | null = null;
     private compileError: string | null = null;
     private fatalError: string | null = null;
+    /** The world waits for a scene's distance bound (GeometryModule.lipschitz); it is rebuilt once measured. */
+    private measuringBound = false;
 
     private world: LightWorld | null = null;
     private bodies: TraceBody[] = [];
@@ -957,6 +959,7 @@ export class LightSession {
             return;
         }
         this.studyError = null;
+        this.measuringBound = false;
         // Suite and comparison runs trace the study as written.
         if (this.state.viewCamera && !this.job) {
             const view = this.viewCameraSensor();
@@ -975,7 +978,14 @@ export class LightSession {
         }
 
         try {
-            this.bodies = resolveBodies(world.bodies, this.module, library);
+            const bodies = resolveBodies(world.bodies, this.module, library);
+            if (!bodies) {
+                this.measuringBound = true;
+                this.dropWorld();
+                this.publish({ status: this.currentStatus(), message: this.statusMessage(), checks: [] });
+                return;
+            }
+            this.bodies = bodies;
         } catch (error) {
             this.studyError = `studies/${this.study?.id}: ${error instanceof Error ? error.message : String(error)}`;
             this.dropWorld();
@@ -1167,7 +1177,7 @@ export class LightSession {
         if (this.currentError()) {
             return 'error';
         }
-        if (!this.tracer?.hasTraceProgram || this.tracer.isCompiling) {
+        if (this.measuringBound || !this.tracer?.hasTraceProgram || this.tracer.isCompiling) {
             return 'compiling';
         }
         if (this.accumulator && this.world && this.accumulator.photons >= this.world.trace.photonBudget && this.accumulator.inFlight === 0) {
@@ -1183,7 +1193,7 @@ export class LightSession {
         }
         switch (this.currentStatus()) {
             case 'compiling':
-                return 'Compiling the trace shader…';
+                return this.measuringBound ? 'Measuring the scene\'s distance bound…' : 'Compiling the trace shader…';
             case 'done':
                 return 'Photon budget reached.';
             case 'paused':
@@ -1200,7 +1210,12 @@ export class LightSession {
         this.frameHandle = requestAnimationFrame(this.frame);
         const tracer = this.tracer;
         const world = this.world;
-        if (!tracer || !world || this.fatalError) {
+        if (!tracer || this.fatalError) {
+            return;
+        }
+        if (!world) {
+            // A batch moves on from a study that cannot be built.
+            this.pollBatch(this.currentStatus());
             return;
         }
 
@@ -1439,12 +1454,12 @@ export class LightSession {
     }
 }
 
-/** "following Sphere · pinned Light Trap": the scenes a world traces, for the panel header. */
+/** "following Sphere, bound 1.00 · pinned …": the scenes and shapes a world traces, for the panel header. */
 function geometryLabel(bodies: TraceBody[]): string | null {
     const parts = new Set<string>();
     for (const body of bodies) {
         if (body.sceneTitle !== null) {
-            parts.add(`${body.followsScene ? 'following' : 'pinned'} ${body.sceneTitle}`);
+            parts.add(`${body.followsScene ? 'following' : 'pinned'} ${body.sceneTitle}, bound ${body.lipschitz.toFixed(2)}`);
         } else if (body.fromShape) {
             parts.add(`shape '${body.id}', bound ${body.lipschitz.toFixed(2)}`);
         }

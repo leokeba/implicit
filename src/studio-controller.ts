@@ -19,6 +19,7 @@ import { getShapeProgramRecord } from './core/scene-manifest';
 import type { ShaderReloadResult } from './core/renderer';
 import type { CurvePoint } from './core/curves';
 import { resolveSceneConfiguration } from './core/scene-configuration';
+import { SceneBoundMeter } from './core/scene-bound';
 import { SceneGeometryFeed, SceneGeometryLibrary, type SceneGeometryForm } from './core/scene-geometry';
 import type { GeometryFeed, GeometryLibrary } from './optics/geometry/contract';
 import type { CameraState } from './core/renderer/types';
@@ -99,11 +100,12 @@ export class StudioController {
     private cachedBaseToolpath: { cacheKey: string; baseToolpath: VaseBaseToolpath } | null;
     private toolpathAutoScaleDomain = true;
     /** The active scene as optics geometry (src/core/scene-geometry.ts). */
-    private readonly sceneGeometry = new SceneGeometryFeed();
+    private readonly sceneBounds = new SceneBoundMeter();
+    private readonly sceneGeometry = new SceneGeometryFeed(this.sceneBounds);
     private readonly sceneLibrary = new SceneGeometryLibrary(() => ({
         printerModels: this.printerModels,
         filamentProfiles: this.filamentProfiles,
-    }));
+    }), this.sceneBounds);
     /** What pinned scene resolutions depend on, as of the last notification. */
     private sceneLibraryKey = '';
 
@@ -955,7 +957,7 @@ export class StudioController {
             settings: this.resolvedSettings,
             uniformValues: this.resolvedUniformValues,
             manifestError: getActiveSceneManifestError(),
-            lipschitz: bound?.used ?? 1,
+            lipschitz: bound?.analytic ?? null,
             lipschitzBands: bound?.bands ?? null,
         });
         const controlDefinitions = getSceneControlDefinitions();

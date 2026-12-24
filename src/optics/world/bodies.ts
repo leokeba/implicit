@@ -70,14 +70,16 @@ const BOX_MARGIN_MM = 0.01;
 /**
  * Resolves every body; `scene` is the followed scene's module, needed when a
  * body follows it, and `library` resolves scenes named by id and compiles
- * shape programs. Throws with a readable message when a scene is missing or
- * broken, or a shape does not compile.
+ * shape programs. Null while a scene's distance bound is still measured.
+ * Throws with a readable message when a scene is missing or broken, or a
+ * shape does not compile.
  */
-export function resolveBodies(bodies: BodySpec[], scene: GeometryModule | null, library: BodyGeometryResolver): TraceBody[] {
-    return bodies.map((body) => resolveBody(body, scene, library));
+export function resolveBodies(bodies: BodySpec[], scene: GeometryModule | null, library: BodyGeometryResolver): TraceBody[] | null {
+    const resolved = bodies.map((body) => resolveBody(body, scene, library));
+    return resolved.every((body) => body !== null) ? resolved : null;
 }
 
-function resolveBody(body: BodySpec, scene: GeometryModule | null, library: BodyGeometryResolver): TraceBody {
+function resolveBody(body: BodySpec, scene: GeometryModule | null, library: BodyGeometryResolver): TraceBody | null {
     const { material } = body;
     const region = material.kind === 'regions'
         ? { glsl: material.glsl, entry: material.entry, uniformNames: Object.keys(material.uniforms).sort() }
@@ -110,6 +112,9 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, library: Body
         if (!scene) {
             throw new Error(`Body '${body.id}' has no geometry.`);
         }
+        if (scene.lipschitz === null) {
+            return null;
+        }
         const localBounds = scaleBounds(scene.bounds, scene.unitsToMm);
         const printed = scene.form.kind === 'shell';
         return {
@@ -138,7 +143,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, library: Body
             translateMm: body.transform.translateMm,
             rows,
             ...surfaces,
-            // The study's bound and the scene's own, whichever is larger.
+            // The study's bound and the scene's own (analytic or measured), whichever is larger.
             lipschitz: Math.max(body.lipschitz, scene.lipschitz),
             lipschitzBands: scene.lipschitzBands && {
                 ...scene.lipschitzBands,
@@ -150,7 +155,7 @@ function resolveBody(body: BodySpec, scene: GeometryModule | null, library: Body
 
     const { source } = body;
     if (source.kind === 'shape') {
-        let module: GeometryModule;
+        let module: ReturnType<BodyGeometryResolver['compileShape']>;
         try {
             module = library.compileShape({ shape: source.shape, helpers: source.helpers, boundsMm: source.boundsMm, lipschitz: source.lipschitz });
         } catch (error) {

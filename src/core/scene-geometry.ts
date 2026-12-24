@@ -22,6 +22,7 @@ import { isShape, isShapeNode } from '../shape-runtime';
 import { packShapeSlots, SHAPE_SLOT_ARRAY, shapeSlotKey } from './gl/shape-slots';
 import type { StepBands } from './gl/step-bands';
 import type { PrinterModel } from './printer-models';
+import type { SceneBoundMeter } from './scene-bound';
 import { NO_SCENE_OVERRIDES, resolveSceneConfiguration } from './scene-configuration';
 import { hashString } from './script-host';
 import { evaluateShapeBound } from './shape/bounds';
@@ -42,8 +43,8 @@ interface SceneGeometryInputs {
     settings: VaseSlicerSettings;
     uniformValues: Record<string, number>;
     manifestError: string | null;
-    /** The scene's distance bound (a shape program's), else 1. */
-    lipschitz: number;
+    /** A shape program's analytic distance bound; null without one, and it is then measured. */
+    lipschitz: number | null;
     /** A shape program's analytic bound per height band, when it has one. */
     lipschitzBands: StepBands | null;
 }
@@ -61,6 +62,14 @@ interface Subscriber {
 export class SceneGeometryFeed {
     private readonly subscribers = new Map<SceneGeometryForm, Set<Subscriber>>();
     private inputs: SceneGeometryInputs | null = null;
+
+    public constructor(private readonly meter: SceneBoundMeter) {
+        meter.subscribe(() => {
+            if (this.inputs?.lipschitz === null) {
+                this.publish(this.inputs);
+            }
+        });
+    }
 
     public forForm(form: SceneGeometryForm): GeometryFeed {
         return {
@@ -101,7 +110,7 @@ export class SceneGeometryFeed {
 
         let module: GeometryModule;
         try {
-            module = buildSceneGeometryModule(form, composeActiveSceneGeometrySource(), this.inputs);
+            module = buildSceneGeometryModule(form, composeActiveSceneGeometrySource(), this.inputs, this.meter);
         } catch (error) {
             subscriber.listener.onError(error instanceof Error ? error.message : String(error));
             return;
@@ -135,7 +144,12 @@ export class SceneGeometryFeed {
 export class SceneGeometryLibrary implements GeometryLibrary {
     private readonly listeners = new Set<() => void>();
 
-    public constructor(private readonly presets: () => { printerModels: PrinterModel[]; filamentProfiles: FilamentProfile[] }) {}
+    public constructor(
+        private readonly presets: () => { printerModels: PrinterModel[]; filamentProfiles: FilamentProfile[] },
+        private readonly meter: SceneBoundMeter,
+    ) {
+        meter.subscribe(() => this.changed());
+    }
 
     public resolve(request: PinnedGeometryRequest): GeometryModule {
         const scene = getSceneManifestById(request.sceneId);
@@ -166,13 +180,12 @@ export class SceneGeometryLibrary implements GeometryLibrary {
             settings: configuration.settings,
             uniformValues: configuration.uniformValues,
             manifestError: null,
-            // A pinned scene is not measured: its analytic bound, or 1 as for any GLSL scene.
-            lipschitz: configuration.shapeBound?.lipschitz ?? 1,
+            lipschitz: configuration.shapeBound?.lipschitz ?? null,
             lipschitzBands: configuration.shapeBound?.bands ?? null,
-        });
+        }, this.meter);
     }
 
-    public compileShape(request: ShapeGeometryRequest): GeometryModule {
+    public compileShape(request: ShapeGeometryRequest): GeometryModule & { lipschitz: number } {
         return compileStudyShape(request);
     }
 
@@ -199,7 +212,7 @@ const MAX_LIPSCHITZ = 64;
  * (x and z within the largest |x| or |z| of the box, as the slicing box is
  * read), per height band too.
  */
-function compileStudyShape(request: ShapeGeometryRequest): GeometryModule {
+function compileStudyShape(request: ShapeGeometryRequest): GeometryModule & { lipschitz: number } {
     if (!isShape(request.shape)) {
         throw new Error(isShapeNode(request.shape)
             ? `shape must be a 3D shape, not a ${request.shape.kind === 'field' ? 'field' : '2D section'} ('${request.shape.op}').`
@@ -230,7 +243,7 @@ function compileStudyShape(request: ShapeGeometryRequest): GeometryModule {
     if (lipschitz > MAX_LIPSCHITZ) {
         throw new Error(`the shape's distance bound is ${lipschitz.toFixed(1)} inside its bounds; the tracer takes at most ${MAX_LIPSCHITZ}.`);
     }
-    const module: Omit<GeometryModule, 'hash'> = {
+    const module: Omit<GeometryModule, 'hash'> & { lipschitz: number } = {
         id: `shape:${program.structureHash}`,
         title: 'Shape program',
         glsl: composeShapeGeometryGlsl(program.glsl, request.helpers),
@@ -272,7 +285,7 @@ function findUniformNode(root: unknown): unknown {
     return visit(root);
 }
 
-function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometrySource, inputs: SceneGeometryInputs): GeometryModule {
+function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometrySource, inputs: SceneGeometryInputs, meter: SceneBoundMeter): GeometryModule {
     const { settings } = inputs;
 
     // Engine uniforms a scene may read (SCENE_DOMAIN_UNIFORMS), with the
@@ -313,6 +326,13 @@ function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometry
         max: [settings.maxRadius, settings.maxY, settings.maxRadius] as [number, number, number],
     };
 
+    const lipschitz = inputs.lipschitz ?? meter.boundFor({
+        sceneId: source.id,
+        settings,
+        uniformValues: inputs.uniformValues,
+        content: [source.glsl, uniforms, uniformArrays, bounds],
+    });
+
     const module: Omit<GeometryModule, 'hash'> = {
         id: `scene:${source.id}`,
         title: source.title,
@@ -323,8 +343,7 @@ function buildSceneGeometryModule(form: SceneGeometryForm, source: SceneGeometry
         unitsToMm: settings.modelScale,
         bounds,
         form: geometryForm,
-        // The tracer's range is 1 to 64 (study/runtime.ts).
-        lipschitz: Math.min(64, Math.max(1, inputs.lipschitz)),
+        lipschitz: lipschitz === null ? null : Math.min(MAX_LIPSCHITZ, Math.max(1, lipschitz)),
         lipschitzBands: inputs.lipschitzBands,
     };
     return { ...module, hash: hashString(JSON.stringify(module)) };

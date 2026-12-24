@@ -366,8 +366,9 @@ function toTransform(input: TransformInput | undefined): BodyTransform {
 
 /**
  * The scene open in the workbench, as printed (the vase-mode wall) or as a
- * solid. Raise `lipschitz` for scenes whose field overestimates distance
- * (warps, smooth unions, noise): steps shrink by the same factor.
+ * solid. Its distance bound is the shape program's analytic one, or is
+ * measured when there is none (GLSL scenes, `glsl.field` steps); `lipschitz`
+ * raises it.
  */
 export function followedScene(options: {
     id?: string;
@@ -389,7 +390,8 @@ export function followedScene(options: {
  * A scene named by id (a folder under scenes/), traced whatever is open in
  * the studio: resolved from its files with the manifest's defaults and the
  * `uniforms` given here, so the study reproduces from committed files. Use
- * `scenes.info(id, { uniforms })` in build() to place things around it.
+ * `scenes.info(id, { uniforms })` in build() to place things around it. Its
+ * distance bound comes as followedScene()'s does.
  */
 export function pinnedScene(options: {
     scene: string;

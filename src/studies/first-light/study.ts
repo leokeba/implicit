@@ -54,7 +54,7 @@ export default defineStudy({
         maxBounces: { default: 8, min: 1, max: 64, step: 1, label: 'Max bounces', section: 'Trace', description: 'Glass and frost bounce a lot: raise it for them.' },
         photonBudgetM: { default: 100, min: 1, max: 5000, step: 1, unit: 'M', label: 'Photon budget', section: 'Trace' },
         seed: { default: 1, min: 0, max: 100000, step: 1, label: 'Seed', section: 'Trace' },
-        lipschitz: { default: 1, min: 1, max: 8, step: 0.1, label: 'Lipschitz bound', section: 'Trace', description: 'Raise for scenes whose field overestimates distance (warps, smooth unions, noise); steps shrink by the same factor.' },
+        lipschitz: { default: 1, min: 1, max: 8, step: 0.1, label: 'Lipschitz bound', section: 'Trace', description: 'Raises the bound computed or measured for the scene, to check a result does not depend on it; steps shrink by the same factor.' },
     },
 
     // Compare in the panel: the body's materials side by side, and the

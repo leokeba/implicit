@@ -51,8 +51,12 @@ export interface GeometryModule {
     /** Axis-aligned bounds of the geometry, in module units. */
     bounds: GeometryBounds;
     form: GeometryForm;
-    /** Lipschitz bound of `entry` (1 = exact distance); a value, so it can follow a slider. */
-    lipschitz: number;
+    /**
+     * Lipschitz bound of `entry` (1 = exact distance); a value, so it can
+     * follow a slider. Null while the provider still measures it: the
+     * module comes again with it, and is not to be traced before.
+     */
+    lipschitz: number | null;
     /** The bound per height band of `bounds` (module units), each at most `lipschitz`, when known. */
     lipschitzBands: StepBands | null;
     /** Content hash of everything above, recorded with results. */
@@ -111,8 +115,8 @@ export interface GeometryLibrary {
     /** Throws with a readable message when the scene is missing or broken. */
     resolve(request: PinnedGeometryRequest): GeometryModule;
     /** A solid module, in mm; throws with a readable message when the shape cannot compile or has no bound. */
-    compileShape(request: ShapeGeometryRequest): GeometryModule;
-    /** Called whenever scene sources or presets change, so resolutions may differ. */
+    compileShape(request: ShapeGeometryRequest): GeometryModule & { lipschitz: number };
+    /** Called whenever scene sources or presets change, or a bound has been measured, so resolutions may differ. */
     subscribe(listener: () => void): () => void;
 }
 
