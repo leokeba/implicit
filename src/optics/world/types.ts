@@ -1,5 +1,6 @@
 import type { Shape } from '../../shape-runtime';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
+import { spectralPeak, type SpectralValue } from '../spectra/materials';
 
 /** Everything the tracer needs besides the followed scene's module. All lengths in mm, y up. */
 export interface LightWorld {
@@ -36,18 +37,18 @@ export const MAX_SENSOR_BINS = 512;
 
 export type BodyFormRequest = 'printed' | 'solid';
 
-/** What one surface does with the light that hits it. */
+/** What one surface does with the light that hits it. Shares are numbers, or curves over wavelength. */
 export type SurfaceMaterial =
     | { kind: 'absorber' }
-    | { kind: 'lambert'; reflectance: number }
-    | { kind: 'mirror'; reflectance: number }
+    | { kind: 'lambert'; reflectance: SpectralValue }
+    | { kind: 'mirror'; reflectance: SpectralValue }
     /**
      * A Phong lobe about the mirror direction whose intensity halves
      * `spreadDeg` away from it (cos^e, e = ln ½ / ln cos spread). Directions
      * the lobe sends under the surface are absorbed, so grazing light
      * reflects a little less than `reflectance`.
      */
-    | { kind: 'glossy'; reflectance: number; spreadDeg: number }
+    | { kind: 'glossy'; reflectance: SpectralValue; spreadDeg: number }
     /**
      * A clear interface into the body's interior, refractive index `ior` at
      * 587.6 nm (the d line) and Abbe number `abbe` for its dispersion (null:
@@ -63,16 +64,17 @@ export type SurfaceMaterial =
      * straight on, or diffusely for the `diffusion` share), and is absorbed
      * otherwise. Angle-independent. Only on sheets and printed walls.
      */
-    | { kind: 'thinSheet'; reflectance: number; transmittance: number; diffusion: number };
+    | { kind: 'thinSheet'; reflectance: SpectralValue; transmittance: SpectralValue; diffusion: number };
 
 /**
  * A homogeneous medium: light travelling through it is scattered at
  * `scatteringPerMm` (Henyey-Greenstein, `anisotropy` g from -1 back to 1
- * forward, 0 even) and absorbed at `absorptionPerMm`, both grey.
+ * forward, 0 even) and absorbed at `absorptionPerMm`, each a number or a
+ * curve over wavelength.
  */
 export interface MediumSpec {
-    scatteringPerMm: number;
-    absorptionPerMm: number;
+    scatteringPerMm: SpectralValue;
+    absorptionPerMm: SpectralValue;
     anisotropy: number;
 }
 
@@ -393,9 +395,9 @@ export function irradianceGridNeeded(world: Pick<LightWorld, 'bodies' | 'sensors
     const surfaces = world.bodies.flatMap((body) => bodySurfaceMaterials(body.material));
     const specular = surfaces.some((surface) => surface.kind === 'mirror'
         || surface.kind === 'dielectric'
-        || (surface.kind === 'thinSheet' && surface.transmittance * (1 - surface.diffusion) > 0));
+        || (surface.kind === 'thinSheet' && spectralPeak(surface.transmittance) * (1 - surface.diffusion) > 0));
     const diffuse = surfaces.some((surface) => surface.kind === 'lambert'
-        || (surface.kind === 'thinSheet' && (surface.reflectance > 0 || surface.transmittance * surface.diffusion > 0)));
+        || (surface.kind === 'thinSheet' && (spectralPeak(surface.reflectance) > 0 || spectralPeak(surface.transmittance) * surface.diffusion > 0)));
     return specular && diffuse;
 }
 

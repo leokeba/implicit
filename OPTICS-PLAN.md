@@ -1,8 +1,8 @@
 # Optics Plan (Emergent)
 
-## Status (2026-12-21)
+## Status (2026-12-24)
 
-**Phase 1 (bar its lux-meter check), Phase 3 (bar the heat-load sensor) and Phase 4 are built; Phase 2 waits for prints and measurements.** The Light workbench traces committed studies (`studies/<id>/study.ts`) over the open scene, pinned scenes, study shape programs, study GLSL and a room around them: up to sixteen emitters (filaments straight, coiled and bent, spheres, discs, LED dies and grids, emissive bodies), surface materials per region (absorber, Lambert, mirror, glossy, dielectric, thin translucent walls), media inside bodies and in the air, and plane, slice, far-field and camera sensors (the camera with a second pass that sees through mirrors and glass, diffuse surfaces included, and a white-balanced picture whose highlights roll off), run by a wavefront tracer. Studies declare checks, results, variants and sweeps; the validation suite (V1–V22) runs them all. Section 5 lists each milestone; *Next* at its end says what comes now.
+**Phase 1 (bar its lux-meter check), Phase 3 (bar the heat-load sensor) and Phase 4 are built; Phase 2 waits for prints and measurements.** The Light workbench traces committed studies (`studies/<id>/study.ts`) over the open scene, pinned scenes, study shape programs, study GLSL and a room around them: up to sixteen emitters (filaments straight, coiled and bent, spheres, discs, LED dies and grids, emissive bodies), surface materials per region (absorber, Lambert, mirror, glossy, dielectric, thin translucent walls), grey or as curves over wavelength, media inside bodies and in the air, and plane, slice, far-field and camera sensors (the camera with a second pass that sees through mirrors and glass, diffuse surfaces included, and a white-balanced picture whose highlights roll off), run by a wavefront tracer. Studies declare checks, results, variants and sweeps; the validation suite (V1–V26) runs them all. Section 5 lists each milestone; *Next* at its end says what comes now.
 
 **Where it started.** This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
 
@@ -19,7 +19,7 @@ Section 2 explains why.
 1. **A custom WebGL2 light tracer**, built incrementally. Each feature is added when a concrete design question needs it.
 2. **Geometry stays implicit.** Distance functions are sphere-traced exactly as written, with no meshing.
 3. **Forward light tracing first.** Photons leave the sources and are binned on sensors. This is the right estimator for small apertures, cavities and receiver maps.
-4. **Spectral from day one.** Each photon carries one wavelength, because correct lux from a blackbody needs the spectrum anyway.
+4. **Spectral from day one.** Each photon carries wavelengths drawn from its source's spectrum (one at first, four since *Four wavelengths a photon*), because correct lux from a blackbody needs the spectrum anyway.
 5. **One app, one boundary.** The optics code lives in `src/optics/` and sees geometry only through a small contract (section 4.2). It doesn't know about manifests, the slicer or the studio controller. Live updates come free: the same scene registry and change events that drive the viewport drive the simulation.
 6. **Studies are committed TypeScript files**, a new workspace kind next to `scenes/`. A study places geometry, sources, materials and sensors. Anything that changes a result lives in files, as AGENTS.md requires.
 
@@ -51,7 +51,7 @@ So the core engine emits photons and bins where they end up. Camera views come l
 
 ### 2.4 Spectral from day one
 
-Spectral transport changes nothing about where light goes until dispersion arrives. But illuminance is `683 lm/W × ∫ E(λ) V(λ) dλ`, and a blackbody's luminous output depends on its whole spectrum. One sampled wavelength per photon gives correct photometry, colour (CIE XYZ) and future dispersion through the same code path, at the cost of one table lookup.
+Spectral transport changes nothing about where light goes until dispersion arrives. But illuminance is `683 lm/W × ∫ E(λ) V(λ) dλ`, and a blackbody's luminous output depends on its whole spectrum. Sampled wavelengths (one per photon at first, now four) give correct photometry, colour (CIE XYZ) and future dispersion through the same code path, at the cost of one table lookup.
 
 ### 2.5 Inside Implicit, behind a module boundary
 
@@ -262,13 +262,13 @@ Each body has one material, or several through `regions()` (done, see *Per-regio
 | 3 | `glossy({ reflectance, roughness })` | microfacet reflector |
 | 4 (done) | `dielectric({ ior, abbe?, interior? })`, `medium({ scatteringPerMm, absorptionPerMm, anisotropy })` | Fresnel refraction with Cauchy dispersion from the Abbe number; a homogeneous medium inside (tinted, frosted) or in the air (haze) |
 
-Scattering is analog: a photon survives with probability equal to the albedo at its wavelength, and its weight never changes. Only emission can set a weight other than 1, when a study declares a portal (Phase 3); the tallies carry Σw and Σ(wY)², so the variance estimates of section 4.8 hold either way.
+Scattering is analog: a photon survives with probability equal to the albedo, averaged over its four wavelengths by weight, and its mean weight never changes (*Four wavelengths a photon*, section 5). Only emission can set a mean weight other than 1, when a study declares a portal (Phase 3); the tallies carry Σw and Σ(wY)², so the variance estimates of section 4.8 hold either way.
 
 **Optical data for printed materials** is measured, not guessed: Phase 2 defines a calibration protocol. The measured values live as `optical-materials/<id>.json`. Linking them from filament presets (an optional `optical` block, so a scene's filament selects its optics) is a later gap to close, once there are a few measured materials.
 
 ### 4.8 Sensors and estimators
 
-Every photon leaves the emitter carrying weight 1 (or `p_cos / p_mix` under portal sampling) and one wavelength λ, sampled ∝ the emitter's spectral flux. With `N` photons emitted from total in-band flux `Φ`, each represents `Φ / N` watts at its wavelength.
+Every photon leaves the emitter carrying weight 1 (or `p_cos / p_mix` under portal sampling) and four wavelengths, each distributed as the emitter's spectral flux. With `N` photons emitted from total in-band flux `Φ`, each represents `Φ / N` watts, a quarter at each of them until a coloured surface tells them apart.
 
 | Sensor | Bins | Readout per bin |
 | --- | --- | --- |
@@ -300,7 +300,7 @@ Other parts of the pipeline:
 - **Progressive refinement:** any study, geometry or parameter change resets accumulation. Low photon counts are the preview while editing; refinement continues when idle until the error target or a photon budget is reached.
 - **Determinism:** the same study, geometry hashes, seed and photon count give the same result on the same GPU and driver.
 
-**Wavefront (done, 2026-12-16):** slices need several events per photon, so the trace pass runs over persistent photon slots. Each slot's state (position and wavelength, direction and weight, next segment with launch and pass counts) lives in ping-pong `RGBA32F` targets. A pass resumes the slot's photon, or launches its next one once it has ended, and writes up to five events into the layers of an event texture. A splat follows every pass. The details are under "Wavefront tracer" in section 5.
+**Wavefront (done, 2026-12-16):** slices need several events per photon, so the trace pass runs over persistent photon slots. Each slot's state (position, direction, four wavelength weights, next segment with launch and pass counts) lives in ping-pong `RGBA32F` targets. A pass resumes the slot's photon, or launches its next one once it has ended, and writes up to five events into the layers of an event texture. A splat follows every pass. The details are under "Wavefront tracer" in section 5.
 
 ### 4.10 Studies
 
@@ -561,7 +561,7 @@ Still open: in the viewport, a study without a followed scene still shades the o
 
 ### Dielectrics (done, 2026-12-16)
 
-- **The material:** `dielectric({ ior, abbe?, interior? })` is a clear interface into the body: `ior` at the d line (587.6 nm), and Cauchy's `n(λ) = A + B/λ²` through it with `n_F − n_C = (n_d − 1)/abbe` (no dispersion without an Abbe number). Each photon has one wavelength, so dispersion costs nothing more. At the surface the photon reflects with Fresnel's unpolarized reflectance (always beyond the critical angle) or refracts, analog like every other choice.
+- **The material:** `dielectric({ ior, abbe?, interior? })` is a clear interface into the body: `ior` at the d line (587.6 nm), and Cauchy's `n(λ) = A + B/λ²` through it with `n_F − n_C = (n_d − 1)/abbe` (no dispersion without an Abbe number). A photon carries four wavelengths and keeps one of them at its first dispersive refraction. At the surface the photon reflects with Fresnel's unpolarized reflectance (always beyond the critical angle) or refracts, analog like every other choice.
 - **Inside:** the photon remembers the body it is in (`optMedium`, carried between passes in the slot state). Inside, it marches on −f to the same body's surface and sees no other body: keep bodies out of a dielectric one. It still meets sensors and emitters, so a source can sit in resin: a launch checks whether it starts inside a dielectric body. Where a body has `regions()`, its other materials work from inside too (black paint absorbs, white paint scatters back in), and its first dielectric material says what fills it.
 - **Media:** `interior: medium({ scatteringPerMm, absorptionPerMm, anisotropy })` fills the body: a free flight is drawn per segment (`−ln u / σt`), and a collision before the segment ends absorbs (`Absorbed in a medium`, a new bookkeeping line) or scatters by Henyey-Greenstein. The draw comes after the pass has decided the segment fits, so a retraced segment is not biased by its own collision. Grey for now.
 - **Camera:** a pinhole is not reached through a refraction, so light tracing leaves dielectric bodies dark, like mirrors; the camera pass (*Camera pass* below) shows the emitters through them.
@@ -604,7 +604,7 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **What it adds:** diffuse surfaces seen in mirrors, through dielectrics and through the clear part of thin sheets: a floor in a mirror, a table under a glass shade.
 - **The grid:** cubic cells over the bodies' box, six normal bins each (the dominant axis of the surface normal and its sign), so the two faces of a thin wall never share a tally. A budget of 2²¹ patches, kept as an RGBA32F atlas 2048 wide (32 MB), plus 64 counters of ended photons; the cell size grows until the box fits the budget. It exists only for a world with a camera, a specular surface (mirror, dielectric, or a sheet with T (1 − d) > 0) and a diffuse one (Lambert, or a sheet with R > 0 or T d > 0), and then takes one of the trace's event outputs, so such a world holds at most `MAX_SLICES − 3` slices.
 - **Deposits:** a photon hitting a Lambert surface or a thin sheet's face pushes a grid event (its flux X, Y, Z and the square of its Y) that the splat pass adds to its patch. Each photon's terminal event adds one to a counter, so the photon count the grid is normalized by is known on the GPU in flight. The point is moved 0.1 cell into the surface before its cell is chosen, for deposits and reads alike, so a flat face lying on a cell boundary does not split between cells.
-- **Reads:** a camera ray reaching such a surface after at least one specular vertex adds its throughput times ρ Φ / (π N A), N the ended photons and A the area of the plane through the moved point, with its normal, clipped to the cell (a polygon from the cube's twelve edges): exact on flat surfaces, biased only where a surface curves, ends or doubles back inside a cell. A thin sheet reads R Φ_near / (π N A) plus T d Φ_far / (π N A) at its far face's exit point. Glossy surfaces stay dark (the grid holds irradiance, not a lobe). The colour is the deposited XYZ times a grey reflectance, as everywhere.
+- **Reads:** a camera ray reaching such a surface after at least one specular vertex adds its throughput times ρ Φ / (π N A), N the ended photons and A the area of the plane through the moved point, with its normal, clipped to the cell (a polygon from the cube's twelve edges): exact on flat surfaces, biased only where a surface curves, ends or doubles back inside a cell. A thin sheet reads R Φ_near / (π N A) plus T d Φ_far / (π N A) at its far face's exit point. Glossy surfaces stay dark (the grid holds irradiance, not a lobe). *Four wavelengths a photon* below changed what is deposited, for coloured surfaces, and gave a sheet one patch to read.
 - **Errors:** the grid's error is shared by every sample that reads a patch, so it does not average out over samples. Each sample carries the variance of the patch it read (Σ(wY)² scaled as the read); the readout adds its root mean as a shared σ per pixel, and a block of pixels adds the shared parts linearly. That is conservative: over 10 seeds at 50 M photons, V21's two figures scatter by 10.2 and 4.05 cd/m² against reported σ of 25 and 14 (2.4 to 3.5 times too wide), with the means within 0.3 % of the expectation. Pixels in different cells have independent grid errors, and the early, sparse grid inflates the per-sample variance.
 - **Limits:** the tallies are float32, so a patch stops resolving single photons past about 10⁶ deposits (a run of billions on a small floor); the cell size follows the bodies' box, so a wide world gets coarse cells (flat surfaces stay exact).
 - **Validation:** V21 lights a Lambert floor with an LED die and looks at it in a tilted mirror and, through the mirror, through a clear sheet: `ρm ρ E(0) / π` and `T ρm ρ E(30) / π`, E the exact off-axis irradiance of a Lambertian disc. At 200 M photons −0.0σ and +0.6σ, about 2 %; V1–V20 trace the same photons as before.
@@ -648,6 +648,20 @@ A photon leaving a surface (a bounce, a refraction, a camera connection, an emis
 - **The study:** Pendant shade's *Setting* param hangs the shade in a 4 × 3.5 m room, 2.7 m high (its centre 1.9 m above the floor), seen from a standing eye about 2 m away towards a corner, 480 × 320. A closed room has no far field, so that setting has a camera only.
 - **Effect:** at 50 M photons (about 1.3 M/s on this Mac, against 2.7 for the shade alone) the picture shows the scalloped pool the ribbed opening casts on the floor, the walls lit by what the floor and shade return, and the shade itself, which stays white at any exposure that shows the room. The walls carry visible colour noise at that budget: each photon has one wavelength, so a dimly lit pixel's colour converges more slowly than its luminance. 0.014 % of photons run out of march steps.
 - **Validation:** none of it touches the trace; V1–V22 trace the same photons.
+
+### Four wavelengths a photon, and spectral materials (done, 2026-12-24)
+
+- **Why:** a photon had one wavelength, so a dimly lit pixel's colour was the colour of the few photons it caught, and every material was grey. The two go together: once a photon carries several wavelengths, a coloured surface only has to weigh them.
+- **The photon:** four wavelengths, at the shares u, u + ¼, u + ½ and u + ¾ of its emitter's spectrum (wrapping round), so each alone follows the spectrum. Each has a weight; their mean is the photon's weight as before (1, or the portal's). At a surface or in a medium that treats them differently, the fate is drawn from their weighted mean and each weight is scaled by its own chance over that mean, for the side it fell on, absorbed light included. That is multiple importance sampling over the wavelength that could have led the path (Wilkie et al. 2014, *Hero wavelength spectral sampling*), so weights stay between 0 and 4 and no estimate is biased. Grey materials leave all four at 1 and trace the paths they did.
+- **Dispersion:** each wavelength refracts its own way, so a dispersive surface keeps one, drawn by weight, with all of it. A dielectric without an Abbe number keeps the four.
+- **Media:** a coloured medium's free path is drawn at one of the wavelengths, picked by weight; each is then reweighted by its own chance of getting that far (and of colliding there) over the mix's.
+- **State and events:** no larger. The four weights take the place of the wavelength and the weight in the slot's state (the segment, body and pass counts share one float), and the wavelengths are drawn again from the launch's own random numbers. An event is now four uints: its code and bin, its weight, and its XYZ per weight, since its colour depends on the path. The spectrum texture holds each bin's colour matching values and a guide to where the search for a share starts.
+- **Materials:** `spectral([[nm, value], ...])` wherever a reflectance, transmittance or medium coefficient goes, and `srgb('#rrggbb')` for a reflectance: the smooth curve (a sigmoid of a quadratic, Jakob and Hanika 2019) that has that colour in daylight. They reach the shader as 1 nm tables in one texture; numbers stay uniforms.
+- **The camera pass** draws and weighs four wavelengths the same way. The irradiance grid now holds what a surface sends back: flux times ρ(λ) / ρ̄, read with ρ̄ at the point, so grey levels stay sharp and a change of colour inside a cell blurs over it. A thin sheet's face has one patch for what it reflects and what comes through it. **Limit:** the grid holds colours, not spectra, so a tinted mirror or glass in front of it tints X, Y and Z each by its mean over the emitted light: exact in front of grey surfaces, approximate in front of coloured ones.
+- **Effect:** the pendant in its room at 50 M photons, pixel noise on X, Y, Z from 10.5, 10.8, 26.7 % to 8.7, 8.7, 13.6 %: worth 1.5 times the photons for luminance and 3.8 times for Z. What is left is mostly where the photons land, not their colour. Where every photon counts the same (V5), the error falls 4.4 times. Speed is unchanged (Cell Vase 25.8 M/s absorbing, 1.9 M/s diffuse, before and after; the room 1.2 against 1.26).
+- **The study:** Pendant shade's room has a *Finish*: grey, or an oak floor, sage walls and an off-white ceiling.
+- **Two older errors it brought to light:** the event counters' float32 sums drifted by up to 10⁻⁴ (now spread over 1024 rows), and a path inside a body skipped the medium within the 8 µm restart offset, so V16's tinted slab let through 2 × 10⁻⁴ too much (now counted).
+- **Validation:** V23 to V26 (section 6), one each for coloured walls, media, the camera pass and sheets. The whole suite V1 to V26 passes; its largest deviations (V6, V8, V10, V16, V24, up to 2.7σ) were run again with three other seeds each and passed, with no consistent sign.
 
 ### Phase 1: The light-trap benchmark (the brief's first milestone)
 
@@ -740,7 +754,9 @@ A review after Phase 4 left four limits: glass and mirrors are dark to the camer
 On demand or later:
 
 - **Bodies inside a dielectric:** inside, march min(−f_self, f_others) and keep the outer medium (two levels). A bulb's envelope around a filament already works, since filaments are emitters.
-- **Spectral materials:** reflectance, transmittance and medium coefficients as spectra, read at each photon's wavelength; the same tables would load measured LED spectra. Not a priority. A room view (item 4) is where it would first show: without it every wall and floor is grey, and only the light has colour.
+- **Spectral materials** (done, *Four wavelengths a photon* above).
+- **Measured LED spectra:** an emitter's spectrum from a `spectral()` table, in place of the parametric white LED.
+- **A finer irradiance grid around the fixture:** the grid spreads over the bodies' box, so in the pendant's room its cells are about 48 mm, against a shade 60 mm in radius: flat walls stay exact, the shade seen through its own clear share does not. A second grid for the room would keep the fixture's fine.
 - **Faster marching** (done as local bounds, *Local bounds* above): a distance grid was the first idea, but the time went into creeping up on surfaces under a loose global bound, not into far steps.
 - **Hit tolerance in distance** (done, *Hits in distance* above).
 - **Over-relaxed marching:** steps of ω times the safe step (ω about 1.6), taken back when the new point's safe sphere and the old one don't overlap (Keinert et al., *Enhanced sphere tracing*). Safe, and it speeds the march wherever it creeps, as when leaving a surface: that would win back what the exact restart offset costs (about 10 % on Cell Vase).
@@ -784,6 +800,10 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V20 | Three sphere sources seen by a camera only through a mirror, dispersive resin and a clear thin sheet | `ρ L`, `(1 − R₀(n(λ))) L / n(λ)²` averaged over the spectrum, `T L`, with L = Φ / (4π² R²) |
 | V21 | Lambert floor under an LED die, seen by a camera in a tilted mirror and, through the mirror, through a clear thin sheet | `ρm ρ E / π` and `T ρm ρ E / π`, E the off-axis irradiance of a Lambertian disc |
 | V22 | V4's sphere (R 50 mm) with its field multiplied by a smooth factor rising to 4 over its lower half, a declared bound of about 16: local bounds must keep the march quick and exact | V4's `Φ f / (1 − ρ (1 − f))` |
+| V23 | V4's sphere with a wall reflecting red far better than blue | flux through the port `Φ f / (1 − ρ(λ) (1 − f))` averaged over the light; escaped and absorbed light together equal to the emitted |
+| V24 | V18's haze, scattering blue and absorbing red; a slice halfway to the plane | V18's formulas per wavelength, averaged over the light |
+| V25 | V21 with the floor partly painted and the clear sheet tinted, and a source seen in a golden mirror | `ρm ⟨ρ⟩ E / π`, `⟨T⟩ ρm ρ E / π`, `⟨ρg⟩ Φ / (4π² R²)`, ⟨⟩ the mean over the light by luminous flux |
+| V26 | A wide opal sheet reflecting blue and passing red, under a small source; a slice above, a camera below | slice: the top glowing with `⟨R⟩ E_top` (V19's quadrature); underside `⟨T⟩ E_top / π`, seen directly and, times ρm, in a dim mirror |
 
 Beyond the suite:
 

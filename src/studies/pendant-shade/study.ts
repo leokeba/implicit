@@ -1,5 +1,5 @@
 import { add, angle, cylinder, mul, radial, sin, twist } from 'implicit/shape';
-import { camera, defineStudy, farField, lambert, led, mirror, room, shapeBody, thinSheet } from 'implicit/study';
+import { camera, defineStudy, farField, lambert, led, mirror, room, shapeBody, srgb, thinSheet } from 'implicit/study';
 
 // A pendant shade written as a shape program (implicit/shape) rather than
 // GLSL: a ribbed body of revolution, twisted into a spiral and read as a
@@ -8,7 +8,9 @@ import { camera, defineStudy, farField, lambert, led, mirror, room, shapeBody, t
 //
 // Setting 'Room' hangs it in a living room (room()), seen from eye height:
 // the light it throws on the floor and walls, and what the room returns to
-// the shade. A closed room lets no light out, so it has no far field.
+// the shade. A closed room lets no light out, so it has no far field. Its
+// surfaces are grey, or painted: an oak floor, sage walls and an off-white
+// ceiling, whose colours the light carries from one to the next.
 //
 // The ribs and the twist stretch the field, so it is a bound on the distance
 // rather than the distance itself. shapeBody() computes that bound from the
@@ -31,6 +33,7 @@ export default defineStudy({
         wallDiffusion: { default: 0.9, min: 0, max: 1, step: 0.01, label: 'Wall diffusion', section: 'Shade', description: 'The share of the light through that leaves diffusely (0 clear, 1 opal).' },
         setting: { default: 0, options: ['Void', 'Room'], label: 'Setting', section: 'Shade', description: 'Alone, measured by its far field, or hung in a room and seen from eye height.' },
         hangMm: { default: 1900, min: 500, max: 2500, step: 10, unit: 'mm', label: 'Hanging height', section: 'Room', description: 'The shade\'s centre above the floor.' },
+        finish: { default: 0, options: ['Grey', 'Painted'], label: 'Finish', section: 'Room', description: 'Grey at the reflectances below, or an oak floor, sage walls and an off-white ceiling.' },
         roomFloor: { default: 0.2, min: 0, max: 1, step: 0.01, label: 'Floor', section: 'Room' },
         roomWalls: { default: 0.5, min: 0, max: 1, step: 0.01, label: 'Walls', section: 'Room' },
         roomCeiling: { default: 0.7, min: 0, max: 1, step: 0.01, label: 'Ceiling', section: 'Room' },
@@ -93,15 +96,16 @@ export default defineStudy({
             // picture, the floor under it near the bottom, two walls behind.
             const floorY = -params.hangMm;
             const eyeY = floorY + 1600;
+            const painted = params.finish === 1;
             return {
                 bodies: [
                     ...shadeBodies,
                     room({
                         sizeMm: [4000, 2700, 3500],
                         floorMm: [0, floorY, 0],
-                        floor: lambert({ reflectance: params.roomFloor }),
-                        walls: lambert({ reflectance: params.roomWalls }),
-                        ceiling: lambert({ reflectance: params.roomCeiling }),
+                        floor: lambert({ reflectance: painted ? srgb('#b5814f') : params.roomFloor }),
+                        walls: lambert({ reflectance: painted ? srgb('#8fa58c') : params.roomWalls }),
+                        ceiling: lambert({ reflectance: painted ? srgb('#f4efe6') : params.roomCeiling }),
                     }),
                 ],
                 emitters,

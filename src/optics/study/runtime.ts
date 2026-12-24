@@ -23,6 +23,7 @@ import {
     type WorldReadout,
 } from '../sensors/readout';
 import { lineProfile, type LineProfile, type PlanePointMm } from '../sensors/profile';
+import { spectralAt, spectralBins, srgbReflectance, type SpectralCurve, type SpectralValue } from '../spectra/materials';
 import { BAND_MIN_NM, BAND_BINS, cieY } from '../spectra/spectra';
 import { emissionSpectrum, type EmissionSummary } from '../world/emission';
 import {
@@ -61,6 +62,7 @@ import { clampStudyParam, type StudyParamSpec } from './params';
 export type { Vec3, GeometryBounds } from '../geometry/contract';
 export type { CameraBlock, CameraReadout, FarFieldBand, FarFieldReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
 export type { EmissionSummary } from '../world/emission';
+export type { SpectralCurve, SpectralValue } from '../spectra/materials';
 export { glossExponent };
 export type { LineProfile, LineProfileSample, PlanePointMm } from '../sensors/profile';
 export type {
@@ -591,16 +593,37 @@ export function room(options: {
     });
 }
 
+/**
+ * A value that depends on wavelength, for any reflectance, transmittance or
+ * medium coefficient: points [nm, value] in increasing nm, straight lines
+ * between them, constant beyond the ends. Measured spectra go here.
+ *
+ *     lambert({ reflectance: spectral([[400, 0.05], [550, 0.3], [700, 0.6]]) })
+ */
+export function spectral(points: Array<[number, number]>): SpectralCurve {
+    return { kind: 'spectralCurve', points: points.map(([nm, value]) => [nm, value]) };
+}
+
+/**
+ * The reflectance of a surface that looks '#rrggbb' in daylight (D65), as a
+ * smooth curve; its lightness is the colour's, so '#ffffff' reflects
+ * everything. Many spectra share a colour: this is a typical paint, not a
+ * measurement. The most saturated colours give the nearest reflectance there is.
+ */
+export function srgb(colour: string): SpectralValue {
+    return srgbReflectance(colour);
+}
+
 export function absorber(): SurfaceMaterial {
     return { kind: 'absorber' };
 }
 
-/** Diffuse reflection; photons survive each bounce with probability `reflectance`. */
-export function lambert(options: { reflectance: number }): SurfaceMaterial {
+/** Diffuse reflection of the share `reflectance` of the light: a number, spectral() or srgb(). */
+export function lambert(options: { reflectance: SpectralValue }): SurfaceMaterial {
     return { kind: 'lambert', reflectance: options.reflectance };
 }
 
-export function mirror(options: { reflectance: number }): SurfaceMaterial {
+export function mirror(options: { reflectance: SpectralValue }): SurfaceMaterial {
     return { kind: 'mirror', reflectance: options.reflectance };
 }
 
@@ -608,7 +631,7 @@ export function mirror(options: { reflectance: number }): SurfaceMaterial {
  * Glossy reflection: a lobe about the mirror direction whose intensity
  * halves `spreadDeg` away from it (a few degrees: polished; tens: satin).
  */
-export function glossy(options: { reflectance: number; spreadDeg: number }): SurfaceMaterial {
+export function glossy(options: { reflectance: SpectralValue; spreadDeg: number }): SurfaceMaterial {
     return { kind: 'glossy', reflectance: options.reflectance, spreadDeg: options.spreadDeg };
 }
 
@@ -635,9 +658,10 @@ export function dielectric(options: { ior: number; abbe?: number; interior?: Med
  * together; the rest is absorbed). Light through leaves the far face in its
  * own direction, or diffusely for the `diffusion` share (0 clear, 1 opal).
  * Angle-independent, as measured at normal incidence. The camera sees the
- * diffuse parts on both faces, and what lies behind the clear part.
+ * diffuse parts on both faces, and what lies behind the clear part. Both
+ * shares take spectral() for a coloured plastic.
  */
-export function thinSheet(options: { reflectance: number; transmittance: number; diffusion?: number }): SurfaceMaterial {
+export function thinSheet(options: { reflectance: SpectralValue; transmittance: SpectralValue; diffusion?: number }): SurfaceMaterial {
     return { kind: 'thinSheet', reflectance: options.reflectance, transmittance: options.transmittance, diffusion: options.diffusion ?? 1 };
 }
 
@@ -645,8 +669,9 @@ export function thinSheet(options: { reflectance: number; transmittance: number;
  * A homogeneous medium, per millimetre: `scatteringPerMm` (Henyey-Greenstein
  * with `anisotropy` g, −1 back to 1 forward, 0 even) and `absorptionPerMm`.
  * Haze in a room is around 1e-5–1e-4 per mm; frosted solids are 0.1–10.
+ * Both coefficients take spectral(): absorption for coloured glass.
  */
-export function medium(options: { scatteringPerMm?: number; absorptionPerMm?: number; anisotropy?: number }): MediumSpec {
+export function medium(options: { scatteringPerMm?: SpectralValue; absorptionPerMm?: SpectralValue; anisotropy?: number }): MediumSpec {
     return { scatteringPerMm: options.scatteringPerMm ?? 0, absorptionPerMm: options.absorptionPerMm ?? 0, anisotropy: options.anisotropy ?? 0 };
 }
 
@@ -1168,6 +1193,10 @@ export const analytic = {
         }
         return total > 0 ? weighted / total : 0;
     },
+    /** A material value at `nm`: the number itself, or its curve there. */
+    spectralAt(value: SpectralValue, nm: number): number {
+        return spectralAt(value, nm);
+    },
     /** A dielectric()'s refractive index at `nm`: Cauchy's A + B / λ², through its ior and Abbe number. */
     refractiveIndex(material: { ior: number; abbe: number | null }, nm: number): number {
         const { a, b } = cauchyCoefficients(material.ior, material.abbe);
@@ -1487,14 +1516,38 @@ function normalizeBoundsMm(bounds: GeometryBounds | undefined, label: string): G
     return { min: [...min] as Vec3, max: [...max] as Vec3 };
 }
 
+/** A number in range, or a spectral() curve whose points all are. */
+function normalizeSpectral(value: SpectralValue | undefined, min: number, max: number, label: string): SpectralValue {
+    if (value && typeof value === 'object') {
+        const points: unknown = value.points;
+        if (value.kind !== 'spectralCurve' || !Array.isArray(points) || points.length < 1) {
+            throw new Error(`${label} must be a number, spectral([[nm, value], ...]) or srgb('#rrggbb').`);
+        }
+        const normalized = points.map((point: unknown, index): [number, number] => {
+            const [nm, sample] = Array.isArray(point) ? point as unknown[] : [];
+            requireRange(nm, 100, 3000, `${label}: point ${index + 1}'s wavelength (nm)`);
+            requireRange(sample, min, max, `${label} at ${String(nm)} nm`);
+            return [nm as number, sample as number];
+        });
+        if (normalized.some(([nm], index) => index > 0 && nm <= normalized[index - 1][0])) {
+            throw new Error(`${label}: the wavelengths must increase from point to point.`);
+        }
+        return { kind: 'spectralCurve', points: normalized };
+    }
+    requireRange(value, min, max, label);
+    return value as number;
+}
+
 function normalizeMedium(input: MediumSpec | undefined, label: string): MediumSpec {
     if (!input || typeof input !== 'object') {
         throw new Error(`${label} must come from medium().`);
     }
-    requireRange(input.scatteringPerMm, 0, 1e3, `${label}.scatteringPerMm`);
-    requireRange(input.absorptionPerMm, 0, 1e3, `${label}.absorptionPerMm`);
     requireRange(input.anisotropy, -0.99, 0.99, `${label}.anisotropy`);
-    return { scatteringPerMm: input.scatteringPerMm, absorptionPerMm: input.absorptionPerMm, anisotropy: input.anisotropy };
+    return {
+        scatteringPerMm: normalizeSpectral(input.scatteringPerMm, 0, 1e3, `${label}.scatteringPerMm`),
+        absorptionPerMm: normalizeSpectral(input.absorptionPerMm, 0, 1e3, `${label}.absorptionPerMm`),
+        anisotropy: input.anisotropy,
+    };
 }
 
 function normalizeSurfaceMaterial(material: SurfaceMaterial | undefined, label: string): SurfaceMaterial {
@@ -1502,13 +1555,15 @@ function normalizeSurfaceMaterial(material: SurfaceMaterial | undefined, label: 
         throw new Error(`${label} must come from absorber(), lambert(), mirror(), glossy(), dielectric() or thinSheet().`);
     }
     if (material.kind === 'thinSheet') {
-        requireRange(material.reflectance, 0, 1, `${label}.reflectance`);
-        requireRange(material.transmittance, 0, 1, `${label}.transmittance`);
+        const reflectance = normalizeSpectral(material.reflectance, 0, 1, `${label}.reflectance`);
+        const transmittance = normalizeSpectral(material.transmittance, 0, 1, `${label}.transmittance`);
         requireRange(material.diffusion, 0, 1, `${label}.diffusion`);
-        if (material.reflectance + material.transmittance > 1 + 1e-9) {
-            throw new Error(`${label}: reflectance and transmittance add up to ${material.reflectance + material.transmittance}; together they are at most 1.`);
+        const through = spectralBins(transmittance);
+        const most = spectralBins(reflectance).reduce((peak, value, bin) => Math.max(peak, value + through[bin]), 0);
+        if (most > 1 + 1e-6) {
+            throw new Error(`${label}: reflectance and transmittance add up to ${most.toPrecision(4)}; together they are at most 1 at every wavelength.`);
         }
-        return { kind: 'thinSheet', reflectance: material.reflectance, transmittance: material.transmittance, diffusion: material.diffusion };
+        return { kind: 'thinSheet', reflectance, transmittance, diffusion: material.diffusion };
     }
     if (material.kind === 'dielectric') {
         requireRange(material.ior, 1.0001, 4, `${label}.ior`);
@@ -1522,13 +1577,13 @@ function normalizeSurfaceMaterial(material: SurfaceMaterial | undefined, label: 
             interior: material.interior === null ? null : normalizeMedium(material.interior, `${label}.interior`),
         };
     }
-    if (material.kind !== 'absorber') {
-        requireRange(material.reflectance, 0, 1, `${label}.reflectance`);
+    if (material.kind === 'absorber') {
+        return { kind: 'absorber' };
     }
     if (material.kind === 'glossy') {
         requireRange(material.spreadDeg, 0.1, 80, `${label}.spreadDeg`);
     }
-    return { ...material };
+    return { ...material, reflectance: normalizeSpectral(material.reflectance, 0, 1, `${label}.reflectance`) };
 }
 
 function normalizeBodyMaterial(material: BodyMaterial | undefined, label: string): BodyMaterial {

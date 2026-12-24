@@ -4,18 +4,27 @@ precision highp int;
 precision highp sampler2D;
 
 // Trace pass (OPTICS-PLAN.md section 4.9): one fragment is one photon. It
-// leaves one of the emitters (chosen ∝ its in-band flux) with one wavelength
-// from that emitter's spectrum, bounces off the body up to
-// uOptMaxBounces times and ends in exactly one terminal event.
+// leaves one of the emitters (chosen ∝ its in-band flux), bounces off the
+// bodies up to uOptMaxBounces times and ends in exactly one terminal event.
+//
+// A photon carries four wavelengths, evenly spaced through its emitter's
+// spectrum from one random draw, and a weight for each; they share its path.
+// Their mean is the photon's weight: 1, or p_cos / p_mix under portal
+// sampling. Where a surface or a medium treats the four differently, the
+// photon's fate is drawn from their weighted mean and each weight is scaled
+// by its own share of it, so the mean stays and every wavelength stays
+// unbiased. Grey materials leave the four equal. Only dispersive refraction
+// sends them apart: there one is kept, drawn by weight, with all of it.
 //
 // The tracer is a wavefront over persistent photon slots: each fragment is
-// a slot, and its photon's state (position, direction, wavelength, weight,
-// next segment) carries from one pass to the next through ping-pong
-// targets. A pass resumes the slot's photon, or once it has ended launches
+// a slot, and its photon's state (position, direction, weights, next
+// segment) carries from one pass to the next through ping-pong targets
+// (its wavelengths are drawn again from its launch's random numbers). A pass resumes the slot's photon, or once it has ended launches
 // the slot's next one, up to uOptLaunchQuota launches. It writes up to
-// uOptEventsUsed events, each (sensor u, sensor v, event code, weight); the
-// code packs the event kind and the sensor, kind + 16 · (sensor index + 1),
-// and is -1 for no event. Crossing a transparent plane (a slice) and being
+// uOptEventsUsed events, each four uints: the event's code and bin (code +
+// 256 · bin; the code packs the kind and the sensor, kind + 16 · (sensor
+// index + 1)), its weight (float bits), and its CIE XYZ per weight, over 2,
+// as 16-bit fractions. OPT_NO_EVENT in the first marks no event. Crossing a transparent plane (a slice) and being
 // seen by the camera are events that do not end the photon. A pass traces
 // whole segments while their events fit; the world uses one output per
 // slice, plus two with a camera (the emission point and one hit per
@@ -36,17 +45,17 @@ precision highp sampler2D;
 __GEOMETRY_GLSL__
 
 // Event kinds; keep in step with EVENT_KINDS in tracer/events.ts.
-const float OPT_EVENT_SENSOR = 0.0;
-const float OPT_EVENT_BODY = 1.0;
-const float OPT_EVENT_ESCAPED = 2.0;
-const float OPT_EVENT_EMITTER = 3.0;
-const float OPT_EVENT_BOUNCES = 4.0;
-const float OPT_EVENT_LOST = 5.0;
-const float OPT_EVENT_MEDIUM = 6.0;
-const float OPT_EVENT_CROSSING = 7.0;
-const float OPT_EVENT_CAMERA = 8.0;
-const float OPT_EVENT_GRID = 9.0;
-const float OPT_NO_EVENT = -1.0;
+const int OPT_EVENT_SENSOR = 0;
+const int OPT_EVENT_BODY = 1;
+const int OPT_EVENT_ESCAPED = 2;
+const int OPT_EVENT_EMITTER = 3;
+const int OPT_EVENT_BOUNCES = 4;
+const int OPT_EVENT_LOST = 5;
+const int OPT_EVENT_MEDIUM = 6;
+const int OPT_EVENT_CROSSING = 7;
+const int OPT_EVENT_CAMERA = 8;
+const int OPT_EVENT_GRID = 9;
+const uint OPT_NO_EVENT = 0xffffffffu;
 
 const float OPT_PI = 3.14159265358979;
 const float OPT_INF = 1e30;
@@ -56,10 +65,12 @@ const float OPT_HIT_EPS = 0.002;   // mm, from the surface, to first order (optS
 // this far, a field's first-order expansion is no longer trusted.
 const float OPT_SURFACE_REACH = 0.05;
 const float OPT_RAY_EPS = 1e-4;    // mm, minimum analytic hit distance
-const float OPT_SENSOR_STRIDE = 16.0;
+const int OPT_SENSOR_STRIDE = 16;
 const float OPT_COIL_EPS = 1e-4;   // mm, hit tolerance on the coil's wire
 const int OPT_COIL_STEPS = 160;
 #define OPT_MAX_PLANES 6
+#define OPT_MAX_SENSORS 8
+#define OPT_MAX_BODIES 8
 #define OPT_MAX_EMITTERS 16
 #define OPT_MAX_MATERIALS 16
 // Emissive bodies: the cell list's texture width, and the shell points a
@@ -85,13 +96,18 @@ uniform int uOptEventsUsed;     // event outputs this world uses: its slices + 1
 uniform int uOptGridWidth;
 
 // The state the previous pass left.
-uniform sampler2D uOptStateA;   // xyz: position (mm), w: wavelength (nm)
-uniform sampler2D uOptStateB;   // xyz: direction, w: weight
-uniform sampler2D uOptStateC;   // x: next segment (-1: ended), y: photons launched so far, z: passes the photon has run, w: the body it is inside + 1 (0: the air)
+uniform sampler2D uOptStateA;   // xyz: position (mm), w: the first wavelength's weight
+uniform sampler2D uOptStateB;   // xyz: direction, w: the second's
+uniform sampler2D uOptStateC;   // x: -1 once ended, else next segment + 512 · (the body it is inside + 1, 0 in the air) + 8192 · passes the photon has run (below 512) + 2²² when it has just come off that body's surface; y: photons launched so far; zw: the third's and fourth's weights
 
-uniform sampler2D uOptSpectrumCdf;    // (BAND_BINS + 1) × OPT_MAX_EMITTERS, R32F: one row per emitter
+uniform sampler2D uOptSpectrumCdf;    // BAND_BINS + 1 wide: a row per emitter (r: its CDF at the bin's start, gba: CIE XYZ at the bin's centre), then a guide row per emitter: where the search for a share of its spectrum starts
 uniform float uOptBandMinNm;
 uniform int uOptBandBins;
+// Materials and media that depend on wavelength: one texel per nm bin, a row
+// per surface material (reflectance, transmittance), then one per body's
+// medium and one for the air's (scattering, absorption, per mm).
+uniform sampler2D uOptSpectra;
+uniform vec3 uOptEmissionXyz;         // CIE XYZ per in-band watt, all emitters mixed
 
 // Per emitter, packed four vec4s each.
 uniform int uOptEmitterCount;
@@ -136,6 +152,7 @@ uniform vec3 uOptPlaneV[OPT_MAX_PLANES];
 uniform vec2 uOptPlaneHalfSize[OPT_MAX_PLANES];
 uniform int uOptPlaneMode[OPT_MAX_PLANES];    // 0 absorbs, 1 irradiance from the front (transparent), 2 fluence (transparent)
 uniform int uOptFarFieldSensor;               // index in the world's sensors, -1 for none
+uniform ivec2 uOptSensorBins[OPT_MAX_SENSORS]; // each sensor's bins, u × v
 
 // The camera (a pinhole), seen by light tracing: the emission point and each
 // diffuse or glossy hit send their light to it along a shadow ray.
@@ -182,7 +199,8 @@ uniform float uOptFloorThickness[OPT_BODY_COUNT];  // printed wall only, 0 = ope
 uniform int uOptBodyMaterialBase[OPT_BODY_COUNT];
 uniform int uOptBodyMaterialCount[OPT_BODY_COUNT];
 uniform int uOptMaterial[OPT_MAX_MATERIALS];          // 0 absorber, 1 lambert, 2 mirror, 3 glossy, 4 dielectric, 5 thin sheet
-uniform float uOptReflectance[OPT_MAX_MATERIALS];
+uniform float uOptReflectance[OPT_MAX_MATERIALS];     // for a spectral one, its scale: a mean over wavelength
+uniform int uOptSpectral[OPT_MAX_MATERIALS];          // 1: reflectance and transmittance come from uOptSpectra
 uniform float uOptGlossExponent[OPT_MAX_MATERIALS];   // glossy: e of the cos^e lobe
 uniform vec2 uOptTransmission[OPT_MAX_MATERIALS];     // thin sheet: transmittance, and the share of it leaving diffusely
 uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
@@ -195,7 +213,8 @@ uniform vec4 uOptLocalGridB[OPT_BODY_COUNT];
 #endif
 // What fills a body with a dielectric surface: its index n(λ) = x + y / λ²
 // (λ in µm; x = 0 for an opaque body) and its medium (per mm: scattering,
-// absorption; z: anisotropy g).
+// absorption; z: anisotropy g; w: 1 when its coefficients come from
+// uOptSpectra, x and y then being their scales).
 uniform vec2 uOptBodyCauchy[OPT_BODY_COUNT];
 uniform vec4 uOptBodyMedium[OPT_BODY_COUNT];
 uniform int uOptTransmissive;                      // bodies with a dielectric surface
@@ -222,32 +241,46 @@ uniform float uOptPortalShare;        // 0: no portal
 layout(location = 0) out vec4 outStateA;
 layout(location = 1) out vec4 outStateB;
 layout(location = 2) out vec4 outStateC;
-layout(location = 3) out vec4 outEvent0;
+layout(location = 3) out uvec4 outEvent0;
 #if OPT_EVENT_OUTPUTS > 1
-layout(location = 4) out vec4 outEvent1;
+layout(location = 4) out uvec4 outEvent1;
 #endif
 #if OPT_EVENT_OUTPUTS > 2
-layout(location = 5) out vec4 outEvent2;
+layout(location = 5) out uvec4 outEvent2;
 #endif
 #if OPT_EVENT_OUTPUTS > 3
-layout(location = 6) out vec4 outEvent3;
+layout(location = 6) out uvec4 outEvent3;
 #endif
 #if OPT_EVENT_OUTPUTS > 4
-layout(location = 7) out vec4 outEvent4;
+layout(location = 7) out uvec4 outEvent4;
 #endif
 
-// The photon's weight: 1, or p_cos / p_mix under portal sampling.
-float optWeight = 1.0;
+// The photon's four wavelengths (nm), their colour matching values (a column
+// each) and their weights.
+vec4 optLambdas = vec4(0.0);
+mat4x3 optColours = mat4x3(0.0);
+vec4 optWeights = vec4(1.0);
 int optPending = 0;
 // The slot's launches so far and the passes its photon has run.
 float optLaunches = 0.0;
 float optPhotonPass = 0.0;
-// The body whose interior the photon is in (a dielectric one), -1 in the air.
+// The body whose interior the photon is in (a dielectric one), -1 in the air,
+// and whether it starts there from the surface rather than from a scattering.
 int optMedium = -1;
+bool optOffSurface = false;
 
-// Appends an event to this pass's outputs (output arrays take constant indices only).
-void optPushEvent(vec2 uv, float kind, int sensor, float weight) {
-    vec4 event = vec4(uv, kind + OPT_SENSOR_STRIDE * float(sensor + 1), weight);
+float optMean(vec4 v) {
+    return 0.25 * (v.x + v.y + v.z + v.w);
+}
+
+// Appends an event to this pass's outputs (output arrays take constant
+// indices only): `weights` what each wavelength brings to the bin.
+void optPushBin(uint bin, int kind, int sensor, vec4 weights) {
+    float weight = optMean(weights);
+    // At most the matching functions' peak, below 2.
+    vec3 colour = weight > 0.0 ? optColours * (weights / weight) * 0.125 : vec3(0.0);
+    uint code = uint(kind + OPT_SENSOR_STRIDE * (sensor + 1));
+    uvec4 event = uvec4(code | (bin << 8u), floatBitsToUint(weight), packUnorm2x16(colour.xy), packUnorm2x16(vec2(colour.z, 0.0)));
     if (optPending == 0) {
         outEvent0 = event;
     }
@@ -274,8 +307,19 @@ void optPushEvent(vec2 uv, float kind, int sensor, float weight) {
     optPending += 1;
 }
 
+// An event at (u, v) of a sensor, or of none (sensor -1).
+void optPushEvent(vec2 uv, int kind, int sensor, vec4 weights) {
+    uint bin = 0u;
+    if (sensor >= 0) {
+        ivec2 bins = uOptSensorBins[sensor];
+        ivec2 cell = clamp(ivec2(floor(uv * vec2(bins))), ivec2(0), bins - 1);
+        bin = uint(cell.y * bins.x + cell.x);
+    }
+    optPushBin(bin, kind, sensor, weights);
+}
+
 void optClearEvents() {
-    vec4 none = vec4(0.0, 0.0, OPT_NO_EVENT, 0.0);
+    uvec4 none = uvec4(OPT_NO_EVENT, 0u, 0u, 0u);
     outEvent0 = none;
 #if OPT_EVENT_OUTPUTS > 1
     outEvent1 = none;
@@ -292,16 +336,17 @@ void optClearEvents() {
 }
 
 // The state the next pass resumes from; segment -1 marks an ended photon.
-void optSaveState(vec3 ro, vec3 rd, float lambda, int segment) {
-    outStateA = vec4(ro, lambda);
-    outStateB = vec4(rd, optWeight);
-    outStateC = vec4(float(segment), optLaunches, optPhotonPass, float(optMedium + 1));
+void optSaveState(vec3 ro, vec3 rd, int segment) {
+    outStateA = vec4(ro, optWeights.x);
+    outStateB = vec4(rd, optWeights.y);
+    float slotState = segment < 0 ? -1.0 : float(segment + 512 * (optMedium + 1)) + 8192.0 * optPhotonPass + (optOffSurface ? 4194304.0 : 0.0);
+    outStateC = vec4(slotState, optLaunches, optWeights.zw);
 }
 
 // Ends the photon with its terminal event.
-void optEnd(vec2 uv, float kind, int sensor, float lambda) {
-    optPushEvent(uv, kind, sensor, optWeight);
-    optSaveState(vec3(0.0), vec3(0.0, 1.0, 0.0), lambda, -1);
+void optEnd(vec2 uv, int kind, int sensor) {
+    optPushEvent(uv, kind, sensor, optWeights);
+    optSaveState(vec3(0.0), vec3(0.0, 1.0, 0.0), -1);
 }
 
 // --- Random numbers: PCG hash, keyed on (seed, batch, photon) -------------
@@ -383,24 +428,122 @@ vec3 optHgDirection(vec3 axis, float g) {
     return normalize(axis * cosTheta + (t * cos(phi) + b * sin(phi)) * sinTheta);
 }
 
-float optSampleWavelength(int e) {
-    // Inverse CDF over 1 nm bins, uniform within a bin.
-    float u = optRandom();
-    int lo = 0;
-    int hi = uOptBandBins;
-    while (hi - lo > 1) {
-        int mid = (lo + hi) / 2;
-        if (texelFetch(uOptSpectrumCdf, ivec2(mid, e), 0).r <= u) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
+// Emitter e's wavelength at the share u of its spectrum, and its colour
+// matching values (its 1 nm bin's).
+float optWavelengthAt(int e, float u, out vec3 colour) {
+    // Inverse CDF over 1 nm bins, uniform within a bin: from the bin the
+    // guide gives for this slice of u, on to the one that holds it.
+    int slot = min(int(u * float(uOptBandBins)), uOptBandBins - 1);
+    int lo = int(texelFetch(uOptSpectrumCdf, ivec2(slot, OPT_MAX_EMITTERS + e), 0).r + 0.5);
+    vec4 low = texelFetch(uOptSpectrumCdf, ivec2(lo, e), 0);
+    vec4 high = texelFetch(uOptSpectrumCdf, ivec2(lo + 1, e), 0);
+    while (high.r <= u && lo < uOptBandBins - 1) {
+        lo += 1;
+        low = high;
+        high = texelFetch(uOptSpectrumCdf, ivec2(lo + 1, e), 0);
     }
-    float c0 = texelFetch(uOptSpectrumCdf, ivec2(lo, e), 0).r;
-    float c1 = texelFetch(uOptSpectrumCdf, ivec2(lo + 1, e), 0).r;
+    colour = low.gba;
+    float c0 = low.r;
+    float c1 = high.r;
     float f = c1 > c0 ? clamp((u - c0) / (c1 - c0), 0.0, 1.0) : 0.5;
     return uOptBandMinNm + float(lo) + f;
 }
+
+// Draws the four wavelengths from emitter e's spectrum: one random share of
+// it and the three a quarter, a half and three quarters on, wrapping round.
+// Each alone is distributed as the spectrum.
+void optDrawWavelengths(int e) {
+    vec4 u = fract(optRandom() + vec4(0.0, 0.25, 0.5, 0.75));
+    for (int k = 0; k < 4; k++) {
+        vec3 colour;
+        optLambdas[k] = optWavelengthAt(e, u[k], colour);
+        optColours[k] = colour;
+    }
+}
+
+// Row `row` of uOptSpectra at the four wavelengths: its two channels.
+void optSpectraAt(int row, out vec4 first, out vec4 second) {
+    for (int k = 0; k < 4; k++) {
+        int bin = clamp(int(optLambdas[k] - uOptBandMinNm), 0, uOptBandBins - 1);
+        vec2 value = texelFetch(uOptSpectra, ivec2(bin, row), 0).rg;
+        first[k] = value.r;
+        second[k] = value.g;
+    }
+}
+
+// Decides an outcome that has probability `chance` at each wavelength, by
+// their weighted mean, and reweights them for the side it fell on.
+bool optDecide(vec4 chance) {
+    float total = dot(optWeights, vec4(1.0));
+    float mean = total > 0.0 ? dot(optWeights, chance) / total : 0.0;
+    if (optRandom() < mean) {
+        optWeights *= chance / mean;
+        return true;
+    }
+    if (mean < 1.0) {
+        optWeights *= (1.0 - chance) / (1.0 - mean);
+    }
+    return false;
+}
+
+// Keeps one of the wavelengths, drawn ∝ `weights`, and returns which.
+int optPickWavelength(vec4 weights) {
+    float u = optRandom() * dot(weights, vec4(1.0));
+    int kept = 0;
+    for (int k = 0; k < 4; k++) {
+        if (weights[k] <= 0.0) {
+            continue;
+        }
+        kept = k;
+        u -= weights[k];
+        if (u < 0.0) {
+            break;
+        }
+    }
+    return kept;
+}
+
+// A medium's scattering and absorption at the four wavelengths, per mm
+// (`row` its place among uOptSpectra's media: the body, or OPT_MAX_BODIES
+// for the air).
+void optMediumSpectra(vec4 medium, int row, out vec4 scattering, out vec4 absorption) {
+    scattering = vec4(medium.x);
+    absorption = vec4(medium.y);
+    if (medium.w > 0.5) {
+        optSpectraAt(OPT_MAX_MATERIALS + row, scattering, absorption);
+    }
+}
+
+// What the air scatters and absorbs at the photon's wavelengths.
+vec4 optAirScattering = vec4(0.0);
+vec4 optAirAbsorption = vec4(0.0);
+
+void optPrepareAir() {
+    optMediumSpectra(uOptAir, OPT_MAX_BODIES, optAirScattering, optAirAbsorption);
+}
+
+// The weights of a photon that has crossed `dist` mm of a medium of
+// extinction `sigmaT` without a collision. Its free path is drawn from the
+// wavelengths' weighted mix, so each is reweighted by its own chance of
+// getting that far over the mix's.
+vec4 optSurvivorWeights(vec4 sigmaT, float dist) {
+    // Relative to the smallest extinction: only the ratios matter.
+    float least = min(min(sigmaT.x, sigmaT.y), min(sigmaT.z, sigmaT.w));
+    vec4 survivors = optWeights * exp(-(sigmaT - least) * dist);
+    float total = dot(survivors, vec4(1.0));
+    return total > 0.0 ? survivors * (dot(optWeights, vec4(1.0)) / total) : optWeights;
+}
+
+#if OPT_BODY_COUNT > 0
+// A surface material's reflectance and transmittance at the four wavelengths.
+void optSurfaceSpectra(int slot, out vec4 reflectance, out vec4 transmittance) {
+    reflectance = vec4(uOptReflectance[slot]);
+    transmittance = vec4(uOptTransmission[slot].x);
+    if (uOptSpectral[slot] == 1) {
+        optSpectraAt(slot, reflectance, transmittance);
+    }
+}
+#endif
 
 // Emitter e's spectral density at λ (per nm): its CDF's step over the 1 nm bin.
 float optSpectrumDensity(int e, float lambda) {
@@ -867,42 +1010,57 @@ float optNearestEmitter(vec3 ro, vec3 rd, out int which) {
     return best;
 }
 
-// The radiance a ray along rd sees on emitter e at x, at a wavelength drawn
+// Emitter e's part of the light at each of the four wavelengths: its share of
+// the flux times its spectral density, over the density the wavelength was
+// drawn from (every emitter's together).
+vec4 optEmitterShare(int e) {
+    vec4 drawn = vec4(0.0);
+    vec4 own = vec4(0.0);
+    for (int i = 0; i < OPT_MAX_EMITTERS; i++) {
+        if (i >= uOptEmitterCount) {
+            break;
+        }
+        vec4 density;
+        for (int k = 0; k < 4; k++) {
+            density[k] = uOptEmitterInfo[i].z * optSpectrumDensity(i, optLambdas[k]);
+        }
+        drawn += density;
+        if (i == e) {
+            own = density;
+        }
+    }
+    return mix(own / max(drawn, vec4(1e-30)), vec4(0.0), equal(drawn, vec4(0.0)));
+}
+
+// The radiance a ray along rd sees on emitter e at x, at wavelengths drawn
 // as photons draw theirs (emitter by its share, then its spectrum): per watt
 // of the world's in-band flux, per mm² sr. A Lambertian emitter of flux P
 // and area A has radiance P / (π A); at λ that is its share times its
 // density over the density λ was drawn with. Only emitting surfaces shine:
 // a tube's side (not its rounded ends), a disc's front. A body surface does
 // not show here yet (its area is not known on the GPU).
-float optEmitterRadiance(int e, vec3 x, vec3 rd, float lambda) {
+vec4 optEmitterRadiance(int e, vec3 x, vec3 rd) {
     vec4 info = uOptEmitterInfo[e];
     if (info.w <= 0.0) {
-        return 0.0;
+        return vec4(0.0);
     }
     int kind = optEmitterKind(e);
     if (kind == 2 && dot(rd, uOptEmitterN[e].xyz) >= 0.0) {
-        return 0.0;
+        return vec4(0.0);
     }
     if (kind == 0) {
         vec3 axis = uOptEmitterB[e].xyz - uOptEmitterA[e].xyz;
         float along = dot(x - uOptEmitterA[e].xyz, axis) / dot(axis, axis);
         if (along <= 0.0 || along >= 1.0) {
-            return 0.0;
+            return vec4(0.0);
         }
     }
-    float drawn = 0.0;
-    for (int k = 0; k < OPT_MAX_EMITTERS; k++) {
-        if (k >= uOptEmitterCount) {
-            break;
-        }
-        drawn += uOptEmitterInfo[k].z * optSpectrumDensity(k, lambda);
-    }
-    return drawn > 0.0 ? info.z * optSpectrumDensity(e, lambda) / drawn / (OPT_PI * info.w) : 0.0;
+    return optEmitterShare(e) / (OPT_PI * info.w);
 }
 
 // The emission direction: Lambertian about `normal`, or with a portal, a
-// mixture of that and a uniform cone towards the portal sphere. optWeight
-// becomes p_cos / p_mix, so every tally stays unbiased; a cone direction
+// mixture of that and a uniform cone towards the portal sphere. optWeights
+// become p_cos / p_mix, so every tally stays unbiased; a cone direction
 // behind the surface carries weight 0.
 vec3 optEmitDirection(vec3 origin, vec3 normal) {
     if (uOptPortalShare <= 0.0) {
@@ -936,7 +1094,7 @@ vec3 optEmitDirection(vec3 origin, vec3 normal) {
     float pCos = max(dot(direction, normal), 0.0) / OPT_PI;
     float pCone = inCone ? 1.0 / (2.0 * OPT_PI * oneMinusCos) : 0.0;
     float pMix = (1.0 - uOptPortalShare) * pCos + uOptPortalShare * pCone;
-    optWeight = pMix > 0.0 ? pCos / pMix : 0.0;
+    optWeights = vec4(pMix > 0.0 ? pCos / pMix : 0.0);
     return direction;
 }
 
@@ -1256,7 +1414,8 @@ float optTraceInside(int i, vec3 ro, vec3 rd, float tLimit) {
 
 // Body i's dielectric surface at p: the photon reflects with Fresnel's
 // (unpolarized) reflectance, always beyond the critical angle, and otherwise
-// refracts into the body or out of it.
+// refracts into the body or out of it. A dispersive body refracts each
+// wavelength its own way: the caller has kept one (`lambda`).
 void optCrossInterface(int body, vec3 p, inout vec3 ro, inout vec3 rd, float lambda) {
     vec3 n = optBodyNormal(body, p);
     vec3 facing = dot(n, rd) > 0.0 ? -n : n;
@@ -1276,11 +1435,20 @@ void optCrossInterface(int body, vec3 p, inout vec3 ro, inout vec3 rd, float lam
     if (optRandom() < reflectance) {
         rd = reflect(rd, facing);
         ro = p + facing * optSurfaceOffset(body);
+        optOffSurface = optMedium >= 0;
         return;
     }
     rd = normalize(eta * rd + (eta * cosI - cosT) * facing);
     ro = p - facing * optSurfaceOffset(body);
     optMedium = entering ? body : -1;
+    optOffSurface = entering;
+}
+
+// A path inside body i starts optSurfaceOffset off its surface: the length of
+// medium it skipped to get there, along rd (capped for grazing rays). Left
+// out, V16's tinted slab let through 2e-4 too much.
+float optSkippedMedium(int i, vec3 ro, vec3 rd) {
+    return optOffSurface ? optSurfaceOffset(i) / max(abs(dot(rd, optBodyNormal(i, ro))), 0.05) : 0.0;
 }
 
 // --- Thin sheets ------------------------------------------------------------------
@@ -1451,18 +1619,18 @@ float optTraceBodies(vec3 ro, vec3 rd, float tLimit, out int body) {
 
 // --- Slices -----------------------------------------------------------------------
 
-// The weight a slice records for a crossing: the photon's weight for
-// irradiance (crossings from the front only), and for fluence the weight
-// over |cos θ| to the plane's normal. Below |cos θ| = 0.1 the crossing counts
-// 20 times its weight, the mean of 1 / |cos θ| over that band for light
-// arriving evenly from all directions (the usual surface-crossing fluence
+// What a slice records of a photon crossing it: its weight for irradiance
+// (crossings from the front only), and for fluence the weight over |cos θ|
+// to the plane's normal. Below |cos θ| = 0.1 the crossing counts 20 times
+// its weight, the mean of 1 / |cos θ| over that band for light arriving
+// evenly from all directions (the usual surface-crossing fluence
 // estimator), which keeps grazing crossings from blowing up the variance.
-float optSliceWeight(int i, vec3 rd) {
+float optSliceGain(int i, vec3 rd) {
     if (uOptPlaneMode[i] == 1) {
-        return optWeight;
+        return 1.0;
     }
     float mu = abs(dot(rd, uOptPlaneNormal[i]));
-    return optWeight * (mu >= 0.1 ? 1.0 / mu : 20.0);
+    return mu >= 0.1 ? 1.0 / mu : 20.0;
 }
 
 // --- The camera ------------------------------------------------------------------
@@ -1496,8 +1664,8 @@ bool optCameraProject(vec3 x, out vec2 uv, out vec3 toCamera, out float dist, ou
 }
 
 // The share of light crossing `dist` mm of the air that is neither scattered nor absorbed.
-float optAirTransmittance(float dist) {
-    return exp(-(uOptAir.x + uOptAir.y) * dist);
+vec4 optAirTransmittance(float dist) {
+    return exp(-(optAirScattering + optAirAbsorption) * dist);
 }
 
 // Whether the segment from ro to the camera is clear of emitters and bodies
@@ -1541,9 +1709,10 @@ void optCameraFromAir(vec3 p, vec3 rd) {
     if (!optCameraProject(p, uv, toCamera, dist, gain) || !optCameraVisible(p, toCamera, dist, -1)) {
         return;
     }
-    float albedo = uOptAir.x / (uOptAir.x + uOptAir.y);
-    float intensity = albedo * optHgDensity(dot(rd, toCamera), uOptAir.z);
-    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * intensity * gain * optAirTransmittance(dist));
+    // The photon got here and collided: its weights are the colliding ones.
+    vec4 albedo = optAirScattering / max(optAirScattering + optAirAbsorption, vec4(1e-30));
+    vec4 intensity = albedo * optHgDensity(dot(rd, toCamera), uOptAir.z);
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeights * intensity * gain * optAirTransmittance(dist));
 }
 
 #if OPT_BODY_COUNT > 0
@@ -1579,7 +1748,10 @@ void optCameraFromSurface(int body, int material, vec3 p, vec3 n, vec3 rd) {
     if (!optCameraVisible(ro, toCamera, dist, -1)) {
         return;
     }
-    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * uOptReflectance[material] * density * gain * optAirTransmittance(dist));
+    vec4 reflectance;
+    vec4 transmittance;
+    optSurfaceSpectra(material, reflectance, transmittance);
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeights * reflectance * density * gain * optAirTransmittance(dist));
 }
 
 // A thin sheet's far face seen by the camera: the diffusely transmitted
@@ -1602,21 +1774,28 @@ void optCameraFromSheet(int body, int material, vec3 exit, vec3 nOut) {
     if (!optCameraVisible(ro, toCamera, dist, -1)) {
         return;
     }
-    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeight * transmission.x * transmission.y * cosine / OPT_PI * gain * optAirTransmittance(dist));
+    vec4 reflectance;
+    vec4 transmittance;
+    optSurfaceSpectra(material, reflectance, transmittance);
+    optPushEvent(uv, OPT_EVENT_CAMERA, uOptCameraSensor, optWeights * transmittance * transmission.y * cosine / OPT_PI * gain * optAirTransmittance(dist));
 }
 #endif
 
 // --- The irradiance grid -------------------------------------------------------
 // What the camera pass needs to see a diffuse surface through a mirror, a
-// dielectric or a clear sheet: the irradiance on it, which only the photons
-// know. Each photon hitting a Lambert surface or a thin sheet's face adds its
-// flux (an OPT_EVENT_GRID event, splatted into uOptIrrTally) to the patch of
-// its cell and normal bin, before its fate there is drawn; each one ending
-// adds one to an ended-photon counter. A camera ray reaching such a face reads
-// E = Φ / (N A): Φ its patch's flux, N the photons ended so far, A the area of
-// the plane through its hit point, with its normal, inside the cell. That is
-// exact on a flat face and biased only where a face curves, ends or doubles
-// back inside a cell; the camera's error adds the patch's own noise.
+// dielectric or a clear sheet: the light it sends back, which only the
+// photons know. Each photon hitting a Lambert surface adds its flux times
+// ρ(λ) / ρ̄ (an OPT_EVENT_GRID event, splatted into uOptIrrTally) to the
+// patch of its cell and normal bin, before its fate there is drawn; ρ̄ is the
+// material's scale (uOptReflectance), so a grey surface adds its flux as it
+// is. On a thin sheet it adds either what the near face reflects or what the
+// far one lets out, drawn by their scales. Each photon ending adds one to an
+// ended-photon counter. A camera ray reaching such a face reads
+// Φ ρ̄ / (π N A): Φ its patch's sum, N the photons ended so far, A the area
+// of the plane through its hit point, with its normal, inside the cell. That
+// is exact on a flat face and biased only where a face curves, ends, doubles
+// back or changes its colour (not its grey level) inside a cell; the
+// camera's error adds the patch's own noise.
 //
 // Both sides find a point's cell after moving it a tenth of a cell into the
 // surface, so a face lying on a cell's boundary falls in one cell, the same
@@ -1637,13 +1816,13 @@ int optIrrPatch(vec3 p, vec3 n, out vec3 cellMin, out vec3 moved) {
     return ((c.z * uOptIrrDims.y + c.y) * uOptIrrDims.x + c.x) * 6 + bin;
 }
 
-// A photon's flux on the face it hit (n towards its side).
-void optDepositIrradiance(vec3 p, vec3 n) {
+// Adds to the patch of the face at p (n towards the side it is seen from).
+void optDepositIrradiance(vec3 p, vec3 n, vec4 weights) {
     vec3 cellMin;
     vec3 moved;
     int patchIndex = optIrrPatch(p, n, cellMin, moved);
     if (patchIndex >= 0) {
-        optPushEvent(vec2(float(patchIndex), 0.0), OPT_EVENT_GRID, -1, optWeight);
+        optPushBin(uint(patchIndex), OPT_EVENT_GRID, -1, weights);
     }
 }
 
@@ -1729,8 +1908,8 @@ float optIrrPhotons() {
     return photons;
 }
 
-// The irradiance on the face at p (n towards the side it is lit from), CIE
-// XYZ per watt of in-band flux per mm², and the variance of its Y.
+// The patch's flux per area on the face at p (n towards the side it is seen
+// from), CIE XYZ per watt of in-band flux per mm², and the variance of its Y.
 vec3 optIrradiance(vec3 p, vec3 n, float photons, out float varianceY) {
     varianceY = 0.0;
     vec3 cellMin;
@@ -1749,41 +1928,61 @@ vec3 optIrradiance(vec3 p, vec3 n, float photons, out float varianceY) {
     return tally.xyz * scale;
 }
 
+#if OPT_BODY_COUNT > 0
+// The scale a thin sheet's patches are read with: R̄ + T̄ d.
+float optSheetScale(int slot) {
+    return uOptReflectance[slot] + uOptTransmission[slot].x * uOptTransmission[slot].y;
+}
+
+// A photon on a thin sheet: what its near face at p (normal n) reflects, or
+// what its far face at `exit` lets out diffusely.
+void optDepositSheet(int slot, vec3 p, vec3 n, bool through, vec3 exit) {
+    float scale = optSheetScale(slot);
+    if (scale <= 0.0) {
+        return;
+    }
+    vec4 reflectance;
+    vec4 transmittance;
+    optSurfaceSpectra(slot, reflectance, transmittance);
+    if (optRandom() * scale < uOptReflectance[slot]) {
+        optDepositIrradiance(p, n, optWeights * reflectance / uOptReflectance[slot]);
+    } else if (through) {
+        optDepositIrradiance(exit, -n, optWeights * transmittance / uOptTransmission[slot].x);
+    }
+}
+#endif
+
 // --- The camera pass -------------------------------------------------------------
 // One sample per camera pixel: a ray from the pinhole through a random point
-// of the pixel, at a wavelength drawn as photons draw theirs, follows mirrors
-// (weighted by their reflectance), dielectric surfaces (reflected or refracted
-// by Fresnel's odds, as photons are; radiance scales by (n₁/n₂)² across a
-// refraction) and the straight part of thin sheets (T (1 − d)), losing what
-// the media it crosses scatter or absorb. Reaching an emitter after at least
-// one of them, it adds the emitter's radiance; reaching a Lambert surface or
-// a thin sheet's diffuse faces after one, it adds their radiance from the
-// irradiance grid (ρ E / π; a sheet R E / π on its near face and T d E / π
-// from its far one), the grid's XYZ standing for every wavelength. Along
-// every stretch of hazy air it crosses, it adds the light scattered there
-// straight from an emitter (optHazeSingle), seen directly or not. Everything
-// else the camera sees comes from the photons (light tracing to the camera);
-// a ray that meets a surface or an emitter straight away adds nothing here,
-// and photons do not show their first scattering, so no path is counted twice. Writes CIE XYZ (and Y², and the variance the
-// grid's own noise gives Y) per sample, per watt of in-band flux per mm² sr;
-// the readout divides by the samples.
+// of the pixel, at four wavelengths drawn as photons draw theirs, follows
+// mirrors (weighted by their reflectance), dielectric surfaces (reflected or
+// refracted by Fresnel's odds, as photons are; radiance scales by (n₁/n₂)²
+// across a refraction; a dispersive one keeps one wavelength) and the
+// straight part of thin sheets (T (1 − d)), losing what the media it crosses
+// scatter or absorb. Reaching an emitter after at least one of them, it adds
+// the emitter's radiance; reaching a Lambert surface or a thin sheet's
+// diffuse faces after one, it adds their radiance from the irradiance grid.
+// Along every stretch of hazy air it crosses, it adds the light scattered
+// there straight from an emitter (optHazeSingle), seen directly or not.
+// Everything else the camera sees comes from the photons (light tracing to
+// the camera); a ray that meets a surface or an emitter straight away adds
+// nothing here, and photons do not show their first scattering, so no path
+// is counted twice. Writes CIE XYZ (and Y², and the variance the grid's own
+// noise gives Y) per sample, per watt of in-band flux per mm² sr; the readout
+// divides by the samples.
+//
+// The grid holds colours, not spectra, so a tinted mirror, sheet or medium
+// in front of it can only tint its X, Y and Z: each by the tint's mean over
+// the emitted light. Exact for a grey surface lit by that light; near enough
+// for coloured ones, less so the more saturated both are.
 
-// CIE 1931 colour matching, Wyman-Sloan-Shirley fit (as splat.vert.glsl and spectra.ts).
-float optLobe(float x, float mu, float invLow, float invHigh) {
-    float t = (x - mu) * (x < mu ? invLow : invHigh);
-    return exp(-0.5 * t * t);
-}
-
-vec3 optCie(float nm) {
-    float x = 0.362 * optLobe(nm, 442.0, 0.0624, 0.0374)
-        + 1.056 * optLobe(nm, 599.8, 0.0264, 0.0323)
-        - 0.065 * optLobe(nm, 501.1, 0.0490, 0.0382);
-    float y = 0.821 * optLobe(nm, 568.8, 0.0213, 0.0247)
-        + 0.286 * optLobe(nm, 530.9, 0.0613, 0.0322);
-    float z = 1.217 * optLobe(nm, 437.0, 0.0845, 0.0278)
-        + 0.681 * optLobe(nm, 459.0, 0.0385, 0.0725);
-    return vec3(x, y, z);
-}
+// What each wavelength's part of a camera ray is worth (1, or after a
+// dispersive refraction 0 and one with all of it), and the ray's throughput
+// so far at each. optRayGrey is the throughput with every tint at its scale,
+// free of the wavelengths drawn.
+vec4 optRayShare = vec4(1.0);
+vec4 optRayThroughput = vec4(1.0);
+float optRayGrey = 1.0;
 
 // Whether light leaving emitter e at y along w reaches `dist` mm on, as a
 // photon would: past the other emitters, the bodies and absorbing planes.
@@ -1805,43 +2004,50 @@ bool optLightReaches(int e, vec3 y, vec3 w, float dist) {
 // Single scattering in the air along the segment ro + t rd, 0 < t < tEnd:
 // the light that reaches a point straight from an emitter and scatters
 // towards the camera, by next-event estimation. The emitter is drawn by its
-// share of the light at λ (so the draw carries no weight), a point on it
+// share of the light at the ray's wavelengths together, a point on it
 // area-uniform, and t by equiangular sampling about that point (pdf
 // D / ((θb − θa) r²), D the point's distance from the line), which cancels
-// the 1 / r² of its intensity. Radiance per watt per mm² sr, before the
-// throughput up to ro.
-float optHazeSingle(vec3 ro, vec3 rd, float tEnd, float lambda) {
-    float drawn = 0.0;
+// the 1 / r² of its intensity. Radiance per watt per mm² sr at each
+// wavelength, before the throughput up to ro.
+vec4 optHazeSingle(vec3 ro, vec3 rd, float tEnd) {
+    vec4 worth = optRayShare * optRayThroughput;
+    float total = dot(worth, vec4(1.0));
+    if (total <= 0.0) {
+        return vec4(0.0);
+    }
+    float u = optRandom() * total;
+    int e = 0;
+    vec4 share = vec4(0.0);
+    float chance = 0.0;
     for (int k = 0; k < OPT_MAX_EMITTERS; k++) {
         if (k >= uOptEmitterCount) {
             break;
         }
-        drawn += uOptEmitterInfo[k].z * optSpectrumDensity(k, lambda);
-    }
-    if (drawn <= 0.0) {
-        return 0.0;
-    }
-    float u = optRandom() * drawn;
-    int e = 0;
-    for (int k = 0; k < OPT_MAX_EMITTERS; k++) {
-        if (k >= uOptEmitterCount) {
-            break;
+        vec4 candidate = uOptEmitterCount == 1 ? vec4(1.0) : optEmitterShare(k);
+        float weight = dot(worth, candidate);
+        if (weight <= 0.0) {
+            continue;
         }
         e = k;
-        u -= uOptEmitterInfo[k].z * optSpectrumDensity(k, lambda);
+        share = candidate;
+        chance = weight / total;
+        u -= weight;
         if (u < 0.0) {
             break;
         }
     }
+    if (chance <= 0.0) {
+        return vec4(0.0);
+    }
     vec3 y;
     vec3 normal;
     if (!optEmit(e, y, normal)) {
-        return 0.0;
+        return vec4(0.0);
     }
     float along = dot(y - ro, rd);
     float D = length(y - ro - rd * along);
     if (D <= 1e-5) {
-        return 0.0;
+        return vec4(0.0);
     }
     float thetaA = atan(-along, D);
     float thetaB = atan(tEnd - along, D);
@@ -1852,30 +2058,37 @@ float optHazeSingle(vec3 ro, vec3 rd, float tEnd, float lambda) {
     w /= r;
     float cosine = dot(normal, w);
     if (cosine <= 0.0 || !optLightReaches(e, y, w, r)) {
-        return 0.0;
+        return vec4(0.0);
     }
-    float sigmaT = uOptAir.x + uOptAir.y;
-    return uOptAir.x * optHgDensity(dot(w, -rd), uOptAir.z) * cosine / OPT_PI
-        * exp(-sigmaT * (t + r)) * (thetaB - thetaA) / D;
+    return share / chance * optAirScattering * exp(-(optAirScattering + optAirAbsorption) * (t + r))
+        * (optHgDensity(dot(w, -rd), uOptAir.z) * cosine / OPT_PI * (thetaB - thetaA) / D);
 }
 
-// A diffuse face's light from the grid, times `scale` (throughput × ρ / π), into `sum` and `variance`.
+// Adds `radiance` at each wavelength, through the ray's throughput.
+void optAddRadiance(vec4 radiance, inout vec3 sum) {
+    sum += optColours * (optRayShare * optRayThroughput * radiance) * 0.25;
+}
+
+// Adds a diffuse face's light from the grid, times `scale` (its material's
+// scale over π), through the ray's tint, to `sum` and `variance`.
 void optAddIrradiance(vec3 p, vec3 n, float photons, float scale, inout vec3 sum, inout float variance) {
     float varianceY;
     vec3 xyz = optIrradiance(p, n, photons, varianceY);
-    sum += xyz * scale;
-    variance += varianceY * scale * scale;
+    vec3 tint = vec3(optRayGrey)
+        + optColours * (optRayShare * (optRayThroughput - optRayGrey)) * 0.25 / max(uOptEmissionXyz, vec3(1e-30));
+    sum += xyz * tint * scale;
+    variance += varianceY * scale * scale * tint.y * tint.y;
 }
 
 vec3 optCameraSample(vec2 pixel, out float gridVariance) {
     gridVariance = 0.0;
     vec3 sum = vec3(0.0);
     float photons = uOptIrrOn == 1 ? optIrrPhotons() : 0.0;
-    float lambda = optSampleWavelength(optPickEmitter());
+    optDrawWavelengths(optPickEmitter());
+    optPrepareAir();
     vec2 s = (pixel + vec2(optRandom(), optRandom())) / vec2(uOptCameraSize) * 2.0 - 1.0;
     vec3 rd = normalize(uOptCameraForward + uOptCameraRight * (s.x * uOptCameraTan.x) + uOptCameraUp * (s.y * uOptCameraTan.y));
     vec3 ro = uOptCameraPos;
-    float throughput = 1.0;
     int specular = 0;
 #if OPT_BODY_COUNT > 0
     optMedium = optMediumAt(ro);
@@ -1887,11 +2100,16 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
         int body = -1;
         float tBody = OPT_INF;
         vec4 medium = uOptAir;
+        vec4 sigmaT = optAirScattering + optAirAbsorption;
 #if OPT_BODY_COUNT > 0
         if (optMedium >= 0) {
             body = optMedium;
             tBody = optTraceInside(optMedium, ro, rd, tLimit);
             medium = uOptBodyMedium[optMedium];
+            vec4 scattering;
+            vec4 absorption;
+            optMediumSpectra(medium, optMedium, scattering, absorption);
+            sigmaT = scattering + absorption;
         } else {
             tBody = optTraceBodies(ro, rd, tLimit, body);
         }
@@ -1901,27 +2119,51 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
         }
         float tEnd = min(tBody, tLimit);
         if (optMedium < 0 && uOptAir.x > 0.0 && tEnd > 0.0) {
-            sum += optCie(lambda) * (throughput * optHazeSingle(ro, rd, tEnd, lambda));
+            optAddRadiance(optHazeSingle(ro, rd, tEnd), sum);
         }
-        throughput *= exp(-(medium.x + medium.y) * tEnd);
+        float crossed = tEnd;
+#if OPT_BODY_COUNT > 0
+        if (optMedium >= 0 && medium.x + medium.y > 0.0) {
+            crossed += optSkippedMedium(optMedium, ro, rd);
+        }
+#endif
+        optRayThroughput *= exp(-sigmaT * crossed);
+        optRayGrey *= exp(-(medium.x + medium.y) * crossed);
 #if OPT_BODY_COUNT > 0
         if (tBody < tLimit) {
             vec3 p = ro + rd * tBody;
             int slot = optSurfaceMaterial(body, p);
             int material = uOptMaterial[slot];
+            vec4 reflectance;
+            vec4 transmittance;
+            optSurfaceSpectra(slot, reflectance, transmittance);
             if (material == 2) {
                 vec3 n = optBodyNormal(body, p);
                 n = dot(n, rd) > 0.0 ? -n : n;
-                throughput *= uOptReflectance[slot];
+                optRayThroughput *= reflectance;
+                optRayGrey *= uOptReflectance[slot];
                 rd = reflect(rd, n);
                 ro = p + n * optSurfaceOffset(body);
             } else if (material == 4) {
                 int before = optMedium;
-                float index = optBodyIndex(body, lambda);
-                optCrossInterface(body, p, ro, rd, lambda);
+                int kept = 0;
+                if (uOptBodyCauchy[body].y != 0.0) {
+                    vec4 worth = optRayShare * optRayThroughput;
+                    float total = dot(worth, vec4(1.0));
+                    if (total <= 0.0) {
+                        return sum;
+                    }
+                    kept = optPickWavelength(worth);
+                    optRayShare = vec4(0.0);
+                    optRayShare[kept] = total / optRayThroughput[kept];
+                }
+                float index = optBodyIndex(body, optLambdas[kept]);
+                optCrossInterface(body, p, ro, rd, optLambdas[kept]);
                 if (optMedium != before) {
                     // Light runs the other way: out of the body when the ray enters it.
-                    throughput *= before < 0 ? 1.0 / (index * index) : index * index;
+                    float squeeze = before < 0 ? 1.0 / (index * index) : index * index;
+                    optRayThroughput *= squeeze;
+                    optRayGrey *= squeeze;
                 }
             } else if (material == 5) {
                 vec3 n = optBodyNormal(body, p);
@@ -1930,33 +2172,31 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
                 bool through = optSheetExit(body, p, n, exit);
                 vec2 transmission = uOptTransmission[slot];
                 if (specular > 0 && uOptIrrOn == 1) {
-                    optAddIrradiance(p, n, photons, throughput * uOptReflectance[slot] / OPT_PI, sum, gridVariance);
-                    if (through) {
-                        optAddIrradiance(exit, -n, photons, throughput * transmission.x * transmission.y / OPT_PI, sum, gridVariance);
-                    }
+                    optAddIrradiance(p, n, photons, optSheetScale(slot) / OPT_PI, sum, gridVariance);
                 }
                 if (!through) {
                     return sum;
                 }
-                throughput *= transmission.x * (1.0 - transmission.y);
+                optRayThroughput *= transmittance * (1.0 - transmission.y);
+                optRayGrey *= transmission.x * (1.0 - transmission.y);
                 ro = exit - n * optSurfaceOffset(body);
             } else {
                 if (material == 1 && specular > 0 && uOptIrrOn == 1) {
                     vec3 n = optBodyNormal(body, p);
                     n = dot(n, rd) > 0.0 ? -n : n;
-                    optAddIrradiance(p, n, photons, throughput * uOptReflectance[slot] / OPT_PI, sum, gridVariance);
+                    optAddIrradiance(p, n, photons, uOptReflectance[slot] / OPT_PI, sum, gridVariance);
                 }
                 return sum;
             }
             specular += 1;
-            if (throughput <= 0.0) {
+            if (optRayGrey <= 0.0) {
                 return sum;
             }
             continue;
         }
 #endif
         if (emitter >= 0 && tEmitter <= tLimit && specular > 0) {
-            sum += optCie(lambda) * (throughput * optEmitterRadiance(emitter, ro + rd * tEmitter, rd, lambda));
+            optAddRadiance(optEmitterRadiance(emitter, ro + rd * tEmitter, rd), sum);
         }
         return sum;
     }
@@ -1992,7 +2232,6 @@ void main() {
 
     vec3 ro;
     vec3 rd;
-    float lambda;
     int first;
     int convexSource = -1;
     vec4 slot = texelFetch(uOptStateC, texel, 0);
@@ -2000,16 +2239,17 @@ void main() {
     if (slot.x < 0.0) {
         if (optLaunches >= float(uOptLaunchQuota)) {
             // The slot has launched its share and its last photon has ended.
-            optSaveState(vec3(0.0), vec3(0.0, 1.0, 0.0), 0.0, -1);
+            optSaveState(vec3(0.0), vec3(0.0, 1.0, 0.0), -1);
             return;
         }
         optState = optPcg(uint(uOptSeed) ^ optPcg(uint(optLaunches) ^ optPcg(photon)));
         optLaunches += 1.0;
         int source = optPickEmitter();
-        lambda = optSampleWavelength(source);
+        optDrawWavelengths(source);
+        optPrepareAir();
         vec3 normal;
         if (!optEmit(source, ro, normal)) {
-            optEnd(vec2(0.0), OPT_EVENT_LOST, -1, lambda);
+            optEnd(vec2(0.0), OPT_EVENT_LOST, -1);
             return;
         }
         rd = optEmitDirection(ro, normal);
@@ -2025,13 +2265,18 @@ void main() {
     } else {
         vec4 a = texelFetch(uOptStateA, texel, 0);
         vec4 b = texelFetch(uOptStateB, texel, 0);
-        first = int(slot.x);
         ro = a.xyz;
-        lambda = a.w;
         rd = b.xyz;
-        optWeight = b.w;
-        optMedium = int(slot.w + 0.5) - 1;
-        optPhotonPass = slot.z + 1.0;
+        int packedState = int(slot.x + 0.5);
+        first = packedState & 511;
+        optMedium = ((packedState >> 9) & 15) - 1;
+        optPhotonPass = float((packedState >> 13) & 511) + 1.0;
+        optOffSurface = (packedState >> 22) == 1;
+        // The wavelengths, from the launch's own first draws.
+        optState = optPcg(uint(uOptSeed) ^ optPcg(uint(optLaunches - 1.0) ^ optPcg(photon)));
+        optDrawWavelengths(optPickEmitter());
+        optPrepareAir();
+        optWeights = vec4(a.w, b.w, slot.zw);
         optState = optPcg(uint(uOptSeed) ^ optPcg(uint(optLaunches - 1.0) ^ optPcg(photon ^ optPcg(uint(optPhotonPass) + 0x9e3779b9u))));
     }
 
@@ -2051,11 +2296,14 @@ void main() {
         int body;
         float tBody;
         vec4 medium = uOptAir;
+        vec4 scattering = optAirScattering;
+        vec4 absorption = optAirAbsorption;
 #if OPT_BODY_COUNT > 0
         if (optMedium >= 0) {
             body = optMedium;
             tBody = optTraceInside(optMedium, ro, rd, tLimit);
             medium = uOptBodyMedium[optMedium];
+            optMediumSpectra(medium, optMedium, scattering, absorption);
         } else {
             tBody = optTraceBodies(ro, rd, tLimit, body);
         }
@@ -2063,11 +2311,20 @@ void main() {
         tBody = optTraceBodies(ro, rd, tLimit, body);
 #endif
         if (tBody < 0.0) {
-            optEnd(vec2(0.0), OPT_EVENT_LOST, -1, lambda);
+            optEnd(vec2(0.0), OPT_EVENT_LOST, -1);
             return;
         }
         float tEnd = min(tBody, tLimit);
-        float sigmaT = medium.x + medium.y;
+        vec4 sigmaT = scattering + absorption;
+        bool colouredMedium = medium.w > 0.5;
+        bool hasMedium = medium.x + medium.y > 0.0;
+        // The medium's path before ro, counted in every length through it below.
+        float skipped = 0.0;
+#if OPT_BODY_COUNT > 0
+        if (hasMedium && optMedium >= 0) {
+            skipped = optSkippedMedium(optMedium, ro, rd);
+        }
+#endif
 
         // The slices this segment crosses before it ends. If they and a
         // terminal event no longer fit in this pass, the next pass retraces
@@ -2098,23 +2355,40 @@ void main() {
         // and a body hit an irradiance grid event. A collision on the
         // photon's first segment does not: the camera pass sees the light
         // scattered straight from the emitters (next-event estimation).
-        int cameraEvent = uOptCameraSensor >= 0 && optMedium < 0 && (tBody < tLimit || (sigmaT > 0.0 && bounce > 0)) ? 1 : 0;
+        int cameraEvent = uOptCameraSensor >= 0 && optMedium < 0 && (tBody < tLimit || (hasMedium && bounce > 0)) ? 1 : 0;
         int gridEvent = uOptIrrOn == 1 && optMedium < 0 && tBody < tLimit ? 1 : 0;
         if (optPending + crossings + cameraEvent + gridEvent + 1 > uOptEventsUsed) {
-            optSaveState(ro, rd, lambda, bounce);
+            optSaveState(ro, rd, bounce);
             return;
         }
         // Where the medium scatters or absorbs the photon, if it does before
         // the segment ends: drawn only once the segment fits, so a retraced
         // segment draws its collision afresh.
-        float tCollide = sigmaT > 0.0 ? -log(1.0 - optRandom()) / sigmaT : OPT_INF;
+        // A coloured medium's free path is drawn at one of the wavelengths,
+        // picked by weight: from their mix.
+        float tCollide = OPT_INF;
+        if (hasMedium) {
+            float sigma = colouredMedium ? sigmaT[optPickWavelength(optWeights)] : sigmaT.x;
+            float depth = -log(1.0 - optRandom());
+            tCollide = sigma > 0.0 ? max(depth / sigma - skipped, 0.0) : OPT_INF;
+        }
         for (int k = 0; k < OPT_MAX_PLANES; k++) {
             if (k >= crossings) {
                 break;
             }
             if (crossedT[k] < tCollide) {
                 int i = crossed[k];
-                optPushEvent(crossedUv[k], OPT_EVENT_CROSSING, uOptPlaneSensor[i], optSliceWeight(i, rd));
+                vec4 crossing = colouredMedium ? optSurvivorWeights(sigmaT, crossedT[k] + skipped) : optWeights;
+                optPushEvent(crossedUv[k], OPT_EVENT_CROSSING, uOptPlaneSensor[i], crossing * optSliceGain(i, rd));
+            }
+        }
+        if (colouredMedium) {
+            float total = dot(optWeights, vec4(1.0));
+            optWeights = optSurvivorWeights(sigmaT, min(tCollide, tEnd) + skipped);
+            if (tCollide < tEnd) {
+                // It collided there: each by its own rate as well.
+                float rate = dot(optWeights, sigmaT);
+                optWeights *= rate > 0.0 ? sigmaT * (total / rate) : vec4(1.0);
             }
         }
         if (tCollide < tEnd) {
@@ -2122,12 +2396,13 @@ void main() {
             if (cameraEvent == 1 && bounce > 0) {
                 optCameraFromAir(p, rd);
             }
-            if (optRandom() * sigmaT >= medium.x) {
-                optEnd(vec2(0.0), OPT_EVENT_MEDIUM, -1, lambda);
+            if (!optDecide(scattering / max(sigmaT, vec4(1e-30)))) {
+                optEnd(vec2(0.0), OPT_EVENT_MEDIUM, -1);
                 return;
             }
             rd = optHgDirection(rd, medium.z);
             ro = p;
+            optOffSurface = false;
             continue;
         }
 
@@ -2137,7 +2412,14 @@ void main() {
             int slot = optSurfaceMaterial(body, p);
             int material = uOptMaterial[slot];
             if (material == 4) {
-                optCrossInterface(body, p, ro, rd, lambda);
+                int kept = 0;
+                if (uOptBodyCauchy[body].y != 0.0) {
+                    float total = dot(optWeights, vec4(1.0));
+                    kept = optPickWavelength(optWeights);
+                    optWeights = vec4(0.0);
+                    optWeights[kept] = total;
+                }
+                optCrossInterface(body, p, ro, rd, optLambdas[kept]);
                 continue;
             }
             if (material == 5) {
@@ -2146,7 +2428,7 @@ void main() {
                 vec3 exit;
                 bool through = optSheetExit(body, p, n, exit);
                 if (gridEvent == 1) {
-                    optDepositIrradiance(p, n);
+                    optDepositSheet(slot, p, n, through, exit);
                 }
                 // The camera sees the face on its side: the near one by
                 // reflection, the far one by diffuse transmission.
@@ -2158,19 +2440,28 @@ void main() {
                     }
                 }
                 float u = optRandom();
-                float reflectance = uOptReflectance[slot];
+                vec4 reflectance;
+                vec4 transmittance;
+                optSurfaceSpectra(slot, reflectance, transmittance);
                 vec2 transmission = uOptTransmission[slot];
-                if (u < reflectance) {
+                float total = max(dot(optWeights, vec4(1.0)), 1e-30);
+                float meanReflectance = dot(optWeights, reflectance) / total;
+                float meanTransmittance = dot(optWeights, transmittance) / total;
+                if (u < meanReflectance) {
+                    optWeights *= reflectance / meanReflectance;
                     rd = optCosineDirection(n);
                     ro = p + n * optSurfaceOffset(body);
                     continue;
                 }
-                if (u >= reflectance + transmission.x) {
-                    optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);
+                if (u >= meanReflectance + meanTransmittance) {
+                    float absorbed = 1.0 - meanReflectance - meanTransmittance;
+                    optWeights *= absorbed > 0.0 ? max(1.0 - reflectance - transmittance, 0.0) / absorbed : vec4(1.0);
+                    optEnd(vec2(0.0), OPT_EVENT_BODY, -1);
                     return;
                 }
+                optWeights *= transmittance / meanTransmittance;
                 if (!through) {
-                    optEnd(vec2(0.0), OPT_EVENT_LOST, -1, lambda);
+                    optEnd(vec2(0.0), OPT_EVENT_LOST, -1);
                     return;
                 }
                 if (optRandom() < transmission.y) {
@@ -2187,13 +2478,23 @@ void main() {
                 hasNormal = true;
             }
             if (gridEvent == 1 && material == 1) {
-                optDepositIrradiance(p, n);
+                vec4 reflectance;
+                vec4 transmittance;
+                optSurfaceSpectra(slot, reflectance, transmittance);
+                optDepositIrradiance(p, n, uOptReflectance[slot] > 0.0 ? optWeights * reflectance / uOptReflectance[slot] : optWeights);
             }
             if (cameraEvent == 1 && (material == 1 || material == 3)) {
                 optCameraFromSurface(body, slot, p, n, rd);
             }
-            if (material == 0 || optRandom() >= uOptReflectance[slot]) {
-                optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);
+            bool survives = false;
+            if (material != 0) {
+                vec4 reflectance;
+                vec4 transmittance;
+                optSurfaceSpectra(slot, reflectance, transmittance);
+                survives = optDecide(reflectance);
+            }
+            if (!survives) {
+                optEnd(vec2(0.0), OPT_EVENT_BODY, -1);
                 return;
             }
             if (!hasNormal) {
@@ -2204,7 +2505,7 @@ void main() {
                 rd = optPhongDirection(reflect(rd, n), uOptGlossExponent[slot]);
                 if (dot(rd, n) <= 0.0) {
                     // The lobe reached under the surface: absorbed there.
-                    optEnd(vec2(0.0), OPT_EVENT_BODY, -1, lambda);
+                    optEnd(vec2(0.0), OPT_EVENT_BODY, -1);
                     return;
                 }
             } else {
@@ -2215,15 +2516,15 @@ void main() {
         }
 #endif
         if (tSensor <= tLimit && tSensor < OPT_INF) {
-            optEnd(uv, OPT_EVENT_SENSOR, sensor, lambda);
+            optEnd(uv, OPT_EVENT_SENSOR, sensor);
             return;
         }
         if (tEmitter <= tLimit && tEmitter < OPT_INF) {
-            optEnd(vec2(0.0), OPT_EVENT_EMITTER, -1, lambda);
+            optEnd(vec2(0.0), OPT_EVENT_EMITTER, -1);
             return;
         }
-        optEnd(optFarFieldUv(rd), OPT_EVENT_ESCAPED, uOptFarFieldSensor, lambda);
+        optEnd(optFarFieldUv(rd), OPT_EVENT_ESCAPED, uOptFarFieldSensor);
         return;
     }
-    optEnd(vec2(0.0), OPT_EVENT_BOUNCES, -1, lambda);
+    optEnd(vec2(0.0), OPT_EVENT_BOUNCES, -1);
 }

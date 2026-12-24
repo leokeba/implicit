@@ -4,8 +4,9 @@
  *
  * The colour matching functions use the multi-lobe Gaussian fit of Wyman,
  * Sloan and Shirley (JCGT 2013), which tracks the tabulated CIE 1931 2°
- * observer to about 1 % where it matters. The same fit is in the splat
- * shader, so the CPU-side efficacy and the GPU-side tallies agree. Tabulated
+ * observer to about 1 % where it matters. The tracer reads
+ * the same fit from its spectrum texture, so the CPU-side efficacy and the
+ * GPU-side tallies agree. Tabulated
  * CIE data replaces both once `spectra/*.json` exists.
  */
 
@@ -44,6 +45,13 @@ export function cieZ(nm: number): number {
         + 0.681 * lobe(nm, 459.0, 0.0385, 0.0725);
 }
 
+/** XYZ to linear sRGB (D65, IEC 61966-2-1). */
+export const XYZ_TO_SRGB: number[][] = [
+    [3.2406, -1.5372, -0.4986],
+    [-0.9689, 1.8758, 0.0415],
+    [0.0557, -0.204, 1.057],
+];
+
 /** Spectral radiance of a blackbody, W/(m²·sr·m). */
 export function planckRadiance(nm: number, temperatureK: number): number {
     const lambda = nm * 1e-9;
@@ -57,6 +65,8 @@ export interface EmissionSpectrum {
     inBandFraction: number;
     /** Luminous efficacy of the in-band radiation, lm per in-band W. */
     inBandEfficacy: number;
+    /** CIE XYZ per watt of in-band radiation (Y is the efficacy over 683). */
+    xyzPerWatt: [number, number, number];
     /** Chromaticity of the emitted light. */
     chromaticity: { x: number; y: number };
 }
@@ -86,6 +96,7 @@ function tabulate(density: (nm: number) => number, inBandFraction: number): Emis
         cdf,
         inBandFraction,
         inBandEfficacy: LUMENS_PER_WATT_AT_PEAK * (sumY / total),
+        xyzPerWatt: [sumX / total, sumY / total, sumZ / total],
         chromaticity: chromaticity(sumX, sumY, sumZ) ?? { x: 1 / 3, y: 1 / 3 },
     };
 }

@@ -4,16 +4,10 @@
  * only: the readout, its CSV and every figure keep the measured XYZ.
  */
 
+import { XYZ_TO_SRGB } from '../spectra/spectra';
 import type { CameraReadout } from './readout';
 
 type Matrix = number[][];
-
-/** XYZ to linear sRGB (D65, IEC 61966-2-1). */
-const XYZ_TO_SRGB: Matrix = [
-    [3.2406, -1.5372, -0.4986],
-    [-0.9689, 1.8758, 0.0415],
-    [0.0557, -0.204, 1.057],
-];
 
 /** XYZ to the Bradford cone space, and back. */
 const BRADFORD: Matrix = [

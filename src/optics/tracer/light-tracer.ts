@@ -26,10 +26,11 @@ import { UniformBinder } from '../../core/gl/uniforms';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import type { TallyAccumulator } from '../sensors/accumulator';
 import type { AtlasLayout } from '../sensors/atlas';
-import { BAND_BINS, BAND_MIN_NM } from '../spectra/spectra';
+import { spectralBins, spectralScale, type SpectralValue } from '../spectra/materials';
+import { BAND_BINS, BAND_MIN_NM, cieX, cieY, cieZ } from '../spectra/spectra';
 import { bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName, regionUniformName } from '../world/compose';
-import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, irradianceGridNeeded, MAX_EMITTERS, MAX_EVENT_OUTPUTS, type EmitterSpec, type LightWorld, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
+import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, irradianceGridNeeded, MAX_BODIES, MAX_EMITTERS, MAX_EVENT_OUTPUTS, MAX_MATERIALS, sensorBinGrid, type EmitterSpec, type LightWorld, type MediumSpec, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
 import { COUNTER_ROWS, EVENT_COUNTER_SLOTS } from './events';
 import fullscreenVertexSource from '../shaders/fullscreen.vert.glsl?raw';
 import overlayFragmentSource from '../shaders/overlay.frag.glsl?raw';
@@ -118,6 +119,8 @@ export interface TraceFrame {
     worldRadius: number;
     /** Per emitter, in the world's order: its in-band flux, W; photons are shared out in proportion. */
     emitterInBandW: number[];
+    /** CIE XYZ of the emitted light per watt of in-band flux, all emitters mixed. */
+    emissionXyz: [number, number, number];
 }
 
 /** What the overlay needs from the viewport camera (core's CameraState fits). */
@@ -166,7 +169,7 @@ export class LightTracer {
     public readonly eventOutputs: number;
     /** Two sets of photon state, written in turn by successive passes. */
     private readonly states: [FloatTarget[], FloatTarget[]];
-    /** One RGBA32F layer per event output. */
+    /** One RGBA32UI layer per event output (trace.frag.glsl, optPushBin). */
     private readonly events: WebGLTexture;
     /** Per state set: the set's targets and every event layer. */
     private readonly passFbos: [WebGLFramebuffer, WebGLFramebuffer];
@@ -178,6 +181,9 @@ export class LightTracer {
     private atlasFbo: WebGLFramebuffer | null = null;
     private layout: AtlasLayout | null = null;
     private readonly spectrumTexture: WebGLTexture;
+    /** The materials' and media's curves (uOptSpectra), and the world they were written for. */
+    private readonly spectraTexture: WebGLTexture;
+    private spectraFor: LightWorld | null = null;
     private readonly mapTexture: WebGLTexture;
     /** Every emissive body's cells that can hold shell points, R32F, in turn. */
     private readonly surfaceCellsTexture: WebGLTexture;
@@ -246,7 +252,7 @@ export class LightTracer {
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.events);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, PHOTON_GRID, PHOTON_GRID, this.eventOutputs);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32UI, PHOTON_GRID, PHOTON_GRID, this.eventOutputs);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
         this.passFbos = this.states.map((set) => this.createFramebuffer(set, { texture: this.events, layers: this.eventOutputs })) as [WebGLFramebuffer, WebGLFramebuffer];
         this.counters = this.createFloatTarget(EVENT_COUNTER_SLOTS, COUNTER_ROWS);
@@ -255,7 +261,12 @@ export class LightTracer {
         this.spectrumTexture = requireObject(gl.createTexture(), 'texture');
         gl.bindTexture(gl.TEXTURE_2D, this.spectrumTexture);
         setNearest(gl);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, BAND_BINS + 1, MAX_EMITTERS, 0, gl.RED, gl.FLOAT, new Float32Array((BAND_BINS + 1) * MAX_EMITTERS));
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BAND_BINS + 1, 2 * MAX_EMITTERS, 0, gl.RGBA, gl.FLOAT, new Float32Array((BAND_BINS + 1) * 2 * MAX_EMITTERS * 4));
+
+        this.spectraTexture = requireObject(gl.createTexture(), 'texture');
+        gl.bindTexture(gl.TEXTURE_2D, this.spectraTexture);
+        setNearest(gl);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, BAND_BINS, SPECTRA_ROWS);
 
         this.mapTexture = requireObject(gl.createTexture(), 'texture');
         gl.bindTexture(gl.TEXTURE_2D, this.mapTexture);
@@ -344,13 +355,67 @@ export class LightTracer {
 
     // --- State ------------------------------------------------------------------
 
-    /** One wavelength CDF per emitter, in the world's order. */
+    /** One wavelength CDF per emitter, in the world's order; each gets a guide row for the shader's search (optWavelengthAt). */
     public setSpectra(cdfs: Float32Array[]): void {
         const gl = this.gl;
         gl.bindTexture(gl.TEXTURE_2D, this.spectrumTexture);
         cdfs.forEach((cdf, row) => {
-            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, cdf.length, 1, gl.RED, gl.FLOAT, cdf);
+            const table = new Float32Array(cdf.length * 4);
+            cdf.forEach((share, bin) => {
+                const nm = BAND_MIN_NM + bin + 0.5;
+                table.set([share, cieX(nm), cieY(nm), cieZ(nm)], bin * 4);
+            });
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, cdf.length, 1, gl.RGBA, gl.FLOAT, table);
+            // Slot k: the last bin starting at or below the share k / BAND_BINS.
+            const guide = new Float32Array(cdf.length * 4);
+            let bin = 0;
+            for (let slot = 0; slot < BAND_BINS; slot++) {
+                while (bin < BAND_BINS - 1 && cdf[bin + 1] <= slot / BAND_BINS) {
+                    bin += 1;
+                }
+                guide[slot * 4] = bin;
+            }
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, MAX_EMITTERS + row, cdf.length, 1, gl.RGBA, gl.FLOAT, guide);
         });
+    }
+
+    /**
+     * Writes the rows of the world's spectral materials and media: a surface
+     * material's by its slot, then a body's medium by the body, then the air's.
+     */
+    private prepareSpectra(frame: TraceFrame): void {
+        if (this.spectraFor === frame.world) {
+            return;
+        }
+        this.spectraFor = frame.world;
+        const gl = this.gl;
+        gl.bindTexture(gl.TEXTURE_2D, this.spectraTexture);
+        const write = (row: number, first: SpectralValue, second: SpectralValue): void => {
+            const data = new Float32Array(BAND_BINS * 2);
+            const [a, b] = [spectralBins(first), spectralBins(second)];
+            for (let bin = 0; bin < BAND_BINS; bin++) {
+                data[bin * 2] = a[bin];
+                data[bin * 2 + 1] = b[bin];
+            }
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, BAND_BINS, 1, gl.RG, gl.FLOAT, data);
+        };
+        const writeMedium = (row: number, medium: MediumSpec | null | undefined): void => {
+            if (medium && isSpectralMedium(medium)) {
+                write(MAX_MATERIALS + row, medium.scatteringPerMm, medium.absorptionPerMm);
+            }
+        };
+        let slot = 0;
+        frame.bodies.forEach((body, index) => {
+            for (const material of body.materials) {
+                if (isSpectralSurface(material)) {
+                    write(slot, surfaceReflectance(material), surfaceTransmittance(material));
+                }
+                slot += 1;
+            }
+            writeMedium(index, bodyInterior(body.material)?.interior);
+        });
+        writeMedium(MAX_BODIES, frame.world.air);
+        gl.bindTexture(gl.TEXTURE_2D, null);
     }
 
     /** (Re)allocates the sensor atlas when its size changes. Clears it either way. */
@@ -428,7 +493,6 @@ export class LightTracer {
         splat.set1i('uCounterRows', COUNTER_ROWS);
         splat.set1i('uGridWidth', PHOTON_GRID);
         splat.set1i('uEvents', SPLAT_EVENTS_UNIT);
-        splat.set1i('uState', SPLAT_STATE_UNIT);
         splat.set1i('uIrrPatches', irradiance?.layout.patches ?? 0);
         splat.set1i('uIrrWidth', IRRADIANCE_WIDTH);
         gl.activeTexture(gl.TEXTURE0 + SPLAT_EVENTS_UNIT);
@@ -467,8 +531,6 @@ export class LightTracer {
 
             // Splat: one point per event output in use into the atlas, then the counters.
             gl.useProgram(this.splatProgram);
-            gl.activeTexture(gl.TEXTURE0 + SPLAT_STATE_UNIT);
-            gl.bindTexture(gl.TEXTURE_2D, this.states[written][0].texture);
             gl.enable(gl.BLEND);
 
             gl.bindFramebuffer(gl.FRAMEBUFFER, this.atlasFbo);
@@ -623,6 +685,12 @@ export class LightTracer {
         const { world, bodies } = frame;
         const { emitters, trace } = world;
 
+        this.gl.activeTexture(this.gl.TEXTURE0 + TRACE_SPECTRA_UNIT);
+        this.prepareSpectra(frame);
+        this.gl.bindTexture(this.gl.TEXTURE_2D, this.spectraTexture);
+        this.gl.activeTexture(this.gl.TEXTURE0);
+        uniforms.set1i('uOptSpectra', TRACE_SPECTRA_UNIT);
+        uniforms.set3f('uOptEmissionXyz', ...frame.emissionXyz);
         uniforms.set1i('uOptSeed', trace.seed);
         uniforms.set1i('uOptGridWidth', PHOTON_GRID);
         uniforms.set1i('uOptSpectrumCdf', 0);
@@ -669,6 +737,10 @@ export class LightTracer {
         let farField = -1;
         let camera = -1;
         world.sensors.forEach((sensor, index) => {
+            const bins = uniforms.location(`uOptSensorBins[${index}]`);
+            if (bins !== null) {
+                this.gl.uniform2i(bins, ...sensorBinGrid(sensor));
+            }
             if (sensor.kind === 'farField') {
                 farField = index;
                 return;
@@ -733,9 +805,10 @@ export class LightTracer {
             for (const material of body.materials) {
                 const slot = (name: string): string => `${name}[${materialBase}]`;
                 uniforms.set1i(slot('uOptMaterial'), MATERIAL_CODES[material.kind]);
-                uniforms.set1f(slot('uOptReflectance'), material.kind === 'absorber' || material.kind === 'dielectric' ? 0 : material.reflectance);
+                uniforms.set1f(slot('uOptReflectance'), spectralScale(surfaceReflectance(material)));
+                uniforms.set1i(slot('uOptSpectral'), isSpectralSurface(material) ? 1 : 0);
                 uniforms.set1f(slot('uOptGlossExponent'), material.kind === 'glossy' ? glossExponent(material.spreadDeg) : 0);
-                uniforms.set2f(slot('uOptTransmission'), material.kind === 'thinSheet' ? material.transmittance : 0, material.kind === 'thinSheet' ? material.diffusion : 0);
+                uniforms.set2f(slot('uOptTransmission'), spectralScale(surfaceTransmittance(material)), material.kind === 'thinSheet' ? material.diffusion : 0);
                 materialBase += 1;
             }
             uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
@@ -745,8 +818,7 @@ export class LightTracer {
             const interior = bodyInterior(body.material);
             const cauchy = interior ? cauchyCoefficients(interior.ior, interior.abbe) : { a: 0, b: 0 };
             uniforms.set2f(at('uOptBodyCauchy'), cauchy.a, cauchy.b);
-            const inside = interior?.interior;
-            uniforms.set4f(at('uOptBodyMedium'), inside?.scatteringPerMm ?? 0, inside?.absorptionPerMm ?? 0, inside?.anisotropy ?? 0, 0);
+            uniforms.set4f(at('uOptBodyMedium'), ...packMedium(interior?.interior));
             transmissive += interior ? 1 : 0;
             const bandRange = stepBandRange(body.lipschitzBands);
             uniforms.set2f(at('uOptStepBandRange'), bandRange.minY, bandRange.height);
@@ -757,8 +829,7 @@ export class LightTracer {
             uniforms.set3f('uOptBodiesMin', ...frame.bodiesBounds.min);
             uniforms.set3f('uOptBodiesMax', ...frame.bodiesBounds.max);
         }
-        const air = world.air;
-        uniforms.set4f('uOptAir', air?.scatteringPerMm ?? 0, air?.absorptionPerMm ?? 0, air?.anisotropy ?? 0, 0);
+        uniforms.set4f('uOptAir', ...packMedium(world.air));
         uniforms.set1i('uOptMaxBounces', trace.maxBounces);
         uniforms.set3f('uOptWorldCenter', ...frame.worldCenter);
         uniforms.set1f('uOptWorldRadius', frame.worldRadius);
@@ -1208,6 +1279,7 @@ export class LightTracer {
         }
         gl.deleteFramebuffer(this.countersFbo);
         gl.deleteTexture(this.spectrumTexture);
+        gl.deleteTexture(this.spectraTexture);
         gl.deleteTexture(this.mapTexture);
         gl.deleteBuffer(this.overlayBuffer);
         gl.deleteVertexArray(this.overlayVao);
@@ -1309,16 +1381,42 @@ function requireObject<T>(value: T | null, what: string): T {
 /** uOptMaterial in trace.frag.glsl. */
 const MATERIAL_CODES: Record<SurfaceMaterial['kind'], number> = { absorber: 0, lambert: 1, mirror: 2, glossy: 3, dielectric: 4, thinSheet: 5 };
 
+function surfaceReflectance(material: SurfaceMaterial): SpectralValue {
+    return material.kind === 'absorber' || material.kind === 'dielectric' ? 0 : material.reflectance;
+}
+
+function surfaceTransmittance(material: SurfaceMaterial): SpectralValue {
+    return material.kind === 'thinSheet' ? material.transmittance : 0;
+}
+
+function isSpectralSurface(material: SurfaceMaterial): boolean {
+    return typeof surfaceReflectance(material) !== 'number' || typeof surfaceTransmittance(material) !== 'number';
+}
+
+function isSpectralMedium(medium: MediumSpec): boolean {
+    return typeof medium.scatteringPerMm !== 'number' || typeof medium.absorptionPerMm !== 'number';
+}
+
+/** uOptBodyMedium and uOptAir: scattering and absorption (their scales, when spectral), g, and whether they are spectral. */
+function packMedium(medium: MediumSpec | null | undefined): [number, number, number, number] {
+    return medium
+        ? [spectralScale(medium.scatteringPerMm), spectralScale(medium.absorptionPerMm), medium.anisotropy, isSpectralMedium(medium) ? 1 : 0]
+        : [0, 0, 0, 0];
+}
+
 /** uOptPlaneMode in trace.frag.glsl. */
 const PLANE_MODE_CODES: Record<PlaneSensorSpec['mode'], number> = { absorb: 0, irradiance: 1, fluence: 2 };
 
-/** Texture units: the trace pass reads the spectrum on 0 and the previous state on 1–3; the splat reads the events and the new state. */
+/** Texture units: the trace pass reads the spectrum on 0 and the previous state on 1–3; the splat reads the events. */
 const TRACE_STATE_UNIT = 1;
 const TRACE_SURFACE_UNIT = 6;
 const TRACE_IRRADIANCE_UNIT = 7;
 const TRACE_LOCAL_UNIT = 8;
+const TRACE_SPECTRA_UNIT = 9;
+
+/** Rows of uOptSpectra: every surface material, then every body's medium, then the air's. */
+const SPECTRA_ROWS = MAX_MATERIALS + MAX_BODIES + 1;
 const SPLAT_EVENTS_UNIT = 4;
-const SPLAT_STATE_UNIT = 5;
 
 /**
  * The emitters as the trace shader's four vec4 arrays (see trace.frag.glsl),

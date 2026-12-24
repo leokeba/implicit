@@ -15,6 +15,8 @@ export interface EmissionSummary {
     inBandFraction: number;
     /** Chromaticity of the emitted light, all emitters mixed. */
     chromaticity: { x: number; y: number };
+    /** CIE XYZ per watt of in-band flux, all emitters mixed. */
+    xyzPerWatt: [number, number, number];
     /** Per emitter, in the world's order: its in-band flux, W (what a photon's emitter is chosen by). */
     emitterInBandW: number[];
     /** Per emitter, in the world's order: its luminous flux, lm. */
@@ -58,6 +60,7 @@ export function emissionSummary(emitters: EmitterSpec[]): EmissionSummary {
     let sumX = 0;
     let sumY = 0;
     let sumZ = 0;
+    const xyz: [number, number, number] = [0, 0, 0];
     const emitterLm: number[] = [];
     const perEmitter = emitters.map((emitter) => {
         const spectrum = emissionSpectrum(emitter.spectrum);
@@ -68,6 +71,7 @@ export function emissionSummary(emitters: EmitterSpec[]): EmissionSummary {
         radiatedW += spectrum.inBandFraction > 0 ? watts / spectrum.inBandFraction : 0;
         luminousLm += lumens;
         emitterLm.push(lumens);
+        spectrum.xyzPerWatt.forEach((value, channel) => { xyz[channel] += watts * value; });
         if (y > 0) {
             sumX += (x / y) * lumens;
             sumY += lumens;
@@ -81,6 +85,7 @@ export function emissionSummary(emitters: EmitterSpec[]): EmissionSummary {
         luminousLm,
         inBandFraction: radiatedW > 0 ? inBandW / radiatedW : 1,
         chromaticity: total > 0 ? { x: sumX / total, y: sumY / total } : { x: 1 / 3, y: 1 / 3 },
+        xyzPerWatt: inBandW > 0 ? (xyz.map((value) => value / inBandW) as [number, number, number]) : [0, 0, 0],
         emitterInBandW: perEmitter,
         emitterLm,
     };

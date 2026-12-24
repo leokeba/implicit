@@ -1243,7 +1243,7 @@ export class LightSession {
                 }
                 const passes = multiPass ? this.passesPerFrame : Math.max(0, Math.min(this.passesPerFrame, quota - this.passesIssued));
                 if (passes > 0) {
-                    const frame = { world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius, emitterInBandW: this.emission?.emitterInBandW ?? [] };
+                    const frame = { world, bodies: this.bodies, bodiesBounds: bodiesBounds(this.bodies), worldCenter: this.worldCenter, worldRadius: this.worldRadius, emitterInBandW: this.emission?.emitterInBandW ?? [], emissionXyz: this.emission?.xyzPerWatt ?? [0, 0, 0] as Vec3 };
                     tracer.trace(frame, passes, quota);
                     this.passesIssued += passes;
                     this.passesSinceFold += passes;

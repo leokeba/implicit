@@ -23,8 +23,12 @@ export const CAMERA_SLOT = 8;
 
 /** Width of the counter target; more than EVENT_KINDS.length, CROSSING_SLOT and CAMERA_SLOT. */
 export const EVENT_COUNTER_SLOTS = 9;
-/** Rows of the counter target; photon i counts in row i mod COUNTER_ROWS. */
-export const COUNTER_ROWS = 64;
+/**
+ * Rows of the counter target; photon i counts in row i mod COUNTER_ROWS. A
+ * fold brings a row a few thousand photons, which float32 sums to about 1e-6;
+ * with 64 rows the rounding reached 1e-4 of the total, past V5's error.
+ */
+export const COUNTER_ROWS = 1024;
 /**
  * An event packs its kind and its sensor into one float: kind + 16 · (sensor
  * index + 1), with 0 for "no sensor", and -1 for no event (trace.frag.glsl

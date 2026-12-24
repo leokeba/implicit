@@ -1,10 +1,10 @@
 /**
  * Turns photon tallies into physical quantities (OPTICS-PLAN.md section
  * 4.8). Every photon leaves the source with weight 1 and represents
- * Φ / N watts at its wavelength, Φ being the source's in-band flux and N
- * the photons emitted so far, so a plane bin's illuminance is
- * 683 · (Φ / N) · Σȳ(λ) / A and a far-field bin's intensity is
- * 683 · (Φ / N) · Σȳ(λ) / ΔΩ.
+ * Φ / N watts spread over its four wavelengths, Φ being the source's
+ * in-band flux and N the photons emitted so far, so a plane bin's
+ * illuminance is 683 · (Φ / N) · Σȳ / A and a far-field bin's intensity is
+ * 683 · (Φ / N) · Σȳ / ΔΩ, ȳ being the photon's weighted mean over them.
  */
 
 import { chromaticity, correlatedColourTemperature, LUMENS_PER_WATT_AT_PEAK } from '../spectra/spectra';
