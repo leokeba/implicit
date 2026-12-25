@@ -26,7 +26,7 @@ import {
     sceneOverrideFiles,
     type SceneBundle,
 } from '../core/shader-pipeline';
-import { mergeWithBundledStudies, type StudyLibrary } from '../core/study-library';
+import { mergeWithBundledMaterials, mergeWithBundledStudies, type StudyLibrary } from '../core/study-library';
 import { saveStudyCamera, type StudyCameraView } from '../core/study-camera-edit';
 import type { StudioController } from '../studio-controller';
 import type { SceneRegistrySyncResult } from '../studio/types';
@@ -482,7 +482,7 @@ export function createEditorSession(deps: EditorSessionDeps) {
      */
     function applyWorkspaceContents(contents: WorkspaceContents): void {
         workspaceScenes = contents.scenes;
-        deps.studyLibrary.sync(mergeWithBundledStudies(contents.studies));
+        deps.studyLibrary.sync(mergeWithBundledStudies(contents.studies), mergeWithBundledMaterials(contents.opticalMaterials));
         studio.syncPresets(
             mergeWithBundledPrinterModels(contents.printerModels),
             mergeWithBundledFilamentProfiles(contents.filamentProfiles),

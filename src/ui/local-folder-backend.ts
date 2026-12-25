@@ -11,6 +11,7 @@ import {
 } from './handle-store';
 import {
     FILAMENTS_DIR_NAME,
+    OPTICAL_MATERIALS_DIR_NAME,
     POSTPROCESS_DIR_NAME,
     POSTPROCESS_FILE_PATTERN,
     PRESET_FILE_PATTERN,
@@ -102,8 +103,8 @@ export async function restoreLocalFolderBackend(): Promise<LocalFolderRestoreRes
 
 /**
  * The workspace root must hold a scenes/ folder (the check that the right
- * folder was picked); postprocess-scripts/, printers/, filaments/ and
- * studies/ are optional and the scripts folder is created on the first save.
+ * folder was picked); postprocess-scripts/, printers/, filaments/,
+ * studies/ and optical-materials/ are optional and the scripts folder is created on the first save.
  */
 async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promise<WorkspaceBackend> {
     const scenesDir = await requireScenesDirectory(root);
@@ -201,12 +202,13 @@ async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promis
         overlaysBundled: true,
 
         async listContents(): Promise<WorkspaceContents> {
-            const [scenes, scriptFiles, printerFiles, filamentFiles, studies] = await Promise.all([
+            const [scenes, scriptFiles, printerFiles, filamentFiles, studies, opticalMaterials] = await Promise.all([
                 listScenes(),
                 readFilesIn(POSTPROCESS_DIR_NAME, POSTPROCESS_FILE_PATTERN),
                 readFilesIn(PRINTERS_DIR_NAME, PRESET_FILE_PATTERN),
                 readFilesIn(FILAMENTS_DIR_NAME, PRESET_FILE_PATTERN),
                 listStudies(),
+                readFilesIn(OPTICAL_MATERIALS_DIR_NAME, PRESET_FILE_PATTERN),
             ]);
 
             return {
@@ -221,6 +223,7 @@ async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promis
                     .map((file) => parseFilamentProfileJson(file.fileName, file.source))
                     .filter((profile): profile is FilamentProfile => profile !== null),
                 studies,
+                opticalMaterials,
             };
         },
 

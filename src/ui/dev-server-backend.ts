@@ -23,6 +23,7 @@ interface WorkspaceApiResponse {
     printers?: unknown;
     filaments?: unknown;
     studies?: unknown;
+    opticalMaterials?: unknown;
 }
 
 /**
@@ -92,7 +93,7 @@ function normalizeWorkspace(payload: WorkspaceApiResponse): WorkspaceContents {
         .filter((bundle): bundle is SceneBundle => bundle !== null)
         .map((bundle): StudyBundle => ({ id: bundle.id, files: bundle.files }));
 
-    return { scenes, postprocessScripts, printerModels, filamentProfiles, studies };
+    return { scenes, postprocessScripts, printerModels, filamentProfiles, studies, opticalMaterials: normalizeFiles(payload.opticalMaterials) };
 }
 
 function normalizeFiles(value: unknown): Array<{ fileName: string; source: string }> {

@@ -1,0 +1,15 @@
+{
+    "name": "Example white (invented readings)",
+    "swatch": {
+        "beadMm": 0.42,
+        "panelMm": 60,
+        "lampMm": 500,
+        "gapMm": 2,
+        "bareLux": 1000,
+        "stackLux": [370, 223, 157, 119],
+        "awayMm": 100,
+        "windowMm": 40,
+        "awayBareLux": 1000,
+        "awayLux": 28
+    }
+}

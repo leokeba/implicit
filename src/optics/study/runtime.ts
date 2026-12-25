@@ -58,12 +58,15 @@ import {
     type TraceSettings,
 } from '../world/types';
 import { clampStudyParam, type StudyParamSpec } from './params';
+import { createStudyMaterials, type StudyMaterials } from './printed-material';
 
 export type { Vec3, GeometryBounds } from '../geometry/contract';
 export type { CameraBlock, CameraReadout, FarFieldBand, FarFieldReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
 export type { EmissionSummary } from '../world/emission';
 export type { SpectralCurve, SpectralValue } from '../spectra/materials';
 export { glossExponent };
+export { printedSheet } from './printed-material';
+export type { Estimate, PrintedMaterial, StudyMaterials, SwatchReadings } from './printed-material';
 export type { LineProfile, LineProfileSample, PlanePointMm } from '../sensors/profile';
 export type {
     BodyMaterial,
@@ -665,6 +668,17 @@ export function dielectric(options: { ior: number; abbe?: number; interior?: Med
 export function thinSheet(options: { reflectance: SpectralValue; transmittance: SpectralValue; diffusion?: number }): SurfaceMaterial {
     return { kind: 'thinSheet', reflectance: options.reflectance, transmittance: options.transmittance, diffusion: options.diffusion ?? 1 };
 }
+
+/**
+ * The filaments measured on swatches (`optical-materials/<id>.json`, bundled
+ * and from the workspace), for printed walls:
+ *
+ *     material: materials.get('white-pla').wall(0.6)
+ *
+ * is the wall of a print with 0.6 mm wide lines. The study library fills
+ * this in for each study it evaluates; read directly it is empty.
+ */
+export const materials: StudyMaterials = createStudyMaterials([]);
 
 /**
  * A homogeneous medium, per millimetre: `scatteringPerMm` (Henyey-Greenstein

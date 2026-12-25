@@ -574,6 +574,16 @@ Still open: in the viewport, a study without a followed scene still shades the o
 - **Variance near the camera:** a scattering at distance d adds `1 / d²` to its pixel, so lit haze right around the camera gave that pixel unbounded variance: rare, very bright specks that never average out. The camera pass now takes the first scattering (*Haze in the camera pass* below); later scatterings keep the weakness, much fainter.
 - **Validation:** V18 hangs a small source in haze inside a black sphere, no bounce allowed, so the light is exactly single-scattered: a plane below checks the transmitted `Φ d e^(−σt ρ) / 4π ρ³`, and the camera checks the luminance of the lit haze in two directions against a quadrature along each pixel's rays. Until the camera pass took the haze, a small black disc shaded the camera's surroundings.
 
+### Measured filaments (tooling done 2026-12-25, no filament measured yet)
+
+- **The file:** `optical-materials/<id>.json` (bundled, and laid over by the workspace's) holds the lux readings and the rig's distances, never the result. `src/optics/study/printed-material.ts` fits the filament's Kubelka-Munk scattering S and absorption K per mm of bead width, and the share leaving diffusely, whenever a study is evaluated. S and K then give R and T at any bead width: `materials.get('white-pla').wall(0.6)` is a `thinSheet()`. `printedSheet({ scatteringPerMm, absorptionPerMm, diffusion, beadMm })` is the same wall from guessed values.
+- **Why a stack:** one panel's transmittance cannot tell reflection from absorption. n panels act as one layer n beads thick, and absorption shows more with each. With 2 % error per reading, four panels give a white wall's reflectance to ±0.008 and its absorption to ±0.003 (0.013 and 0.009 from two), a natural one's to ±0.015 and ±0.010. The reading with a panel 100 mm away, behind a card's window, separates the light going straight through from the diffuse rest.
+- **Opaque filaments:** nothing read through a black wall shows its reflectance, so its file has to state one (`reflectance`); it is refused without.
+- **The study `filament-swatch`:** the fitted figures with their errors, and the rig traced with the fitted wall for each reading, next to the meter's. Its header says what to print, set up and read. The bundled `example-white.json` is invented, from S = 4 and K = 0.02 per mm: the fit returns 4.03 ± 0.11 and 0.019 ± 0.008, and the traced readings match within 1 lx of 1000.
+- **Records:** a study's `result.json` names the material files it used, with their hashes.
+- **Assumed:** the meter reflects nothing back to the panel, the plastic is grey, and beads act as an even layer. A swatch printed at a second line width would test the last.
+- **Validation:** V29 stacks panels under a distant lamp and checks the light through them against one thicker layer.
+
 ### Thin printed walls (done, 2026-12-16)
 
 - **The material:** `thinSheet({ reflectance, transmittance, diffusion })` makes a wall one event on either face: the photon reflects diffusely (R), crosses (T), or is absorbed. A crossing photon leaves the far face, found by a short march straight through the wall along the normal, in its own direction, or diffusely for the `diffusion` share (0 clear, 1 opal). Angle-independent, as the calibration protocol measures it at normal incidence; the measured values will fill it. Only on walls: a scene read as `printed`, or a `shapeBody` or `glslBody` with `shellMm`. A hit on a wall's cut edge, where no far face lies within a few wall thicknesses, is counted as lost (V19: 8 in a million).
@@ -739,9 +749,9 @@ The geometry most of Leo's designs actually have: thin translucent vase-mode wal
 
 - `form: 'printed'` bodies (sheets) end to end, with the `thinSheet` material (done, *Thin printed walls* below; its values still to be measured).
 - A **calibration protocol** for printed material, stored as `optical-materials/<id>.json`:
-  1. print a flat-ish swatch with the same filament and line width
-  2. measure with a lux meter the source alone, then through the swatch (total transmittance)
-  3. estimate reflectance with a second geometry
+  1. print the scene `swatch_tube` with the same filament and line width, and cut it into four flat panels
+  2. measure with a lux meter the lamp alone, then under one to four stacked panels, then with one panel held 100 mm away
+  3. the study `filament-swatch` shows the fit (*Measured filaments* below; tooling done, the measuring still to do)
 - `bodySurface` sensor: the glow pattern on a shade wall, in cylindrical coordinates.
 - Bulb models as study helpers: a filament on supports inside an optional glass envelope. The envelope is treated as fully transmitting until dielectrics exist.
 
@@ -786,7 +796,7 @@ On demand or later:
 - **Over-relaxed marching:** steps of ω times the safe step (ω about 1.6), taken back when the new point's safe sphere and the old one don't overlap (Keinert et al., *Enhanced sphere tracing*). Safe, and it speeds the march wherever it creeps, as when leaving a surface: that would win back what the exact restart offset costs (about 10 % on Cell Vase).
 - **A study on a real design** (done 2026-12-24, in the private workspace: a printed pendant around an opal bulb, by filament, bead width, bulb height, cap and diffuser). What it found missing, most important first:
   - **Distance bounds of scenes** (fixed 2026-12-24): a scene without an analytic bound (GLSL, or a `glsl.field` step) was traced as if it were 1, without a word. The shade measured 1.95: photons stepped through its wall, which came out half as bright, with 82 % of the light getting out where 76 % does. `src/core/scene-bound.ts` now measures such a scene, pinned or followed, on the slicer's GPU grid at its current values (never below the steepest slope found; 1 for an exact field), the run waits for it, and a failure is an error. The panel's geometry line shows the bound. The shade's figures now agree with those at any larger bound, for emboss depths up to 0.06. The grid is 128 × 128 × 96, so detail finer than its spacing can still be missed: raise `lipschitz` to check.
-  - **Measured filaments** (Phase 2's swatches): the ranking of filaments and bead widths rests on guessed scattering and absorption.
+  - **Measured filaments** (Phase 2's swatches): the ranking of filaments and bead widths rests on guessed scattering and absorption. The tooling is there (*Measured filaments* above); the swatches are still to be printed and read.
   - **Emissive bodies through glass** (done, below): an opal bulb behind a partly clear wall was dark in the picture, so a natural-filament shade's look could not be judged.
   - **The printed bead's width** comes from the scene's slicer block only; a study cannot set it on a pinned scene.
 - **Emissive bodies through glass** (done 2026-12-24): the cell pass measures a body's emitting area, so the camera pass gives a glowing body its radiance `Φ / (π A)` wherever a ray meets its outside after a mirror, glass or a clear sheet, whatever the body's own material (a glowing clear wall shows its far side through its near one). V28 checks it, each case within 0.1 % at 100 M photons.
@@ -834,6 +844,7 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V26 | A wide opal sheet reflecting blue and passing red, under a small source; a slice above, a camera below | slice: the top glowing with `⟨R⟩ E_top` (V19's quadrature); underside `⟨T⟩ E_top / π`, seen directly and, times ρm, in a dim mirror |
 | V27 | A Lambertian ball (R 40 mm) under an LED die in a black 4 × 3.5 m room, seen only in a tilted mirror | `ρm ρ E / π` at its top and 25° off it, E = Φ cos α cos β / (π d²) |
 | V28 | Glowing balls in a mirror, under a plate of dispersive glass and under a clear thin sheet, and a glowing hollow ball with a clear wall; camera | `ρ L`, `⟨(1 − R₀) / (1 + R₀)⟩ L`, `T L` and `(1 + T) L`, L = Φ / (π A), A counting both faces of the wall |
+| V29 | Three half-clear printed panels stacked under a distant lamp; slices just under them and 100 mm below | `(T (1 − d))³` straight, and the rest of a layer three beads thick glowing as a square, by quadrature |
 
 Beyond the suite:
 

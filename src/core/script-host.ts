@@ -57,6 +57,8 @@ export interface FolderModuleOptions {
     files: Record<string, string>;
     /** Bare specifiers the folder may import, e.g. { 'implicit/scene': runtime }. */
     runtimes: Record<string, unknown>;
+    /** Tells evaluations of the same sources apart when `runtimes` differ between them. */
+    evaluation?: string;
 }
 
 /**
@@ -71,7 +73,7 @@ export function evaluateFolderModule(options: FolderModuleOptions): Record<strin
             .sort(([left], [right]) => left.localeCompare(right))
             .map(([fileName, source]) => `${fileName}\n${source}`)
             .join(' ')
-    );
+    ) + (options.evaluation ? `:${options.evaluation}` : '');
     return evaluateFolderModuleAt(options, options.fileName, combinedHash, []);
 }
 

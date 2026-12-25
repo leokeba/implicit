@@ -3,13 +3,14 @@ import type { PostprocessScriptDocument } from '../core/postprocess-registry';
 import type { PrinterModel } from '../core/printer-models';
 import type { SceneBundle } from '../core/shader-pipeline';
 import type { StudyBundle } from '../core/study-library';
+import type { OpticalMaterialFile } from '../optics/study/printed-material';
 
 export type WorkspaceBackendKind = 'dev-server' | 'local-folder' | 'bundled';
 
 /**
  * Everything a workspace folder contributes. A workspace has the same layout
  * as this repo's src/: scenes/<id>/, postprocess-scripts/, printers/,
- * filaments/ and studies/<id>/. Its contents are laid over the bundled defaults (the public
+ * filaments/, studies/<id>/ and optical-materials/. Its contents are laid over the bundled defaults (the public
  * repo's own src/), so a private folder only needs to hold what is not
  * already shipped.
  */
@@ -20,6 +21,8 @@ export interface WorkspaceContents {
     filamentProfiles: FilamentProfile[];
     /** Light studies, written outside the app and picked up by polling; the app only saves a camera into them. */
     studies: StudyBundle[];
+    /** Measured filaments for the studies, unparsed: a study that uses a broken one reports it. */
+    opticalMaterials: OpticalMaterialFile[];
 }
 
 /**
@@ -60,6 +63,7 @@ export const POSTPROCESS_DIR_NAME = 'postprocess-scripts';
 export const PRINTERS_DIR_NAME = 'printers';
 export const FILAMENTS_DIR_NAME = 'filaments';
 export const STUDIES_DIR_NAME = 'studies';
+export const OPTICAL_MATERIALS_DIR_NAME = 'optical-materials';
 /** Study sources, plus the committed reference run (`result.json`). */
 export const STUDY_FILE_PATTERN = /^(?:[a-z0-9][a-z0-9 _.()-]*\.(ts|js)|result\.json)$/i;
 

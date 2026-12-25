@@ -36,7 +36,7 @@ interface WorkspaceApiFile {
 
 /**
  * The folder the in-app editors read and write: scenes/, postprocess-scripts/,
- * printers/, filaments/ and studies/ under one root. IMPLICIT_WORKSPACE (env
+ * printers/, filaments/, studies/ and optical-materials/ under one root. IMPLICIT_WORKSPACE (env
  * or .env.local) points it at a private designs checkout; unset, it is this
  * repo's src/, i.e. the bundled defaults themselves.
  */
@@ -89,6 +89,7 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
   const printersDirectory = path.join(workspace.dir, 'printers');
   const filamentsDirectory = path.join(workspace.dir, 'filaments');
   const studiesDirectory = path.join(workspace.dir, 'studies');
+  const opticalMaterialsDirectory = path.join(workspace.dir, 'optical-materials');
 
   return async (req, res, next) => {
     const requestUrl = req.url;
@@ -109,14 +110,15 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
 
     try {
       if (isWorkspaceRequest && req.method === 'GET') {
-        const [scenes, postprocessScripts, printers, filaments, studies] = await Promise.all([
+        const [scenes, postprocessScripts, printers, filaments, studies, opticalMaterials] = await Promise.all([
           readFolderBundles(scenesDirectory, SCENE_FILE_PATTERN),
           readFilesIn(postprocessDirectory, POSTPROCESS_FILE_PATTERN),
           readFilesIn(printersDirectory, PRESET_FILE_PATTERN),
           readFilesIn(filamentsDirectory, PRESET_FILE_PATTERN),
           readFolderBundles(studiesDirectory, STUDY_FILE_PATTERN),
+          readFilesIn(opticalMaterialsDirectory, PRESET_FILE_PATTERN),
         ]);
-        sendJson(res, 200, { label: workspace.label, overlaysBundled: workspace.overlaysBundled, scenes, postprocessScripts, printers, filaments, studies });
+        sendJson(res, 200, { label: workspace.label, overlaysBundled: workspace.overlaysBundled, scenes, postprocessScripts, printers, filaments, studies, opticalMaterials });
         return;
       }
 

@@ -7,6 +7,7 @@
 
 import type { StudyCatalog, StudyEntry } from '../optics/study/catalog';
 import { parseStudyRecord, STUDY_RECORD_FILE } from '../optics/study/record';
+import { createStudyMaterials, type OpticalMaterialFile } from '../optics/study/printed-material';
 import * as studyRuntime from '../optics/study/runtime';
 import { isStudyDefinition } from '../optics/study/runtime';
 import * as shapeRuntime from '../shape-runtime';
@@ -18,8 +19,6 @@ export interface StudyBundle {
 }
 
 const STUDY_ENTRY_FILES = ['study.ts', 'study.js'];
-// A study builds shape bodies with implicit/shape; the geometry library compiles them.
-const STUDY_RUNTIMES = { 'implicit/study': studyRuntime, 'implicit/shape': shapeRuntime };
 
 const bundledStudyModules = import.meta.glob('../studies/*/*', {
     eager: true,
@@ -28,6 +27,12 @@ const bundledStudyModules = import.meta.glob('../studies/*/*', {
 }) as Record<string, string>;
 
 const bundledStudies: StudyBundle[] = collectBundles(bundledStudyModules);
+
+const bundledMaterialFiles: OpticalMaterialFile[] = Object.entries(import.meta.glob('../optical-materials/*.json', {
+    eager: true,
+    query: '?raw',
+    import: 'default',
+}) as Record<string, string>).map(([modulePath, source]) => ({ fileName: modulePath.split('/').pop() ?? '', source }));
 
 /** Workspace studies over the bundled ones; the same id overlays file by file. */
 export function mergeWithBundledStudies(workspace: StudyBundle[]): StudyBundle[] {
@@ -39,25 +44,39 @@ export function mergeWithBundledStudies(workspace: StudyBundle[]): StudyBundle[]
     return [...merged.values()].sort(byStudyId);
 }
 
+/** Workspace material files (optical-materials/) over the bundled ones, by file name. */
+export function mergeWithBundledMaterials(workspace: OpticalMaterialFile[]): OpticalMaterialFile[] {
+    const merged = new Map([...bundledMaterialFiles, ...workspace].map((file) => [file.fileName, file]));
+    return [...merged.values()].sort((left, right) => left.fileName.localeCompare(right.fileName));
+}
+
+interface EvaluatedStudy {
+    signature: string;
+    entry: StudyEntry;
+}
+
 export class StudyLibrary implements StudyCatalog {
     private readonly listeners = new Set<(entries: StudyEntry[]) => void>();
     private entries: StudyEntry[] = [];
-    private signature = '';
+    private studies = new Map<string, EvaluatedStudy>();
 
     constructor() {
-        this.sync(bundledStudies);
+        this.sync(bundledStudies, bundledMaterialFiles);
     }
 
-    /** Re-evaluates when any source changed; returns true if the catalog changed. */
-    public sync(bundles: StudyBundle[]): boolean {
-        const signature = bundles
-            .map((bundle) => `${bundle.id}:${Object.entries(bundle.files).sort(([a], [b]) => a.localeCompare(b)).map(([name, source]) => `${name}=${hashString(source)}`).join(',')}`)
-            .join(';');
-        if (signature === this.signature) {
+    /** Re-evaluates the studies whose sources changed, or all when a material did; returns true if the catalog changed. */
+    public sync(bundles: StudyBundle[], materials: OpticalMaterialFile[]): boolean {
+        const materialHash = hashFiles(Object.fromEntries(materials.map((file) => [file.fileName, file.source])));
+        const next = new Map(bundles.map((bundle): [string, EvaluatedStudy] => {
+            const signature = `${materialHash};${hashFiles(bundle.files)}`;
+            const known = this.studies.get(bundle.id);
+            return [bundle.id, known?.signature === signature ? known : { signature, entry: evaluateStudyBundle(bundle, materials) }];
+        }));
+        if (next.size === this.studies.size && [...next].every(([id, study]) => this.studies.get(id) === study)) {
             return false;
         }
-        this.signature = signature;
-        this.entries = bundles.map(evaluateStudyBundle);
+        this.studies = next;
+        this.entries = [...next.values()].map((study) => study.entry);
         for (const listener of this.listeners) {
             listener(this.entries);
         }
@@ -73,12 +92,26 @@ export class StudyLibrary implements StudyCatalog {
     }
 }
 
-function evaluateStudyBundle(bundle: StudyBundle): StudyEntry {
+let evaluations = 0;
+
+function hashFiles(files: Record<string, string>): string {
+    return Object.entries(files).sort(([a], [b]) => a.localeCompare(b)).map(([name, source]) => `${name}=${hashString(source)}`).join(',');
+}
+
+function evaluateStudyBundle(bundle: StudyBundle, materialFiles: OpticalMaterialFile[]): StudyEntry {
     // The record states the hashes of the sources, so it is not one of them.
     const files = Object.entries(bundle.files)
         .filter(([name]) => isScriptFileName(name))
         .sort(([left], [right]) => left.localeCompare(right))
         .map(([name, source]) => ({ name, hash: hashString(source) }));
+    // A measured filament counts as a source from its first use, which may
+    // come as late as build(); named by its path from the study's folder.
+    const materials = createStudyMaterials(materialFiles, (file) => {
+        const name = `../../optical-materials/${file.fileName}`;
+        if (!files.some((known) => known.name === name)) {
+            files.push({ name, hash: hashString(file.source) });
+        }
+    });
     const recordSource = bundle.files[STUDY_RECORD_FILE];
     const { record, error: recordError } = typeof recordSource === 'string'
         ? parseStudyRecord(recordSource)
@@ -93,7 +126,10 @@ function evaluateStudyBundle(bundle: StudyBundle): StudyEntry {
             folderLabel: `studies/${bundle.id}`,
             fileName: entryFile,
             files: bundle.files,
-            runtimes: STUDY_RUNTIMES,
+            // A study builds shape bodies with implicit/shape; the geometry library compiles them.
+            runtimes: { 'implicit/study': { ...studyRuntime, materials }, 'implicit/shape': shapeRuntime },
+            // The materials belong to this evaluation.
+            evaluation: String(++evaluations),
         });
         const definition = exports.default;
         if (!isStudyDefinition(definition)) {

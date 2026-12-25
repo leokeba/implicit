@@ -63,6 +63,8 @@ implicit
 │   ├── shaders/                 # Shader templates and GLSL libs
 │   ├── printers/                # Bundled printer presets (JSON)
 │   ├── filaments/               # Bundled filament presets (JSON)
+│   ├── studies/                 # Bundled light studies
+│   ├── optical-materials/       # Lux readings of printed filament swatches (JSON)
 │   ├── ui/, components/         # Svelte UI: inspector schema, panels, document sync
 │   └── studio/                  # Export, benchmark, overlay helpers
 ├── index.html
@@ -84,6 +86,8 @@ stock printer/filament presets, all compiled into the build) and an optional
 <workspace>/postprocess-scripts/*.ts
 <workspace>/printers/*.json
 <workspace>/filaments/*.json
+<workspace>/studies/<id>/study.ts
+<workspace>/optical-materials/*.json
 ```
 
 The workspace is laid over the defaults: a workspace scene can use a bundled
