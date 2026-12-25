@@ -1995,9 +1995,10 @@ void optDepositSheet(int i, int slot, vec3 p, vec3 n, bool through, vec3 exit) {
 // refracted by Fresnel's odds, as photons are; radiance scales by (n₁/n₂)²
 // across a refraction; a dispersive one keeps one wavelength) and the
 // straight part of thin sheets (T (1 − d)), losing what the media it crosses
-// scatter or absorb. Reaching an emitter after at least one of them, it adds
-// the emitter's radiance; reaching a Lambert surface or a thin sheet's
-// diffuse faces after one, it adds their radiance from the irradiance grid.
+// scatter or absorb. Reaching an emitter (a glowing body too) after at least
+// one of them, it adds the emitter's radiance; reaching a Lambert surface or a
+// thin sheet's diffuse faces after one, it adds their radiance from the
+// irradiance grid.
 // Along every stretch of hazy air it crosses, it adds the light scattered
 // there straight from an emitter (optHazeSingle), seen directly or not.
 // Everything else the camera sees comes from the photons (light tracing to
@@ -2196,6 +2197,14 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
             vec4 reflectance;
             vec4 transmittance;
             optSurfaceSpectra(slot, reflectance, transmittance);
+            if ((specular > 0 || uOptLivePass == 1) && optMedium != body) {
+                // A glowing body glows from its outside, whatever its material.
+                for (int e = 0; e < OPT_MAX_EMITTERS; e++) {
+                    if (e < uOptEmitterCount && optEmitterKind(e) == 5 && int(uOptEmitterN[e].z + 0.5) == body) {
+                        optAddRadiance(optEmitterRadiance(e, p, rd), sum);
+                    }
+                }
+            }
             if (material == 2) {
                 vec3 n = optBodyNormal(body, p);
                 n = dot(n, rd) > 0.0 ? -n : n;
@@ -2240,14 +2249,6 @@ vec3 optCameraSample(vec2 pixel, out float gridVariance) {
                 optRayGrey *= transmission.x * (1.0 - transmission.y);
                 ro = exit - n * optSurfaceOffset(body);
             } else {
-                if (uOptLivePass == 1 && specular == 0) {
-                    // A glowing body, seen directly like the photons show it.
-                    for (int e = 0; e < OPT_MAX_EMITTERS; e++) {
-                        if (e < uOptEmitterCount && optEmitterKind(e) == 5 && int(uOptEmitterN[e].z + 0.5) == body) {
-                            optAddRadiance(optEmitterRadiance(e, p, rd), sum);
-                        }
-                    }
-                }
                 bool stored = uOptLivePass == 1 ? material == 1 || material == 3 : material == 1 && specular > 0;
                 if (stored && uOptIrrOn == 1) {
                     vec3 n = optBodyNormal(body, p);
