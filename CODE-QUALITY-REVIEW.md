@@ -141,8 +141,8 @@ Improvements, in value order:
    the top-cap `extrusionScale` survives.
 8. - [ ] **Stringly-typed control flow** — `'Renderer not initialized'` used as a magic
    sentinel string in three places in the controller.
-9. - [ ] **Cmd+S handled twice** (window in App.svelte, document in DocumentEditorPanel),
-   correct only because of DOM bubble ordering.
+9. - [x] **Cmd+S handled twice** (window in App.svelte, document in DocumentEditorPanel),
+   correct only because of DOM bubble ordering. Only the window's is left.
 
 ## 5. Coherency / separation of concerns
 

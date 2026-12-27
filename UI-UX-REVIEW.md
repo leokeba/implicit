@@ -25,10 +25,13 @@
 - **Renderer**: focal length frames the shorter side in both the raymarch shader and the toolpath overlay, so portrait viewports keep the full model width.
 - **Toolpath legend** starts collapsed in the narrow layout.
 
+- **Number fields** (2026-12-27): dragging a label steps its value (`src/ui/scrub.ts`; Shift ×10, Alt ÷10), beside the slider.
+- **Slicer warnings** (2026-12-27) have a button in the status bar that lists them, instead of trailing the one-line output message.
+- **`SliceDebugView`** (2026-12-27) uses the theme's colours.
+
 ## Still open
 
-- **Scrubbable number fields** (drag the label to change the value) in place of the slider + input pair.
 - **Narrow split ratio** is fixed at 52% for the panel; a drag handle would help on phones.
 - **Machine/material in the top bar** could become one "P1S · ABS" popover, freeing more room at medium widths.
 - **Shaded view** looked flat under SwiftShader; confirm the lighting on a real GPU.
-- **Light-mode `SliceDebugView`** still uses hard-coded dark colours.
+

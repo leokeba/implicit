@@ -1,6 +1,7 @@
 <script lang="ts">
     import CurveEditor from './CurveEditor.svelte';
     import SliceDebugView from './SliceDebugView.svelte';
+    import { scrub, type ScrubOptions } from '../../ui/scrub';
     import {
         canCommitFieldToSource,
         canResetField,
@@ -16,12 +17,27 @@
         triggerInspectorAction,
         type InspectorSchemaHandlers,
         type InspectorSchemaState,
+        type InspectorFieldSchema,
         type InspectorTabSchema,
     } from '../../ui/inspector-schema';
 
     export let tab: InspectorTabSchema;
     export let state: InspectorSchemaState;
     export let handlers: InspectorSchemaHandlers;
+
+    /** Dragging a number field's label steps its value, through the same commit as its slider. */
+    function scrubOptions(field: InspectorFieldSchema, current: InspectorSchemaState): ScrubOptions {
+        if (field.kind !== 'number' || field.target === 'command') {
+            return { enabled: false, step: 1, read: () => 0, commit: () => undefined };
+        }
+        const step = Number(field.step);
+        return {
+            enabled: !isFieldDisabled(field, current),
+            step: Number.isFinite(step) && step > 0 ? step : 0.01,
+            read: () => formatNumberFieldValue(field, readFieldValue(field, current)),
+            commit: (value) => commitFieldValue(field, normalizeNumberFieldValue(field, String(formatNumberFieldValue(field, value))), handlers),
+        };
+    }
 
     // Curves sit in the section they name; a section no control uses gets a group of its own.
     $: sceneCurves = tab.id === 'scene' ? state.curves : [];
@@ -55,7 +71,7 @@
                         && Number.isFinite(Number(field.max))
                         && Number(field.min) < Number(field.max)}
                     <div class:field-row-textarea={field.kind === 'textarea'} class:field-row-slider={sliderCapable} class:field-row-overridden={overridden} class="field-row">
-                        <label for={field.id}>
+                        <label for={field.id} use:scrub={scrubOptions(field, state)}>
                             {field.label}
                             {#if overridden && canResetField(field)}
                                 <button

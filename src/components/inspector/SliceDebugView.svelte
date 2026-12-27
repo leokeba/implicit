@@ -140,10 +140,10 @@
 <style>
     .slice-debug {
         margin: 12px 14px 0;
-        border: 1px solid rgba(255, 255, 255, 0.08);
+        border: 1px solid var(--line);
         border-radius: 10px;
         padding: 0.75rem;
-        background: rgba(8, 12, 10, 0.65);
+        background: var(--panel-raised);
     }
 
     .slice-debug-meta,
@@ -153,7 +153,7 @@
         flex-wrap: wrap;
         gap: 0.6rem;
         font-size: 0.78rem;
-        color: rgba(236, 243, 238, 0.9);
+        color: var(--ink);
     }
 
     .slice-debug-meta {
@@ -163,8 +163,8 @@
     .slice-debug-grid {
         border-radius: 8px;
         overflow: hidden;
-        background: rgba(0, 0, 0, 0.32);
-        border: 1px solid rgba(255, 255, 255, 0.09);
+        background: var(--canvas);
+        border: 1px solid var(--line);
     }
 
     .slice-debug-canvas {
@@ -181,7 +181,7 @@
 
     .slice-debug-notes {
         margin-top: 0.35rem;
-        color: rgba(219, 230, 223, 0.8);
+        color: var(--ink-muted);
     }
 
     .swatch {

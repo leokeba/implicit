@@ -351,12 +351,9 @@
             return;
         }
 
-        // Save the active document from anywhere; without this, Cmd+S outside
+        // Save the active document from anywhere, the editor included; without this, Cmd+S outside
         // the editor opens the browser's save-page dialog with edits pending.
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && !event.shiftKey && !event.altKey) {
-            if (event.defaultPrevented) {
-                return; // the editor panel already handled this save
-            }
             event.preventDefault();
             if (editor.mode === 'postprocess') {
                 void editor.savePostprocessScript();

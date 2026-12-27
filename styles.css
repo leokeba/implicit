@@ -923,6 +923,11 @@ textarea:disabled {
   line-height: 1.25;
 }
 
+.field-row > label.is-scrubbable {
+  cursor: ew-resize;
+  user-select: none;
+}
+
 .field-row-overridden > label {
   color: var(--accent);
 }

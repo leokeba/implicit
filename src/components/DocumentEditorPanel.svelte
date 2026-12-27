@@ -104,7 +104,6 @@
     let editorTheme = oneDark;
     let themeMediaQuery: MediaQueryList | null = null;
     let handleThemeChange: ((event: MediaQueryListEvent) => void) | null = null;
-    let panelElement: HTMLElement | null = null;
 
     function syncEditorTheme(matchesDark: boolean): void {
         editorTheme = matchesDark ? oneDark : lightEditorTheme;
@@ -127,13 +126,9 @@
         } else {
             themeMediaQuery.addListener(handleThemeChange);
         }
-
-        document.addEventListener('keydown', handleEditorKeydown);
     });
 
     onDestroy(() => {
-        document.removeEventListener('keydown', handleEditorKeydown);
-
         if (!themeMediaQuery || !handleThemeChange) {
             return;
         }
@@ -148,28 +143,9 @@
     $: languageExtension = language === 'glsl'
         ? cpp()
         : javascript({ typescript: language === 'typescript' });
-
-    function handleEditorKeydown(event: KeyboardEvent): void {
-        if (!panelElement) {
-            return;
-        }
-
-        const activeElement = document.activeElement;
-        if (!(activeElement instanceof HTMLElement) || !panelElement.contains(activeElement) || !activeElement.closest('.cm-editor')) {
-            return;
-        }
-
-        const isSaveShortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's';
-        if (!isSaveShortcut || !dirty || savePending || !source) {
-            return;
-        }
-
-        event.preventDefault();
-        void onSave();
-    }
 </script>
 
-<section class="scene-editor-shell" aria-label={panelLabel} bind:this={panelElement}>
+<section class="scene-editor-shell" aria-label={panelLabel}>
     <header class="scene-editor-header">
         {#if onShowGraph}
             <div class="segmented" role="group" aria-label="Editor view">
