@@ -60,6 +60,21 @@
         });
     }
 
+    /**
+     * The editor reports edits only once typing pauses. A save shortcut
+     * reaches it before the window's handler that saves: report what has been
+     * typed so far, or the save would miss it.
+     */
+    function flushBeforeSave(event: KeyboardEvent): void {
+        if (!view || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') {
+            return;
+        }
+        const typed = view.state.doc.toString();
+        if (typed !== source) {
+            onChangeSource(typed);
+        }
+    }
+
     const editorThemeStyles = {
         '&': {
             height: '100%',
@@ -212,7 +227,8 @@
     {/if}
 
     {#if source !== null}
-        <div class="scene-editor-body">
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="scene-editor-body" on:keydown|capture={flushBeforeSave}>
             <CodeMirror
                 class="scene-editor-codemirror"
                 value={source}
