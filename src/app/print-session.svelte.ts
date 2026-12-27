@@ -48,6 +48,7 @@ interface GeneratedGcodeArtifact {
     gcode: string;
     bytes: number;
     points: number;
+    warnings: string[];
     sliceSignature: string;
     postprocessSignature: string;
 }
@@ -170,7 +171,7 @@ export function createPrintSession(deps: PrintSessionDeps) {
         }
     }
 
-    function setArtifactForCurrentState(built: { filename: string; gcode: string; bytes: number; points: number }): void {
+    function setArtifactForCurrentState(built: BuiltArtifact): void {
         artifact = { ...built, sliceSignature, postprocessSignature };
         refreshToolpathPreview();
     }
@@ -202,10 +203,7 @@ export function createPrintSession(deps: PrintSessionDeps) {
                 const built = updateFromCachedSlice ? await buildUpdatedArtifact(reportProgress) : await buildFullArtifact(reportProgress);
                 setArtifactForCurrentState(built);
                 const actionVerb = updateFromCachedSlice ? 'Updated' : 'Generated';
-                const warningSuffix = built.warnings.length > 0
-                    ? ` Warning${built.warnings.length === 1 ? '' : 's'}: ${built.warnings.join(' ')}`
-                    : '';
-                return `${actionVerb} ${built.filename} (${(built.bytes / 1024).toFixed(1)} KB, ${built.points} points). Use Download to save locally.${warningSuffix}`;
+                return `${actionVerb} ${built.filename} (${(built.bytes / 1024).toFixed(1)} KB, ${built.points} points). Use Download to save locally.`;
             } finally {
                 readSliceDebugSnapshot();
             }
@@ -380,6 +378,10 @@ export function createPrintSession(deps: PrintSessionDeps) {
         },
         get toolpathPreview() {
             return toolpathPreview;
+        },
+        /** What the slicer said about the current slice; empty once the scene or settings move on. */
+        get sliceWarnings(): string[] {
+            return artifact && hasArtifactForSlice ? artifact.warnings : [];
         },
         get hasArtifactForState() {
             return hasArtifactForState;

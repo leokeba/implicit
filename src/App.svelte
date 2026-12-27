@@ -728,6 +728,7 @@
         workspaceActionLabel={editor.folderActionLabel}
         onWorkspaceAction={editor.connectFolder}
         outputStatus={$status.outputStatus}
+        sliceWarnings={print.sliceWarnings}
         actionPending={$status.actionPending}
         progressVisible={$status.progressVisible}
         progressPercent={$status.progressPercent}

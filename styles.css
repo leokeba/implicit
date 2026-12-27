@@ -1235,7 +1235,8 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   padding: 0 8px;
 }
 
-.status-shader {
+.status-shader,
+.status-warnings {
   flex: none;
   height: 20px;
   border: 0;
@@ -1246,7 +1247,8 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   cursor: pointer;
 }
 
-.status-shader:hover {
+.status-shader:hover,
+.status-warnings:hover {
   background: var(--hover);
   color: var(--ink);
 }
@@ -1259,7 +1261,8 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   background: var(--success);
 }
 
-.status-shader-compiling .status-dot {
+.status-shader-compiling .status-dot,
+.status-warnings .status-dot {
   background: var(--warning);
 }
 
@@ -1376,6 +1379,19 @@ input[type='range'].field-slider:focus-visible::-moz-range-thumb {
   color: var(--ink);
   font: var(--text-xs) / 1.55 var(--font-mono);
   white-space: pre-wrap;
+}
+
+.status-warnings-list {
+  margin: 0;
+  padding: 10px 12px 10px 28px;
+  overflow: auto;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.status-warnings-list li + li {
+  margin-top: 6px;
 }
 
 .navigation-help {
