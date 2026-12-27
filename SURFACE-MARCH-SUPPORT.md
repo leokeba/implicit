@@ -5,7 +5,8 @@ bed as loose wire instead of a wall.*
 
 > **Status: the placement fix is implemented** - the sideways advance is now a
 > clamp on the step rather than a test, and flow follows the shortened step.
-> See "What was done". Everything under "Still open" is deferred.
+> See "What was done". The unsupported region is reported since 2026-12-27
+> ("What is reported"); the rest of "Still open" is deferred.
 
 ## What the print shows
 
@@ -148,21 +149,32 @@ together from the seed ring that *is* anchored to the bed. Expect it to sag;
 expect it to hold. A sphere resting on its pole still has no printable base,
 and no bead-spacing rule will invent one.
 
+## What is reported
+
+The march counts the points that climb under a downward-facing surface whose
+*natural* pitch advances sideways by more than half a bead: within 40 degrees
+of horizontal at the default bead. The step itself says nothing any more, since
+the clamp keeps every one of them within half a bead. Consecutive revolutions
+make a height band, and one warning gives the length of bead over air and the
+bands' heights:
+
+> About 5.9 m of bead hangs over air, under surfaces within 40° of horizontal,
+> at heights 0.5-6.2 mm. Setting minY to -0.752 cuts the model flat above the
+> first.
+
+- **The cut is offered, not made.** It answers the proposal's "start the march
+  where the wall can stand" without changing the object silently: `minY` is a
+  committed setting. It is offered when the first band starts at the bed, runs
+  around most of the contour and is under a third of the height. Sliced with
+  it, the flattened sphere (`uSceneFlatten` 0.5) has no warning left.
+- **Not reported:** under five revolutions (the rounded foot of a vase, which
+  prints), and shallow tops, which close inwards from a finished wall.
+- **Where it shows:** the status bar's *warnings* button, and the G-code header.
+
 ## Still open
 
 Deferred from the original proposal, in value order:
 
-- **Report it.** Nothing warns that a print has an unsupported region, because
-  the overhang counter only looks for *descent* (`surface-march.ts:315`) and
-  the sphere's cap climbs while facing down. A measurement of the real
-  post-projection advance per revolution, surfaced as a height band, would have
-  named this print's problem before it was printed.
-- **Start the march where the wall can stand.** Use the leading revolutions as
-  a probe, discard until the surface can support a bead, and raise `minY` to
-  that height so the cut face lands on the bed and `bottomLayers` floors it.
-  For the test sphere at 0.5 that is a 5.7 mm cut onto a 32 mm disc, and it is
-  the difference between a base that sags and a base that is flat because it
-  was meant to be. Report the trim - it silently changes the object.
 - **Weld the lowest revolutions to the bed.** A revolution sitting within a
   bead height of the bed is printed hovering over it; clamp those to the first
   layer height and give them first-layer width and speed.

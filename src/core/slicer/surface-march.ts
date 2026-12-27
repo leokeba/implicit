@@ -67,6 +67,15 @@ export interface SurfaceMarchOptions {
      */
     maxBeadAdvance: number;
     /**
+     * Sideways advance, as a fraction of the bead width, that a downward
+     * facing surface may ask for before the bead laid there is reported as
+     * hanging over air. It reads the surface's own pitch, not the shortened
+     * step: the clamp above welds such beads to each other, it does not put
+     * anything under them. At 0.5 and the default bead this is a surface
+     * within 40 degrees of horizontal.
+     */
+    supportWarnAdvance: number;
+    /**
      * Climb of a single step, as a fraction of the bead height, below which
      * that point counts as having stopped ascending. At the default bead this
      * is about one and a half degrees of slope - flat, not merely gentle.
@@ -129,6 +138,7 @@ export function defaultSurfaceMarchOptions(settings: VaseSlicerSettings): Surfac
         projectionIterations: 3,
         overhangWarnDegrees: 5,
         maxBeadAdvance: settings.surfaceMaxBeadAdvance,
+        supportWarnAdvance: 0.5,
         minRiseFraction: 0.05,
         flatTopNormal: 0.9,
         flatTopFraction: 0.1,
@@ -165,6 +175,7 @@ export function marchSurfaceContours(
 
     let overhangContours = 0;
     let foldedContours = 0;
+    const unsupportedBands: UnsupportedBand[] = [];
     let stopReason: string | null = null;
     // Winding, watched so a front that runs past a pole and turns itself
     // inside out is caught. Perimeter alone cannot say: a vase with a neck
@@ -261,6 +272,12 @@ export function marchSurfaceContours(
             break;
         }
 
+        // Recorded once the revolution is accepted, so a step that ended the
+        // march is not reported as printed.
+        if (stepped.unsupported.points > contour.length * 0.05) {
+            extendUnsupportedBands(unsupportedBands, index + 1, contour.length, stepped.unsupported);
+        }
+
         seedArea = signedContourArea(next);
         contour = next;
     }
@@ -271,13 +288,91 @@ export function marchSurfaceContours(
         warnings.push(`Surface marching stopped after ${layers.length} revolutions: ${stopReason}.`);
     }
     if (overhangContours > 0) {
-        warnings.push(`${overhangContours} revolution${overhangContours === 1 ? '' : 's'} march onto a downward-facing surface, which has nothing beneath it to print onto.`);
+        warnings.push(`${overhangContours} revolution${overhangContours === 1 ? '' : 's'} march downwards, below the bead they should rest on.`);
+    }
+    const reportedBands = unsupportedBands.filter((band) => band.lastRevolution - band.firstRevolution + 1 >= MIN_UNSUPPORTED_REVOLUTIONS);
+    if (reportedBands.length > 0) {
+        warnings.push(describeUnsupportedBands(reportedBands, settings, options));
     }
     if (foldedContours > 0) {
         warnings.push(`${foldedContours} revolution${foldedContours === 1 ? '' : 's'} folded over at a concave part of the surface; the folds were trimmed, so the bead spacing there is wider than the march intended.`);
     }
 
     return { layers, warnings };
+}
+
+/** Part of one revolution that hangs under a shallow, downward-facing surface. */
+interface UnsupportedStretch {
+    points: number;
+    /** Bead length, in SDF units. */
+    length: number;
+    minY: number;
+    maxY: number;
+}
+
+/** Consecutive revolutions with an unsupported stretch. */
+interface UnsupportedBand extends UnsupportedStretch {
+    firstRevolution: number;
+    lastRevolution: number;
+    /** Points of all its revolutions, hanging or not. */
+    contourPoints: number;
+}
+
+/** Revolutions a band may skip and still be the same band: the share of points flickers around its threshold. */
+const UNSUPPORTED_BAND_GAP = 5;
+
+/** Fewer revolutions than this reach out about a millimetre: the rounded foot of a vase, which prints. */
+const MIN_UNSUPPORTED_REVOLUTIONS = 5;
+
+/** Height ranges the warning names; it is one line in the status bar. */
+const MAX_LISTED_BANDS = 4;
+
+/** Share of the model's height a suggested cut may take off. */
+const MAX_SUGGESTED_CUT = 1 / 3;
+
+function extendUnsupportedBands(bands: UnsupportedBand[], revolution: number, contourPoints: number, stretch: UnsupportedStretch): void {
+    const last = bands[bands.length - 1];
+    if (last && revolution - last.lastRevolution <= UNSUPPORTED_BAND_GAP) {
+        last.lastRevolution = revolution;
+        last.contourPoints += contourPoints;
+        last.points += stretch.points;
+        last.length += stretch.length;
+        last.minY = Math.min(last.minY, stretch.minY);
+        last.maxY = Math.max(last.maxY, stretch.maxY);
+        return;
+    }
+    bands.push({ ...stretch, firstRevolution: revolution, lastRevolution: revolution, contourPoints });
+}
+
+function describeUnsupportedBands(bands: UnsupportedBand[], settings: VaseSlicerSettings, options: SurfaceMarchOptions): string {
+    const toHeightMm = (y: number) => (y - settings.minY) * settings.modelScale;
+    const lengthMm = bands.reduce((total, band) => total + band.length, 0) * settings.modelScale;
+    const length = lengthMm >= 1000 ? `${(lengthMm / 1000).toFixed(1)} m` : `${Math.round(lengthMm)} mm`;
+    // The slope at which the natural pitch advances sideways by exactly
+    // `supportWarnAdvance` of a bead width (solve surfacePitchFor for it).
+    const slope = Math.atan(Math.sqrt((1 / (options.supportWarnAdvance ** 2)) - 1) * (options.beadHeight / options.beadWidth));
+
+    const worst = [...bands]
+        .sort((left, right) => right.length - left.length)
+        .slice(0, MAX_LISTED_BANDS)
+        .sort((left, right) => left.firstRevolution - right.firstRevolution)
+        .map((band) => `${toHeightMm(band.minY).toFixed(1)}-${toHeightMm(band.maxY).toFixed(1)} mm`);
+    const more = bands.length - worst.length;
+    const message = `About ${length} of bead hangs over air, under surfaces within ${Math.round(slope * 180 / Math.PI)}° of horizontal,`
+        + ` at heights ${worst.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`;
+
+    // A band that starts at the bed and runs around most of the contour is
+    // the foot of the model, and cutting it off leaves a flat base to print
+    // from, unless it is most of the model, as in a shallow bowl. The cut
+    // changes the object, so it is offered as the setting that makes it
+    // rather than made here. Rounded up, or it would land just inside.
+    const foot = bands[0];
+    const cuttable = foot.firstRevolution <= UNSUPPORTED_BAND_GAP
+        && foot.points > foot.contourPoints * 0.5
+        && toHeightMm(foot.maxY) <= getModelHeightMm(settings) * MAX_SUGGESTED_CUT;
+    return cuttable
+        ? `${message} Setting minY to ${(Math.ceil(foot.maxY * 1000) / 1000).toFixed(3)} cuts the model flat above the first.`
+        : message;
 }
 
 function pushLayer(layers: SliceContourLayer[], contour: SlicePoint[], settings: VaseSlicerSettings): void {
@@ -423,12 +518,14 @@ function segmentDistanceSq(p1: SlicePoint, q1: SlicePoint, p2: SlicePoint, q2: S
 
 interface SteppedContour {
     contour: SlicePoint[];
-    /** Points whose step ran onto a downward-facing surface. */
+    /** Points whose step descends. */
     overhangPoints: number;
     /** Points that stopped climbing on an upward-facing surface. */
     flatTopPoints: number;
     /** Points that stopped climbing on a downward-facing surface. */
     undersidePoints: number;
+    /** What climbs under a downward-facing surface too shallow to rest on the last bead. */
+    unsupported: UnsupportedStretch;
 }
 
 function stepContour(
@@ -449,6 +546,12 @@ function stepContour(
     let overhangPoints = 0;
     let flatTopPoints = 0;
     let undersidePoints = 0;
+    const unsupported: UnsupportedStretch = {
+        points: 0,
+        length: 0,
+        minY: Number.POSITIVE_INFINITY,
+        maxY: Number.NEGATIVE_INFINITY,
+    };
 
     for (let i = 0; i < contour.length; i++) {
         const point = contour[i];
@@ -481,9 +584,6 @@ function stepContour(
         }
         ux /= upLength; uy /= upLength; uz /= upLength;
 
-        if (uy < overhangLimit) {
-            overhangPoints++;
-        }
 
         // Two pitches. `natural` is the distance at which the bead sections
         // touch, and it is what the stop tests read: whether the surface is
@@ -496,6 +596,18 @@ function stepContour(
         const pitch = horizontal * natural > maxHorizontalAdvance
             ? maxHorizontalAdvance / horizontal
             : natural;
+        if (uy < overhangLimit) {
+            overhangPoints++;
+        } else if (ny < 0 && horizontal * natural > options.beadWidth * options.supportWarnAdvance) {
+            // Only surfaces facing down: a shallow top hangs over the hollow
+            // too, but it closes inwards from a finished wall, which is what
+            // every vase-mode dome does.
+            const y = point.y + uy * pitch;
+            unsupported.points++;
+            unsupported.length += tangentLength * 0.5;
+            unsupported.minY = Math.min(unsupported.minY, y);
+            unsupported.maxY = Math.max(unsupported.maxY, y);
+        }
         if (uy * natural < minRise) {
             if (ny > options.flatTopNormal) {
                 flatTopPoints++;
@@ -515,6 +627,7 @@ function stepContour(
         overhangPoints,
         flatTopPoints,
         undersidePoints,
+        unsupported,
     };
 }
 
