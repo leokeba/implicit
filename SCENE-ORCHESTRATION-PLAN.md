@@ -269,7 +269,7 @@ Exit: repo contains only the new format; an exported G-code file names the exact
 
 ## Out of Scope (Future Work)
 
-- **Headless slicing CLI** (`implicit slice <scene> -o out.gcode`): the slicer depends on WebGL contour sampling, so a headless path needs either a GL shim or scripted Chromium. The manifest design deliberately keeps everything needed for this in files, but the runner itself is a separate effort.
+- **Headless slicing CLI** (done 2026-12-27): `npm run slice -- <scene> --all-variants --out <folder>`. `scripts/slice.mjs` starts Vite and a headless Chrome (over the DevTools protocol, no new dependency) and calls `src/cli/slice-page.ts`, which runs `StudioController` without the UI, so the file is the app's own export. No override flags: a print's configuration belongs in `scene.ts`.
 - **Saved print jobs / variants** (done 2026-12-27): `variants: { 'Tall jar': { params: { heightMm: 140 }, slicer: {...} } }`.
   - **Ladder:** a variant stands in for the manifest's own values, so it sits below `preprocess()` and the session's overrides. A value that is undeclared or out of range is a manifest error, not a clamp.
   - **UI:** a **Variant** select beside the scene. *Save as Variant…* writes the session's overrides into `scene.ts` (`setManifestVariant` in `source-edit.ts`), and committing a value writes into the active variant when that sets it. *Download All Variants* in the Output tab slices them into one zip.

@@ -48,6 +48,12 @@ A scene printed in several sizes or parts names them in a `variants` block:
 
 Pick one beside the scene in the top bar, turn the current overrides into one with *Save as Variant…* (Scene tab), or slice them all into a zip from the Output tab.
 
+The same from the command line, for a scene, one variant or all of them (needs Chrome installed):
+
+```
+npm run slice -- threaded_jar --all-variants --out gcode/
+```
+
 Everything print-relevant lives in these files; inspector tweaks are session-only overrides, are badged in the UI, and are recorded in the exported G-code header (`IMPLICIT_BLOCK_START`) together with the variant, the git commits, and content hashes of the scene sources.
 
 Generic postprocess scripts live in `postprocess-scripts/` and export `controls` plus `transform(context)`. Scene manifests reference them by id (`usePostprocess('sine-wave', {...})`) or by scene-local path (`usePostprocess('./flare')`).

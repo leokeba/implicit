@@ -8,6 +8,7 @@
     "check": "svelte-check --tsconfig tsconfig.json",
     "check:workspace": "node scripts/check-workspace.mjs",
     "serve": "vite",
+    "slice": "node scripts/slice.mjs",
     "dev": "vite"
   },
   "keywords": [
