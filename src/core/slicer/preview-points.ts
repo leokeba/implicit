@@ -2,9 +2,8 @@
  * Builds the point stream the viewport draws.
  *
  * The exported toolpath is only the spiral: the brim and the solid-bottom
- * fill are generated inside the G-code builder and, until this module
- * existed, appeared nowhere but the exported text - so the preview showed a
- * vase floating above a bed plate it never printed.
+ * fill are planned apart from it (support-loops.ts), so without this module
+ * the preview would show a vase floating above a bed plate it never printed.
  *
  * Here those loops are rebuilt from the same functions the emitter uses and
  * merged into the spiral in print order, with each hop between features
@@ -12,7 +11,7 @@
  * feeds the preview only; G-code emission still works from the toolpath.
  */
 
-import { collectBottomLayerRings, buildBottomFillLoopSet, buildBrimLoopSet, type SupportLoop2D } from './gcode';
+import { collectBottomLayerRings, buildBottomFillLoopSet, buildBrimLoopSet, type SupportLoop2D } from './support-loops';
 import { calculateExtrusionPerMm } from './toolpath';
 import type { VaseSlicerSettings } from './config';
 import type { ToolpathPoint, VaseToolpath } from './types';

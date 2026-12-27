@@ -36,6 +36,8 @@ export interface ShaderReloadResult {
      * was discarded and the caller should leave status to the later one.
      */
     superseded?: boolean;
+    /** There is no GL context yet: the sources are in place and compile when there is. */
+    notReady?: boolean;
 }
 
 /** How often a pending compile is polled; the old program keeps drawing meanwhile. */
@@ -277,6 +279,7 @@ class Renderer {
             return {
                 ok: false,
                 message: 'Renderer not initialized',
+                notReady: true,
             };
         }
 

@@ -1,4 +1,5 @@
 import type { PrinterConnectionKind } from './bambu/connection-kind';
+import { extractModuleData, toFiniteNumber } from './preset-json';
 import type { VaseSlicerSettings } from './slicer';
 
 export interface PrinterModel {
@@ -162,19 +163,6 @@ function safeParsePrinterModel(path: string, moduleValue: unknown): PrinterModel
 
 function toOptionalConnectionKind(value: unknown): PrinterConnectionKind | undefined {
     return value === 'moonraker' || value === 'bambu-connect' ? value : undefined;
-}
-
-function extractModuleData(moduleValue: unknown): unknown {
-    if (!moduleValue || typeof moduleValue !== 'object') {
-        return moduleValue;
-    }
-
-    const withDefault = moduleValue as { default?: unknown };
-    return withDefault.default ?? moduleValue;
-}
-
-function toFiniteNumber(value: unknown): number {
-    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
 function toOptionalPositiveNumber(value: unknown): number | undefined {

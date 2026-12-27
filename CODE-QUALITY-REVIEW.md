@@ -136,10 +136,10 @@ Improvements, in value order:
    "UI shows X but print does Y" bugs.
 6. - [x] **Wrong error label** — "Planar contour slicer produced too few valid slices" is
    emitted in cylindrical mode too (slicer.ts:1277).
-7. - [ ] **Two coexisting extrusion models** — the spiral builder accumulates `e` per
+7. - [x] **Two coexisting extrusion models** — the spiral builder accumulates `e` per
    segment, then `recomputeExtrusion` overwrites it in the main path (slicer.ts:1671); only
    the top-cap `extrusionScale` survives.
-8. - [ ] **Stringly-typed control flow** — `'Renderer not initialized'` used as a magic
+8. - [x] **Stringly-typed control flow** — `'Renderer not initialized'` used as a magic
    sentinel string in three places in the controller.
 9. - [x] **Cmd+S handled twice** (window in App.svelte, document in DocumentEditorPanel),
    correct only because of DOM bubble ordering. Only the window's is left.
@@ -159,7 +159,7 @@ Improvements, in value order:
   and `sampleSliceContoursGpu`/`…Async` are four near-identical bodies. The sync path exists
   only for benchmarking (and measures the wrong path anyway) — candidate for deletion per
   AGENTS.md working agreement 4.
-- [ ] **`buildGcode` embeds geometry** — bottom-fill infill (slicer.ts:2304-2368) and
+- [x] **`buildGcode` embeds geometry** — bottom-fill infill (slicer.ts:2304-2368) and
   brim/2D-offset are path planning living in the G-code emission layer.
 - [ ] **`gcode-metadata.ts`** — ~200 lines of hardcoded OrcaSlicer/Bambu config mostly
   disconnected from actual settings; `shouldEmitOrcaMetadata` always returns true.
@@ -176,8 +176,8 @@ Duplicated verbatim:
 - [x] `mmPerSecToFeedrate` — slicer.ts:3745 / gcode-template.ts:56
 - [x] `clamp` — slicer.ts:4071 / gcode-metadata.ts:337
 - [x] `distance3` — slicer.ts:3757 / toolpath-postprocess.ts:361
-- [ ] `toScriptLabel` — postprocess-registry.ts:234 / postprocess-documents.ts:173
-- [ ] `toFiniteNumber` + `extractModuleData` — printer-models.ts / filament-profiles.ts
+- [x] `toScriptLabel` — postprocess-registry.ts:234 / postprocess-documents.ts:173
+- [x] `toFiniteNumber` + `extractModuleData` — printer-models.ts / filament-profiles.ts
 - [ ] Shoelace area and closed-path dedupe implemented twice with different point shapes
   (`{x,z}` vs `{x,y}`)
 - [x] ~55 lines of `DocumentEditorPanel` markup repeated in App.svelte (1740-1774 / 1821-1854)

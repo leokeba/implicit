@@ -248,7 +248,7 @@ function clampToControl(controls: ScalarControlSpec[], key: string, value: numbe
     return Math.min(control.max, Math.max(control.min, value));
 }
 
-function toScriptLabel(value: string): string {
+export function toScriptLabel(value: string): string {
     return value
         .replace(/([a-z\d])([A-Z])/g, '$1 $2')
         .replace(/[_-]+/g, ' ')

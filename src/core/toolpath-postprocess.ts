@@ -3,6 +3,7 @@ import type { ResolvedPipelineStep } from './postprocess-registry';
 import { getSceneFieldDefinitions } from './shader-pipeline';
 import type { SceneFieldDefinition, SceneFieldValue } from './shaders/types';
 import { distance3 } from './slicer/math';
+import { recomputeExtrusion } from './slicer/toolpath';
 import type { ToolpathSurface } from './slicer/surface';
 import type { ToolpathPipelineStepSummary, ToolpathPoint } from './slicer/types';
 import type { VaseSlicerSettings } from './slicer/config';
@@ -105,6 +106,7 @@ type ToolpathTransform = (context: ToolpathPostprocessContext) => void | Toolpat
 /**
  * Runs the scene's resolved postprocess pipeline over the raw spiral toolpath.
  * Steps run in order; each step sees the output of the previous one.
+ * Overwrites the points' `e`.
  * Failures throw with the step name so they surface in the UI.
  */
 export function applyToolpathPipeline(
@@ -125,6 +127,8 @@ export function applyToolpathPipeline(
             throw new Error(`Postprocess step '${step.name}' is not runnable: ${step.error ?? 'no transform resolved'}.`);
         }
 
+        // What the step reads as filament lengths; the step before left none.
+        recomputeExtrusion(currentPoints, settings);
         const context = buildToolpathPostprocessContext(currentPoints, settings, step.controls, step.params, surface);
         const startTime = performance.now();
         const output = step.transform(context);

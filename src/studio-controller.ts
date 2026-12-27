@@ -387,7 +387,7 @@ export class StudioController {
                 superseded: true,
             };
         }
-        if (!result.ok && result.message !== 'Renderer not initialized') {
+        if (!result.ok && !result.notReady) {
             setActiveSceneById(previousSceneId);
             this.overrides = previousOverrides;
             this.resolveConfiguration();
@@ -1291,7 +1291,7 @@ export class StudioController {
 
     private async reloadRendererShaders(): Promise<{ ok: boolean; message: string; superseded?: boolean }> {
         const result = await this.renderer.hotReloadShaders({});
-        if (result.superseded || (!result.ok && result.message !== 'Renderer not initialized')) {
+        if (result.superseded || (!result.ok && !result.notReady)) {
             return result;
         }
 

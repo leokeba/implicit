@@ -1,3 +1,4 @@
+import { extractModuleData, toFiniteNumber } from './preset-json';
 import type { VaseSlicerSettings } from './slicer';
 
 export interface FilamentProfile {
@@ -134,17 +135,4 @@ function safeParseFilamentProfile(path: string, moduleValue: unknown): FilamentP
 
 function toTrimmedString(value: unknown): string {
     return typeof value === 'string' ? value.trim() : '';
-}
-
-function toFiniteNumber(value: unknown): number {
-    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
-}
-
-function extractModuleData(moduleValue: unknown): unknown {
-    if (!moduleValue || typeof moduleValue !== 'object') {
-        return moduleValue;
-    }
-
-    const withDefault = moduleValue as { default?: unknown };
-    return withDefault.default ?? moduleValue;
 }

@@ -1,5 +1,6 @@
 import {
     buildScriptDocument,
+    toScriptLabel,
     type PostprocessScriptDocument,
     type PostprocessScriptLanguage,
 } from '../core/postprocess-registry';
@@ -91,15 +92,4 @@ function toScriptId(value: string): string {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '') || 'postprocess';
-}
-
-function toScriptLabel(value: string): string {
-    return value
-        .replace(/([a-z\d])([A-Z])/g, '$1 $2')
-        .replace(/[_-]+/g, ' ')
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean)
-        .map((token) => token.charAt(0).toUpperCase() + token.slice(1))
-        .join(' ') || 'Postprocess';
 }

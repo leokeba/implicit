@@ -80,14 +80,7 @@ function buildInterpolatedSpiralBaseToolpath(
     // the rim).
     const printedHeightMm = contourLayers[layers - 1]?.printHeightMm ?? (settings.layerHeight * layers);
 
-    const firstLayerExtrusionPerMm = calculateExtrusionPerMm(settings, settings.firstLayerLineWidth);
-    const extrusionPerMm = calculateExtrusionPerMm(settings, settings.lineWidth);
-
     const points: ToolpathPoint[] = [];
-    let eAcc = 0;
-    let prevX = 0;
-    let prevY = 0;
-    let prevZ = 0;
 
     // The first flatLayerCount layers stay flat (layer 0 for adhesion,
     // plus any solid bottom layers); the rest form a single continuous
@@ -114,7 +107,6 @@ function buildInterpolatedSpiralBaseToolpath(
         let sampleX: number;
         let sampleZ: number;
         let y: number;
-        let segmentExtrusionPerMm: number;
         let layerThicknessMm = settings.layerHeight;
         let flowRatio = 1;
 
@@ -124,7 +116,6 @@ function buildInterpolatedSpiralBaseToolpath(
             sampleX = point.x;
             sampleZ = point.z;
             y = sdfYToHeightMm(point.y, settings);
-            segmentExtrusionPerMm = layerIndex === 0 ? firstLayerExtrusionPerMm : extrusionPerMm;
         } else {
             // spiralT advances by 1/perLayer per sample; virtualT places the
             // helix in contour space starting from the last flat layer's
@@ -145,9 +136,6 @@ function buildInterpolatedSpiralBaseToolpath(
             // surface-marched contour only the points know where they sit.
             y = sdfYToHeightMm(lerp(lowPoint.y, highPoint.y, blend), settings);
             layerThicknessMm = Math.max(settings.layerHeight, heights[layerHigh] - heights[layerLow]);
-            segmentExtrusionPerMm = layerIndex === flatLayerCount && flatLayerCount === 1
-                ? lerp(firstLayerExtrusionPerMm, extrusionPerMm, blend)
-                : extrusionPerMm;
             if (surfaceFlow) {
                 flowRatio = surfaceStepFlowRatio(lowPoint, highPoint, settings);
             }
@@ -156,25 +144,16 @@ function buildInterpolatedSpiralBaseToolpath(
         const x = settings.centerX + (sampleX * settings.modelScale);
         const z = settings.centerZ + (sampleZ * settings.modelScale);
 
-        if (points.length > 0) {
-            const segment = Math.hypot(x - prevX, y - prevY, z - prevZ);
-            eAcc += segment * segmentExtrusionPerMm * flowRatio;
-        }
-
         points.push({
             x,
             y,
             z,
-            e: eAcc,
+            e: 0,
             speedMmPerSec: layerIndex === 0 ? settings.firstLayerPrintSpeedMmPerSec : settings.printSpeedMmPerSec,
             layer: layerIndex,
             layerThicknessMm,
             extrusionScale: flowRatio,
         });
-
-        prevX = x;
-        prevY = y;
-        prevZ = z;
     }
 
     // Top cap: one revolution at constant top Y, tracing the actual top
@@ -204,22 +183,17 @@ function buildInterpolatedSpiralBaseToolpath(
             const topY = sdfYToHeightMm(sample.y, settings);
             const progress = k / divisor;
             const extrusionScale = Math.max(0, Math.pow(1 - progress, 1.2));
-            const segment = Math.hypot(x - prevX, topY - prevY, z - prevZ);
-            eAcc += segment * extrusionPerMm * extrusionScale;
             points.push({
                 x,
                 y: topY,
                 z,
-                e: eAcc,
+                e: 0,
                 speedMmPerSec: settings.printSpeedMmPerSec,
                 layer: topLayerIndex,
                 extrusionScale,
                 layerThicknessMm: topThicknessMm,
                 feature: 'cap',
             });
-            prevX = x;
-            prevY = topY;
-            prevZ = z;
         }
     }
 
@@ -275,34 +249,19 @@ function buildPitchedSpiralBaseToolpath(
     const pitchMm = getSpiralPitchMm(settings);
     const heights = contourLayers.map((layer, index) => layer.printHeightMm ?? (settings.layerHeight * (index + 1)));
 
-    const firstLayerExtrusionPerMm = calculateExtrusionPerMm(settings, settings.firstLayerLineWidth);
-    const flatExtrusionPerMm = calculateExtrusionPerMm(settings, settings.lineWidth);
     // The bead height caps at the line width inside calculateExtrusionPerMm,
     // so a multi-mm pitch defaults to a modest solid bead; pattern scripts
     // set the real per-segment flow.
-    const pitchedExtrusionPerMm = calculateExtrusionPerMm(settings, settings.lineWidth, pitchMm);
-
     const points: ToolpathPoint[] = [];
-    let eAcc = 0;
-    let prevX = 0;
-    let prevY = 0;
-    let prevZ = 0;
     const pushPoint = (
         x: number,
         y: number,
         z: number,
-        extrusionPerMm: number,
         layer: number,
         layerThicknessMm: number,
         speedMmPerSec: number,
     ): void => {
-        if (points.length > 0) {
-            eAcc += Math.hypot(x - prevX, y - prevY, z - prevZ) * extrusionPerMm;
-        }
-        points.push({ x, y, z, e: eAcc, speedMmPerSec, layer, layerThicknessMm });
-        prevX = x;
-        prevY = y;
-        prevZ = z;
+        points.push({ x, y, z, e: 0, speedMmPerSec, layer, layerThicknessMm });
     };
 
     // Flat adhesion/bottom layers, identical to the classic spiral.
@@ -315,7 +274,6 @@ function buildPitchedSpiralBaseToolpath(
                 settings.centerX + (point.x * settings.modelScale),
                 heights[layerIndex],
                 settings.centerZ + (point.z * settings.modelScale),
-                layerIndex === 0 ? firstLayerExtrusionPerMm : flatExtrusionPerMm,
                 layerIndex,
                 settings.layerHeight,
                 layerIndex === 0 ? settings.firstLayerPrintSpeedMmPerSec : settings.printSpeedMmPerSec,
@@ -346,7 +304,6 @@ function buildPitchedSpiralBaseToolpath(
                 settings.centerX + (lerp(lowPoint.x, highPoint.x, blend) * settings.modelScale),
                 y,
                 settings.centerZ + (lerp(lowPoint.z, highPoint.z, blend) * settings.modelScale),
-                pitchedExtrusionPerMm,
                 flatLayerCount + revolution,
                 pitchMm,
                 settings.printSpeedMmPerSec,
@@ -559,6 +516,7 @@ function extrusionOverridesEqual(a: number | undefined, b: number | undefined): 
     return Math.abs(a - b) <= 1e-6;
 }
 
+/** Sets every point's `e`, the filament pushed up to it: the one place it is worked out. The builders and scripts leave it at 0. */
 export function recomputeExtrusion(points: ToolpathPoint[], settings: VaseSlicerSettings): void {
     if (points.length === 0) {
         return;
