@@ -112,6 +112,10 @@ export function createStatusModel() {
 
             setShaderStatus(result.ok ? 'ok' : 'error', result.shaderMessage);
         },
+        /** Drops the last command's message; a running command keeps its own. */
+        clearOutput(): void {
+            update((state) => (state.actionPending ? state : { ...state, outputStatus: 'Ready.' }));
+        },
         applyPresetChange(result: PresetChangeResult): void {
             update((state) => ({
                 ...state,

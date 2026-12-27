@@ -371,7 +371,8 @@
     }
 
     async function commitScene(nextSceneId: string): Promise<void> {
-        if (nextSceneId !== sceneId) {
+        const switched = nextSceneId !== sceneId;
+        if (switched) {
             sceneOverridesBySceneId = {
                 ...sceneOverridesBySceneId,
                 [sceneId]: studio.exportOverrides(),
@@ -383,6 +384,11 @@
             return;
         }
         status.applySceneChange(result);
+        if (switched) {
+            // The last slice's message and debug view are about the scene just left.
+            status.clearOutput();
+            print.clearSliceDebugSnapshot();
+        }
         print.refreshToolpathPreview();
     }
 

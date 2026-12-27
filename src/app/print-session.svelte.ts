@@ -176,6 +176,10 @@ export function createPrintSession(deps: PrintSessionDeps) {
         }
     }
 
+    function clearSliceDebugSnapshot(): void {
+        sliceDebugSnapshot = null;
+    }
+
     function setArtifactForCurrentState(built: BuiltArtifact): void {
         artifact = { ...built, sliceSignature, postprocessSignature };
         refreshToolpathPreview();
@@ -466,6 +470,7 @@ export function createPrintSession(deps: PrintSessionDeps) {
         sendToPrinter,
         benchmark,
         refreshToolpathPreview,
+        clearSliceDebugSnapshot,
         applyPrinterModelConnectionDefaults,
 
         /** Turns postprocess auto-update on (queueing a pass) or off (dropping a pending one). */
