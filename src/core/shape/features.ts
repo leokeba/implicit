@@ -277,7 +277,7 @@ class Tokenizer {
         } else if (ts.isCallExpression(node)) {
             this.emitCall(node, slot);
         } else if (ts.isArrayLiteralExpression(node)) {
-            // A vec3's components are numbers or fields; a point or harmonic is a row of plain numbers.
+            // A vector's components are numbers or fields; a point or harmonic is a row of plain numbers.
             const rows = slot?.type === 'points' || slot?.type === 'harmonics';
             for (const element of node.elements) {
                 if (ts.isSpreadElement(element) || ts.isOmittedExpression(element)) {
@@ -294,7 +294,7 @@ class Tokenizer {
                     continue;
                 }
                 // A num may also be written per axis (scale, noise scale).
-                const type: ValueType = slot?.type === 'vec3' || slot?.type === 'num' ? 'num' : slot?.type === 'strings' ? 'string' : 'opaque';
+                const type: ValueType = slot?.type === 'vec2' || slot?.type === 'vec3' || slot?.type === 'num' ? 'num' : slot?.type === 'strings' ? 'string' : 'opaque';
                 this.emit(element, this.slot(element, type, slot?.type === 'strings' && node.elements.length > 1, null));
             }
             this.text(node.getEnd());

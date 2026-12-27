@@ -38,6 +38,7 @@ export type ShapeNode = Shape | Shape2D | Field;
 
 /** A number (constant, editable) or a field. */
 export type Num = number | Field;
+export type Vec2 = readonly [Num, Num];
 export type Vec3 = readonly [Num, Num, Num];
 
 export interface UniformSpec {
@@ -111,6 +112,19 @@ function checkVec3(value: unknown, where: string): void {
         throw new Error(`${where} must be [x, y, z], got ${describe(value)}.`);
     }
     value.forEach((component, index) => checkNum(component, `${where}[${index}]`));
+}
+
+function checkVec2(value: unknown, where: string): void {
+    if (!Array.isArray(value) || value.length !== 2) {
+        throw new Error(`${where} must be [x, y], got ${describe(value)}.`);
+    }
+    value.forEach((component, index) => checkNum(component, `${where}[${index}]`));
+}
+
+function checkSection(value: unknown, where: string): void {
+    if (!isShapeNode(value) || value.kind !== 'shape2d') {
+        throw new Error(`${where} must be a 2D shape, got ${describe(value)}.`);
+    }
 }
 
 function checkShape(value: unknown, where: string): void {
@@ -398,9 +412,7 @@ export function radial(options: { radius: Num; halfHeight: Num }): Shape {
  * and the section turns by `spin` times that phase. Not capped: use clipY.
  */
 export function sweep(section: Shape2D, options: { halfHeight: Num; orbit?: { radius: Num; turns: Num }; spin?: Num }): Shape {
-    if (!isShapeNode(section) || section.kind !== 'shape2d') {
-        throw new Error(`sweep: the section must be a 2D shape, got ${describe(section)}.`);
-    }
+    checkSection(section, 'sweep: the section');
     const object = checkObject(options, 'sweep(section, options)');
     checkNum(object.halfHeight, 'sweep: halfHeight');
     if (object.orbit !== undefined) {
@@ -410,6 +422,28 @@ export function sweep(section: Shape2D, options: { halfHeight: Num; orbit?: { ra
     }
     checkOptionalNum(object.spin, 'sweep: spin');
     return shapeNode('sweep', [section, options]);
+}
+
+/**
+ * A 2D section given height: the section in the xz plane, cut flat at
+ * ±halfHeight. An exact distance when the section's is; for a section that
+ * moves or turns as it rises, use sweep.
+ */
+export function extrude(section: Shape2D, options: { halfHeight: Num }): Shape {
+    checkSection(section, 'extrude: the section');
+    const object = checkObject(options, 'extrude(section, options)');
+    checkNum(object.halfHeight, 'extrude: halfHeight');
+    return shapeNode('extrude', [section, options]);
+}
+
+/**
+ * A 2D section turned around the y axis: its x is the distance from the
+ * axis (only x ≥ 0 shows), its y the height. An exact distance when the
+ * section's is and it stays on that side.
+ */
+export function revolve(section: Shape2D): Shape {
+    checkSection(section, 'revolve: the section');
+    return shapeNode('revolve', [section]);
 }
 
 /** A sphere at the origin. */
@@ -649,4 +683,22 @@ export function polar(options: { radius: Num; harmonics?: Harmonic[] }): Shape2D
         });
     }
     return node('shape2d', 'polar', [options]);
+}
+
+/** A rectangle centred on the origin, ±halfSize; `rounding` rounds its corners inside those extents. */
+export function rect(options: { halfSize: Vec2; rounding?: Num }): Shape2D {
+    const object = checkObject(options, 'rect(...)');
+    checkVec2(object.halfSize, 'rect: halfSize');
+    checkOptionalNum(object.rounding, 'rect: rounding');
+    return node('shape2d', 'rect', [options]);
+}
+
+/** The outline through `points` ([x, y], either way round, closed by itself); it must not cross itself. */
+export function polygon(options: { points: Vec2[] }): Shape2D {
+    const object = checkObject(options, 'polygon(...)');
+    if (!Array.isArray(object.points) || object.points.length < 3) {
+        throw new Error('polygon: points must be an array of at least three [x, y].');
+    }
+    object.points.forEach((point: unknown, index: number) => checkVec2(point, `polygon: points[${index}]`));
+    return node('shape2d', 'polygon', [options]);
 }

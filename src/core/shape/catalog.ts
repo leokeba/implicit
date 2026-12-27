@@ -13,14 +13,14 @@ export interface OptionsType {
  * - num: a number literal, or anything numeric (a value step, a uniform, a field)
  * - number: a number literal only (a uniform's spec)
  * - shape, section: a 3D shape or a 2D section
- * - vec3: `[num, num, num]`
+ * - vec2, vec3: `[num, num]`, `[num, num, num]`
  * - string: a string literal
  * - handedness: 'right', 'left', or num
  * - points, harmonics: arrays of number pairs or `[k, amplitude, phase]` triples
  * - strings: an array of string literals (a uniform's options)
  * - opaque: written by hand only
  */
-export type ValueType = 'num' | 'number' | 'shape' | 'section' | 'vec3' | 'string' | 'handedness' | 'points' | 'harmonics' | 'strings' | 'opaque' | OptionsType;
+export type ValueType = 'num' | 'number' | 'shape' | 'section' | 'vec2' | 'vec3' | 'string' | 'handedness' | 'points' | 'harmonics' | 'strings' | 'opaque' | OptionsType;
 
 export interface ParamSpec {
     name: string;
@@ -141,6 +141,20 @@ export const BUILDERS: BuilderSpec[] = [
                 num('spin', '0', true),
             ]),
         ],
+    },
+    {
+        name: 'extrude',
+        importName: 'extrude',
+        kind: 'shape',
+        description: 'Gives a 2D section height, cut flat at ±halfHeight.',
+        params: [{ name: 'section', type: 'section', template: '' }, options([num('halfHeight', '0.5')])],
+    },
+    {
+        name: 'revolve',
+        importName: 'revolve',
+        kind: 'shape',
+        description: 'Turns a 2D section around the y axis: its x is the distance from the axis, its y the height.',
+        params: [{ name: 'section', type: 'section', template: '' }],
     },
     {
         name: 'translate',
@@ -297,6 +311,24 @@ export const BUILDERS: BuilderSpec[] = [
             num('radius', '0.3'),
             { name: 'harmonics', type: 'harmonics', template: '[[3, 0.1, 0]]', optional: true },
         ])],
+    },
+
+    {
+        name: 'rect',
+        importName: 'rect',
+        kind: 'section',
+        description: 'A 2D section: a rectangle, ±halfSize, optionally with rounded corners.',
+        params: [options([
+            { name: 'halfSize', type: 'vec2', template: '[0.4, 0.2]' },
+            num('rounding', '0.05', true),
+        ])],
+    },
+    {
+        name: 'polygon',
+        importName: 'polygon',
+        kind: 'section',
+        description: 'A 2D section: the outline through points [x, y], which must not cross itself.',
+        params: [options([{ name: 'points', type: 'points', template: '[[0.4, -0.3], [0, 0.4], [-0.4, -0.3]]' }])],
     },
 
     // Fields ---------------------------------------------------------------
@@ -489,6 +521,8 @@ export const SHAPE_WRAPS: Array<{ name: string; description: string; code: (shap
     { name: 'roundSubtract', description: 'The first selected minus the others, round edges', code: (shapes) => `roundSubtract({ radius: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'roundIntersect', description: 'Keep what the selected shapes share, round edges', code: (shapes) => `roundIntersect({ radius: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'sweep', description: 'Sweep the section up the y axis', code: ([section]) => `sweep(${section}, { halfHeight: 1 })`, min: 1, max: 1, kind: 'section' },
+    { name: 'extrude', description: 'Give the section height', code: ([section]) => `extrude(${section}, { halfHeight: 0.5 })`, min: 1, max: 1, kind: 'section' },
+    { name: 'revolve', description: 'Turn the section around the y axis', code: ([section]) => `revolve(${section})`, min: 1, max: 1, kind: 'section' },
 ];
 
 /** What the palette offers as new steps, in groups. */
@@ -534,7 +568,7 @@ export const PALETTE: Array<{ group: string; entries: PaletteEntry[] }> = [
     },
     {
         group: '2D sections',
-        entries: [builderEntry('polar', 'section')],
+        entries: [builderEntry('polar', 'section'), builderEntry('rect', 'section'), builderEntry('polygon', 'outline')],
     },
     {
         group: 'Fields',

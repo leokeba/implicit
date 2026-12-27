@@ -180,6 +180,8 @@ class ShapeCompiler {
     private readonly functionNames = new Map<ShapeNode, string>();
     private readonly nodeIds = new Map<ShapeNode, number>();
     private readonly curveNames = new Map<ShapeNode, string>();
+    /** The polygon distance per number of points, GLSL arrays having a fixed length. */
+    private readonly polygonNames = new Map<number, string>();
     private readonly usedNames = new Set<string>();
     private readonly output: string[] = [];
     private readonly slots: ShapeSlot[] = [];
@@ -627,6 +629,16 @@ class ShapeCompiler {
                 }
                 return this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') }, section);
             }
+            case 'extrude': {
+                const section = body.local('vec2', `${p}.xz`, '_q');
+                const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') }, section);
+                const d = body.local('vec2', `vec2(${distance}, abs(${p}.y) - ${n(options(1).halfHeight, '1.halfHeight')})`, '_d');
+                return `(min(max(${d}.x, ${d}.y), 0.0) + length(max(${d}, 0.0)))`;
+            }
+            case 'revolve': {
+                const section = body.local('vec2', `vec2(length(${p}.xz), ${p}.y)`, '_q');
+                return this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') }, section);
+            }
             case 'translate': {
                 const moved = body.local('vec3', `${p} - ${this.vec3(a[1], frame, body, site, '1')}`, '_p');
                 return this.emit(a[0] as ShapeNode, { p: moved, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
@@ -751,10 +763,22 @@ class ShapeCompiler {
             }
 
             // 2D shapes ------------------------------------------------------
+            case 'rect': {
+                const at = sectionPoint(q);
+                const rect = options(0);
+                const [halfX, halfY] = (rect.halfSize as unknown[]).map((value, index) => n(value, `0.halfSize.${index}`));
+                const rounding = rect.rounding === undefined ? null : body.once(n(rect.rounding, '0.rounding'));
+                const d = body.local('vec2', `abs(${at}) - vec2(${halfX}, ${halfY})${rounding ? ` + ${rounding}` : ''}`, '_d');
+                return `(min(max(${d}.x, ${d}.y), 0.0) + length(max(${d}, 0.0))${rounding ? ` - ${rounding}` : ''})`;
+            }
+            case 'polygon': {
+                const at = sectionPoint(q);
+                const points = options(0).points as unknown[][];
+                const corners = points.map((point, index) => `vec2(${point.map((value, axis) => n(value, `0.points.${index}.${axis}`)).join(', ')})`);
+                return `${this.ensurePolygon(points.length)}(${at}, vec2[${points.length}](${corners.join(', ')}))`;
+            }
             case 'polar': {
-                if (!q) {
-                    throw new Error('A 2D section can only be used inside sweep(...).');
-                }
+                sectionPoint(q);
                 const polar = options(0);
                 const harmonics = (polar.harmonics ?? []) as unknown[][];
                 const radius = n(polar.radius, '0.radius');
@@ -782,6 +806,32 @@ class ShapeCompiler {
         }
     }
 
+    /** The exact distance to a polygon of `count` corners: the nearest edge, negative inside by crossings. */
+    private ensurePolygon(count: number): string {
+        const existing = this.polygonNames.get(count);
+        if (existing) {
+            return existing;
+        }
+        const name = this.uniqueName(`c_polygon${count}`);
+        this.polygonNames.set(count, name);
+        this.output.push([
+            `float ${name}(vec2 _q, vec2 _v[${count}]) {`,
+            '    float _d = 1e20;',
+            '    float _s = 1.0;',
+            `    for (int _i = 0, _j = ${count - 1}; _i < ${count}; _j = _i, _i++) {`,
+            '        vec2 _e = _v[_j] - _v[_i];',
+            '        vec2 _w = _q - _v[_i];',
+            '        vec2 _b = _w - _e * clamp(dot(_w, _e) / max(dot(_e, _e), 1e-12), 0.0, 1.0);',
+            '        _d = min(_d, dot(_b, _b));',
+            '        bvec3 _c = bvec3(_q.y >= _v[_i].y, _q.y < _v[_j].y, _e.x * _w.y > _e.y * _w.x);',
+            '        if (all(_c) || !any(_c)) _s = -_s;',
+            '    }',
+            '    return _s * sqrt(_d);',
+            '}',
+        ].join('\n'));
+        return name;
+    }
+
     private ensureCurve(node: ShapeNode, curve: Record<string, unknown>, site: Site): string {
         const existing = this.curveNames.get(node);
         if (existing) {
@@ -796,6 +846,14 @@ class ShapeCompiler {
         this.output.push(buildCurveFunctionGlsl(name, tExpressions, valueExpressions, interpolation));
         return name;
     }
+}
+
+/** A section's own point, which the shape that carries it provides. */
+function sectionPoint(q: string | undefined): string {
+    if (!q) {
+        throw new Error('A 2D section can only be used inside sweep(...), extrude(...) or revolve(...).');
+    }
+    return q;
 }
 
 /** Whether a value reads the angle about its frame's axis (`world()` reads another frame). */

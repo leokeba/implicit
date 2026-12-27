@@ -119,7 +119,7 @@ export function addMenu(list: ShapeFeatureList, owner: string, add: AddAction): 
             ? { kind: 'add-option', object: add.target, expected: add.expected, name: add.name, code }
             : { kind: 'append-argument', call: add.target, expected: add.expected, code },
     });
-    if (typeof add.type === 'object' || add.type === 'string' || add.type === 'vec3' || add.type === 'points' || add.type === 'harmonics' || add.type === 'strings') {
+    if (typeof add.type === 'object' || add.type === 'string' || add.type === 'vec2' || add.type === 'vec3' || add.type === 'points' || add.type === 'harmonics' || add.type === 'strings') {
         return [{ group: 'Value', label: add.name, detail: add.template, action: write(add.template) }];
     }
     return choices(list, owner, add.type, add.template || numberTemplate(add.type), write);
@@ -293,6 +293,8 @@ function wrapBase(op: string, names: string[]): string {
         case 'clipY': return `${first}Clipped`;
         case 'subtract': return `${first}Cut`;
         case 'sweep': return 'swept';
+        case 'extrude': return `${first}Extruded`;
+        case 'revolve': return `${first}Revolved`;
         default: return 'joined';
     }
 }

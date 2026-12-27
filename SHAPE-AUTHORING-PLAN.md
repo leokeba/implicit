@@ -433,6 +433,13 @@ Added ahead of S6, from the core layer above. Each is a runtime builder, a compi
 
 Exit, as measured: a GPU parity check of `smoothUnion(rotate(box), repeatPolar(translate(capsule)))` against hand-written GLSL (rotation as explicit matrices) gave a maximum difference of 3.6e-7 both ways, which pins the rotation order and the polar sector. The lantern slices in vase mode (341 layers), and every number in the gallery maps to a literal the Shape tab edits.
 
+### Sections, extruded and revolved (done 2026-12-27)
+
+- **Sections:** `rect({ halfSize: [x, y], rounding? })` and `polygon({ points })`, both exact distances; points may be uniforms or fields. No `circle` (`polar` without harmonics is one), and a star or a superellipse is a `polygon` with computed points.
+- **`extrude(section, { halfHeight })`** caps exactly, where `clipY(sweep(section))` leaves the distance beyond an edge short. **`revolve(section)`** reads the section at (distance from the axis, height), so a polygon is a turned profile.
+- **Bounds:** 1 for all four when the section is exact and its numbers constant; a section's own turning bounds a `twist` around it.
+- **Checked** on the parity grid: an extruded rect and an extruded square polygon against `box`, a revolved rect against `roundCylinder`, a revolved polygon against `cone`, all within 2.4e-7. Twisted, swept, field-driven and harmonic cases measure below their analytic bounds (1.44 of 1.76, 2.19 of 2.73, 1.26 of 1.60, 1.57 of 1.60).
+
 ### Phase S6: analytic distance bounds (done 2026-12-15)
 
 - **`src/core/shape/bounds.ts`** evaluates L at the current values, in the configuration ladder (`resolveSceneConfiguration` returns it as `shapeBound`, with the derived slots it filled in). Each field carries a value range and gradient parts along ρ, y and θ (per radian) and a Cartesian part (world fields, noise); `|∇f| ≤ √(gr² + gy² + (ga/ρ)²) + gc`. The rules are in the file, one per node. Some cases have no bound, each with its reason:
@@ -639,7 +646,7 @@ The largest programs now have 25 to 28 named steps (`noise_tower_parts`, `shape_
   - A `study.ts` imports `implicit/shape` and passes a shape to `shapeBody()`; the geometry library on the core side compiles it, so optics still sees only GLSL and the import rule holds.
   - The bound comes from `evaluateShapeBound` over the body's box; the validation bodies that are primitives now use it.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
-- **More vocabulary, one design at a time:** still missing from the core layer are the 2D primitives with `extrude` and `revolve`, `plane`, `bend`, `repeatLinear`, `elongate` and `offset`.
+- **More vocabulary, one design at a time:** still missing from the core layer are `plane`, `bend`, `repeatLinear`, `elongate` and `offset`.
 - **A tighter twist bound** (done 2026-12-20). `bounds.ts` keeps a second bound per shape: its angular slope |∂d/∂θ| about the frame's y axis. That is 0 for a solid of revolution (bar its parameters' angular slopes), the surface's reach from the axis for an exact distance (a box, or a constant move or turn of a primitive), passed through frames that turn with the axis, and combined like L. A twist's stretch is the largest |(g_xz, g_y + k·∂d/∂θ)| with ∂d/∂θ at most both ρ|g_xz| and that slope, so a shape near the axis twists cheaply: a twisted 0.6 × 0.3 bar at 90° per unit, in a radius-1 box, went from 2.60 to 1.52 (measured 1.16); a capsule 0.6 off the axis from 2.60 to 2.48 (measured 1.59). `ribbed_lantern`'s ribs sit at the wall, where a twist really is as steep as ρ says, so it keeps 1.40 (measured 1.19). `noise_fold` scales by a field, so it has no analytic bound to tighten.
 
 ## Risks

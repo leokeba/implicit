@@ -383,6 +383,7 @@ class HandleContext {
                 return;
             }
             case 'sweep':
+            case 'extrude':
                 push('height', at('1.halfHeight'), 'halfHeight', options(1).halfHeight, ORIGIN, Y, 0);
                 return;
             case 'clipY':

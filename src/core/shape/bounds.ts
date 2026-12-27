@@ -237,6 +237,18 @@ class BoundPass {
             case 'sweep':
                 return this.sweep(node, context);
 
+            case 'extrude': {
+                // d = (d2, |y| − h) as a box's: outside both, (d2·∇d2 + w·∇w) / |(d2, w)|, a unit
+                // mix of two gradients at right angles; elsewhere the larger's own.
+                const section = this.section(a[0] as ShapeNode, context);
+                return Math.max(section.lipschitz, 1) + section.parameters + this.magnitude(field(options(1).halfHeight, '1.halfHeight'), null, node);
+            }
+            case 'revolve': {
+                // (x, y, z) → (ρ, y) moves no point faster than itself.
+                const section = this.section(a[0] as ShapeNode, context);
+                return section.lipschitz + section.parameters;
+            }
+
             case 'translate': {
                 const offset = (a[1] as unknown[]).map((value, index) => field(value, `1.${index}`));
                 const stretch = 1 + offset.reduce((sum, component) => sum + this.magnitude(component, null, node), 0);
@@ -413,6 +425,13 @@ class BoundPass {
                 // max(ρ − r, |y| − h): −∂r/∂θ, or −∂h/∂θ. Inside the eased radius the
                 // angular part is ρ/rMin of the radius's, so no larger.
                 return Math.max(turning(options(0).radius, '0.radius'), turning(options(0).halfHeight, '0.halfHeight'));
+            case 'extrude': {
+                // Turning about y turns the section, and moves nothing along y.
+                const section = this.section(a[0] as ShapeNode, context);
+                return section.turning + section.parameters * maxRho(context.box) + turning(options(1).halfHeight, '1.halfHeight');
+            }
+            case 'revolve':
+                return this.section(a[0] as ShapeNode, context).parameters * maxRho(context.box);
             case 'box': {
                 // An exact distance: its surface's reach from the axis, the corners' in xz.
                 const halfSize = (options(0).halfSize as unknown[]).map((value, index) => field(value, `0.halfSize.${index}`));
@@ -663,12 +682,36 @@ class BoundPass {
      * angular slope: outside, |∇| ≤ √(1 + (R′/R_min)²); inside, the |q| part
      * grows by (R − R_min)/R_min as for radial. |∂d/∂a| ≤ R′ on both sides
      * (inside, R′·|q|/R_min). The radius field adds (1 + Σ|A|)·|∇r|.
+     *
+     * `rect` and `polygon` are exact distances, so L is 1 and turning the
+     * section moves its outline, at most as far as its farthest corner
+     * reaches from the centre.
      */
     private section(node: ShapeNode, context: Context): { lipschitz: number; turning: number; parameters: number } {
+        const options = node.args[0] as Record<string, unknown>;
+        if (node.op === 'rect') {
+            const halfSize = (options.halfSize as unknown[]).map((value, index) => this.field(value, node, `0.halfSize.${index}`, context));
+            const rounding = options.rounding === undefined ? 0 : 2 * this.magnitude(this.field(options.rounding, node, '0.rounding', context), null, node);
+            return {
+                lipschitz: 1,
+                turning: Math.hypot(...halfSize.map(maxAbs)),
+                parameters: halfSize.reduce((sum, half) => sum + this.magnitude(half, null, node), rounding),
+            };
+        }
+        if (node.op === 'polygon') {
+            // A point of the outline moves no more than the corners it lies between.
+            const corners = (options.points as unknown[][]).map((point, index) => (
+                point.map((value, axis) => this.field(value, node, `0.points.${index}.${axis}`, context))
+            ));
+            return {
+                lipschitz: 1,
+                turning: Math.max(...corners.map((corner) => Math.hypot(...corner.map(maxAbs)))),
+                parameters: Math.max(...corners.map((corner) => corner.reduce((sum, value) => sum + this.magnitude(value, null, node), 0))),
+            };
+        }
         if (node.op !== 'polar') {
             throw this.noBound(node, `no bound for the section '${node.op}'`);
         }
-        const options = node.args[0] as Record<string, unknown>;
         const radius = this.field(options.radius, node, '0.radius', context);
         const harmonics = (options.harmonics ?? []) as unknown[][];
         let amplitudes = 0;
