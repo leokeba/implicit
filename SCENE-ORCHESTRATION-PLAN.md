@@ -8,7 +8,7 @@ Deviations from the plan as written:
 
 - Browser-draft storage was removed entirely (the plan's fallback position): filesystem via the dev server is the only write path; static builds are read-only on bundled sources.
 - Bare-number uniform/param specs mean "fixed value, no slider" rather than deriving a range.
-- The G-code header uses an Orca-style config block (`implicit_* = ...` lines) instead of free-form comments; git commit capture is still open (file content hashes are recorded).
+- The G-code header uses an Orca-style config block (`implicit_* = ...` lines) instead of free-form comments. It records file content hashes and, since 2026-12-27, the git commits of the app and the workspace (`implicit_commit = app <hash> modified`; only the app's in a static build).
 
 The rest of this document is the original design rationale.
 

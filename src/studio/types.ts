@@ -33,6 +33,15 @@ export interface SlicerBenchmarkSummary {
     bytes: number;
 }
 
+/** The git commit a set of sources is at, recorded in exported G-code. */
+export interface SourceRevision {
+    /** `app`: this repository (the slicer, the bundled files). `workspace`: the folder laid over it. */
+    source: 'app' | 'workspace';
+    commit: string;
+    /** The files differ from the commit. */
+    modified: boolean;
+}
+
 export type ShaderStatusMode = 'ready' | 'compiling' | 'ok' | 'error';
 
 /** Sparse session-only overrides applied on top of the file-derived configuration. */

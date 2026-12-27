@@ -103,6 +103,7 @@
         printerModels: () => printerModels,
         filamentProfiles: () => filamentProfiles,
         actionPending: () => $status.actionPending,
+        readSourceRevisions: () => editor.readSourceRevisions(),
     });
     const shape = createShapeSession({
         studio,

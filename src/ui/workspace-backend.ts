@@ -4,6 +4,7 @@ import type { PrinterModel } from '../core/printer-models';
 import type { SceneBundle } from '../core/shader-pipeline';
 import type { StudyBundle } from '../core/study-library';
 import type { OpticalMaterialFile } from '../optics/study/printed-material';
+import type { SourceRevision } from '../studio/types';
 
 export type WorkspaceBackendKind = 'dev-server' | 'local-folder' | 'bundled';
 
@@ -23,6 +24,11 @@ export interface WorkspaceContents {
     studies: StudyBundle[];
     /** Measured filaments for the studies, unparsed: a study that uses a broken one reports it. */
     opticalMaterials: OpticalMaterialFile[];
+}
+
+/** The commit a static build was made from. */
+export function readBuildRevisions(): SourceRevision[] {
+    return __IMPLICIT_BUILD_REVISION__ ? [__IMPLICIT_BUILD_REVISION__] : [];
 }
 
 /**
@@ -45,6 +51,8 @@ export interface WorkspaceBackend {
     readonly overlaysBundled: boolean;
     /** Null means "keep whatever is currently loaded" (bundled snapshots). */
     listContents(): Promise<WorkspaceContents | null>;
+    /** The commits the sources are at now, as far as the backend can tell. */
+    readRevisions(): Promise<SourceRevision[]>;
     saveSceneFile(sceneId: string, fileName: string, source: string): Promise<SceneBundle>;
     saveStudyFile(studyId: string, fileName: string, source: string): Promise<void>;
     /** Deletes a scene folder's scene files (and the folder, once empty). */
@@ -73,6 +81,7 @@ export const bundledWorkspaceBackend: WorkspaceBackend = {
     label: 'the bundled snapshot',
     overlaysBundled: false,
     listContents: async () => null,
+    readRevisions: async () => readBuildRevisions(),
     saveSceneFile: async () => {
         throw new Error('Bundled scenes are read-only.');
     },

@@ -61,6 +61,7 @@ import type {
     SceneRegistrySyncResult,
     SlicerBenchmarkSummary,
     SlicerSettingsUpdateResult,
+    SourceRevision,
     StudioSnapshot,
     PipelineStepView,
 } from './studio/types';
@@ -134,6 +135,8 @@ export class StudioController {
     private slotDrafts: Record<number, number> = {};
     /** Whether the viewport draws the pick variant (the Shape tab is open). */
     private shapePicking = false;
+    /** The sources' git commits, as last read; empty when they could not be. */
+    private sourceRevisions: SourceRevision[] = [];
     /** The active shape program's analytic bound at the resolved values. */
     private resolvedShapeBound: ShapeBound | null = null;
     /** The last measured bound, by scene and program structure; `values` says at which values. */
@@ -1044,6 +1047,13 @@ export class StudioController {
             `implicit_scene = ${sceneId}`,
         ];
 
+        if (this.sourceRevisions.length === 0) {
+            lines.push('implicit_commit = unknown');
+        }
+        for (const revision of this.sourceRevisions) {
+            lines.push(`implicit_commit = ${revision.source} ${revision.commit}${revision.modified ? ' modified' : ''}`);
+        }
+
         for (const fileName of Object.keys(files).sort()) {
             lines.push(`implicit_file = ${sceneId}/${fileName} fnv1a:${hashString(files[fileName] ?? '')}`);
         }
@@ -1076,6 +1086,11 @@ export class StudioController {
         lines.push(`implicit_params = ${JSON.stringify(this.resolvedParamValues)}`);
         lines.push('IMPLICIT_BLOCK_END');
         return lines;
+    }
+
+    /** The commits the app and the workspace are at, for the next export's header. */
+    public setSourceRevisions(revisions: SourceRevision[]): void {
+        this.sourceRevisions = revisions;
     }
 
     private describeOverrides(): string[] {

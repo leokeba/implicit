@@ -640,6 +640,9 @@ export function createEditorSession(deps: EditorSessionDeps) {
             return backend.writable;
         },
 
+        /** The commits the app's and the workspace's sources are at. */
+        readSourceRevisions: () => backend.readRevisions(),
+
         applyManifestEdit,
         savePictureCamera,
         saveSceneFile,

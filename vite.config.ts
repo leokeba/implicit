@@ -1,11 +1,14 @@
+import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 import { defineConfig, loadEnv, type Connect, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 const WORKSPACE_API = '/__implicit_api/workspace';
+const REVISIONS_API = '/__implicit_api/revisions';
 const SCENE_API_PREFIX = '/__implicit_api/scenes';
 const STUDY_API_PREFIX = '/__implicit_api/studies';
 const POSTPROCESS_API_PREFIX = '/__implicit_api/postprocess-scripts';
@@ -32,6 +35,23 @@ interface FolderApiBundle {
 interface WorkspaceApiFile {
   fileName: string;
   source: string;
+}
+
+interface SourceRevision {
+  source: 'app' | 'workspace';
+  commit: string;
+  modified: boolean;
+}
+
+/** The git commit a folder is at, and whether anything under it differs; null outside a repository. */
+async function readRevision(source: SourceRevision['source'], directory: string): Promise<SourceRevision | null> {
+  const git = async (...args: string[]) => (await promisify(execFile)('git', args, { cwd: directory })).stdout.trim();
+  try {
+    const [commit, status] = await Promise.all([git('rev-parse', 'HEAD'), git('status', '--porcelain', '--', '.')]);
+    return { source, commit, modified: status.length > 0 };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -100,10 +120,11 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
 
     const url = new URL(requestUrl, 'http://localhost');
     const isWorkspaceRequest = url.pathname === WORKSPACE_API;
+    const isRevisionsRequest = url.pathname === REVISIONS_API;
     const isSceneRequest = url.pathname.startsWith(`${SCENE_API_PREFIX}/`);
     const isStudyRequest = url.pathname.startsWith(`${STUDY_API_PREFIX}/`);
     const isPostprocessRequest = url.pathname.startsWith(`${POSTPROCESS_API_PREFIX}/`);
-    if (!isWorkspaceRequest && !isSceneRequest && !isStudyRequest && !isPostprocessRequest) {
+    if (!isWorkspaceRequest && !isRevisionsRequest && !isSceneRequest && !isStudyRequest && !isPostprocessRequest) {
       next();
       return;
     }
@@ -119,6 +140,15 @@ function createWorkspaceFilesApiMiddleware(workspace: WorkspaceRoot): Connect.Ne
           readFilesIn(opticalMaterialsDirectory, PRESET_FILE_PATTERN),
         ]);
         sendJson(res, 200, { label: workspace.label, overlaysBundled: workspace.overlaysBundled, scenes, postprocessScripts, printers, filaments, studies, opticalMaterials });
+        return;
+      }
+
+      if (isRevisionsRequest && req.method === 'GET') {
+        const revisions = await Promise.all([
+          readRevision('app', process.cwd()),
+          workspace.overlaysBundled ? readRevision('workspace', workspace.dir) : null,
+        ]);
+        sendJson(res, 200, { revisions: revisions.filter((revision) => revision !== null) });
         return;
       }
 
@@ -282,10 +312,14 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload));
 }
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(async ({ mode }) => ({
   // Subpath deployments (e.g. GitHub Pages) set BASE_PATH=/<repo>/ at build time.
   base: process.env.BASE_PATH || '/',
   plugins: [svelte(), createWorkspaceFilesApiPlugin(resolveWorkspaceRoot(mode))],
+  define: {
+    // What a static build was built from; the dev server is asked instead, since its sources move.
+    __IMPLICIT_BUILD_REVISION__: JSON.stringify(await readRevision('app', process.cwd())),
+  },
   optimizeDeps: {
     exclude: codeMirrorPackages,
   },

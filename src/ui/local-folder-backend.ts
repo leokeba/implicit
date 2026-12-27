@@ -21,6 +21,7 @@ import {
     SCENES_DIR_NAME,
     STUDIES_DIR_NAME,
     STUDY_FILE_PATTERN,
+    readBuildRevisions,
     type WorkspaceBackend,
     type WorkspaceContents,
 } from './workspace-backend';
@@ -270,6 +271,8 @@ async function createLocalFolderBackend(root: FileSystemDirectoryHandle): Promis
             }
         },
 
+        // The folder's own commit is not read: the API sees .git, but not whether files differ from it.
+        readRevisions: async () => readBuildRevisions(),
         async savePostprocessDocument(document: PostprocessScriptDocument) {
             if (!POSTPROCESS_FILE_PATTERN.test(document.fileName)) {
                 throw new Error(`Unsafe postprocess filename: ${document.fileName}`);

@@ -24,7 +24,7 @@ import type { FilamentProfile } from '../core/filament-profiles';
 import type { PrinterModel } from '../core/printer-models';
 import type { SceneBundle } from '../core/shader-pipeline';
 import type { StudioController } from '../studio-controller';
-import type { SceneConfigView, ToolpathPreviewView } from '../studio/types';
+import type { SceneConfigView, SourceRevision, ToolpathPreviewView } from '../studio/types';
 import {
     describeHandoffPathProblem,
     isBambuHandoffSupported,
@@ -63,6 +63,8 @@ export interface PrintSessionDeps {
     printerModels: () => PrinterModel[];
     filamentProfiles: () => FilamentProfile[];
     actionPending: () => boolean;
+    /** The commits of the sources, for the G-code header. */
+    readSourceRevisions: () => Promise<SourceRevision[]>;
 }
 
 // Each signature takes its inputs as arguments so a $derived over it tracks them.
@@ -176,7 +178,16 @@ export function createPrintSession(deps: PrintSessionDeps) {
         refreshToolpathPreview();
     }
 
+    /**
+     * Read at each build: commits and edits happen outside the app. Failing
+     * to read them must not stop a slice; the header then says "unknown".
+     */
+    async function refreshSourceRevisions(): Promise<void> {
+        studio.setSourceRevisions(await deps.readSourceRevisions().catch(() => []));
+    }
+
     async function buildFullArtifact(reportProgress: ProgressReporter): Promise<BuiltArtifact> {
+        await refreshSourceRevisions();
         const eta = new SliceEtaEstimator();
         return studio.buildVaseGcodeArtifact(sliceSignature, (update) => {
             const etaSeconds = eta.observe(update);
@@ -190,7 +201,7 @@ export function createPrintSession(deps: PrintSessionDeps) {
 
     async function buildUpdatedArtifact(reportProgress: ProgressReporter): Promise<BuiltArtifact> {
         reportProgress({ percent: 12, phaseLabel: 'Postprocess', detail: 'Applying updated postprocess pipeline...' });
-        await tick();
+        await Promise.all([tick(), refreshSourceRevisions()]);
         const built = await studio.buildVaseGcodeArtifactFromCachedBase(sliceSignature);
         reportProgress({ percent: 100, phaseLabel: 'Finalizing', detail: 'Updated G-code artifact is ready.' });
         return built;

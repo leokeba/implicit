@@ -3,9 +3,11 @@ import { buildScriptDocument, type PostprocessScriptDocument } from '../core/pos
 import { parsePrinterModelJson, type PrinterModel } from '../core/printer-models';
 import type { SceneBundle, SceneFiles } from '../core/shader-pipeline';
 import type { StudyBundle } from '../core/study-library';
+import type { SourceRevision } from '../studio/types';
 import type { WorkspaceBackend, WorkspaceContents } from './workspace-backend';
 
 const WORKSPACE_ENDPOINT = '/__implicit_api/workspace';
+const REVISIONS_ENDPOINT = '/__implicit_api/revisions';
 const SCENE_ENDPOINT = '/__implicit_api/scenes';
 const STUDY_ENDPOINT = '/__implicit_api/studies';
 const POSTPROCESS_ENDPOINT = '/__implicit_api/postprocess-scripts';
@@ -46,6 +48,7 @@ export async function probeDevServerBackend(): Promise<WorkspaceBackend | null> 
             const next = await fetchWorkspace();
             return next ? normalizeWorkspace(next) : null;
         },
+        readRevisions,
         saveSceneFile,
         saveStudyFile,
         removeScene,
@@ -68,6 +71,19 @@ async function fetchWorkspace(): Promise<WorkspaceApiResponse | null> {
     } catch {
         return null;
     }
+}
+
+async function readRevisions(): Promise<SourceRevision[]> {
+    const response = await fetch(REVISIONS_ENDPOINT, { cache: 'no-store' });
+    if (!response.ok) {
+        throw new Error(await readErrorPayload(response, 'Reading the git commits'));
+    }
+    const payload = (await response.json()) as { revisions?: unknown };
+    return (Array.isArray(payload.revisions) ? payload.revisions : []).flatMap((entry: Partial<Record<keyof SourceRevision, unknown>> | null): SourceRevision[] => (
+        entry && (entry.source === 'app' || entry.source === 'workspace') && typeof entry.commit === 'string'
+            ? [{ source: entry.source, commit: entry.commit, modified: entry.modified === true }]
+            : []
+    ));
 }
 
 function normalizeWorkspace(payload: WorkspaceApiResponse): WorkspaceContents {
