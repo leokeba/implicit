@@ -30,6 +30,8 @@ if (import.meta.env.DEV) {
         parity: (sceneA: string, sceneB: string, options?: ParityOptions) => studio.measureSceneParity(sceneA, sceneB, options),
         bound: (sceneId: string, options?: ParityOptions) => studio.measureSceneBound(sceneId, options),
         graph: (sceneId?: string) => studio.reportShapeGraphs(sceneId),
+        /** Checks the Sun workbench against published and exact answers. */
+        sun: async () => (await import('./sun/validate')).validateSun(),
     };
 }
 

@@ -20,3 +20,5 @@ export function readLayoutMode(windowWidth: number, windowHeight: number): Layou
     const portrait = windowHeight > windowWidth;
     return windowWidth <= NARROW_LAYOUT_MAX_WIDTH || portrait ? 'narrow' : 'medium';
 }
+
+export type Workbench = 'slice' | 'light' | 'sun';

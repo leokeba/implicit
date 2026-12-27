@@ -160,6 +160,53 @@ export function setManifestVariant(options: { source: string; fileName: string; 
     return { ok: true, source: appendProperty(source, sourceFile, variants, entry, variantsIndent, false) };
 }
 
+/**
+ * Writes one flat block of settings into the manifest, `name: { key: value }`.
+ * A block that is there keeps its layout: number and string literals are
+ * replaced in place and missing keys added; without one it goes at the end.
+ */
+export function setManifestBlock(options: { source: string; fileName: string; name: string; values: Record<string, number | string | boolean> }): SourceEditResult {
+    const { fileName, name, values } = options;
+    let { source } = options;
+    for (const [key, value] of Object.entries(values)) {
+        const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS);
+        const manifest = findDefineSceneObject(sourceFile);
+        if (!manifest.ok) {
+            return { ok: false, reason: `${fileName}: ${manifest.reason}` };
+        }
+        const block = readObjectProperty(manifest.node, name);
+        const entry = `${formatPropertyKey(key)}: ${typeof value === 'number' ? formatNumberLiteral(value, '') : formatScalarLiteral(value)}`;
+        if (!block) {
+            if (manifest.node.properties.some((property) => property.name && ts.isIdentifier(property.name) && property.name.text === name)) {
+                return { ok: false, reason: `${fileName}: '${name}' is not written inline, so it cannot be edited from the UI.` };
+            }
+            const indent = readLineIndent(source, manifest.node.getEnd() - 1);
+            source = appendProperty(source, sourceFile, manifest.node, `${name}: {\n${indent}${INDENT}${INDENT}${entry},\n${indent}${INDENT}}`, indent, true);
+            continue;
+        }
+        if (!ts.isObjectLiteralExpression(block)) {
+            return { ok: false, reason: `${fileName}: '${name}' is not written inline, so it cannot be edited from the UI.` };
+        }
+        const existing = readObjectProperty(block, key);
+        if (!existing) {
+            source = appendProperty(source, sourceFile, block, entry, readLineIndent(source, block.getStart(sourceFile)), false);
+            continue;
+        }
+        const span = { start: existing.getStart(sourceFile), end: existing.getEnd() };
+        const previous = source.slice(span.start, span.end);
+        if (typeof value === 'number' && isNumberLiteral(existing)) {
+            if (Number(previous.replace(/_/g, '')) !== value) {
+                source = replaceSpan(source, span, formatNumberLiteral(value, ''));
+            }
+        } else if (typeof value !== 'number' && (ts.isStringLiteral(existing) || existing.kind === ts.SyntaxKind.TrueKeyword || existing.kind === ts.SyntaxKind.FalseKeyword)) {
+            source = replaceSpan(source, span, formatScalarLiteral(value));
+        } else {
+            return { ok: false, reason: `${fileName}: '${name}.${key}' is not a plain value, so it cannot be edited from the UI.` };
+        }
+    }
+    return { ok: true, source };
+}
+
 const INDENT = '    ';
 
 function formatVariant(blocks: VariantBlocks, indent: string): string {

@@ -14,6 +14,25 @@ export interface CameraBasis {
     up: CameraVec3;
 }
 
+/** Where reset goes and how far the orbit reaches, while another workbench shows the scene. */
+export interface CameraHome {
+    yaw: number;
+    pitch: number;
+    distance: number;
+    target: CameraVec3;
+    minDistance: number;
+    maxDistance: number;
+}
+
+const MODEL_HOME: CameraHome = {
+    yaw: 0.45,
+    pitch: 0.25,
+    distance: 3,
+    target: { x: 0, y: 0, z: 0 },
+    minDistance: 1,
+    maxDistance: 16,
+};
+
 interface StoredCameraState {
     yaw: number;
     pitch: number;
@@ -42,6 +61,9 @@ export class CameraController {
     private activePointers = new Map<number, { x: number; y: number }>();
     private pinchDistance: number | null = null;
     private detachHandlers: (() => void) | null = null;
+    private home = MODEL_HOME;
+    /** The model's own orbit, while a home of another workbench is set. */
+    private modelOrbit: StoredCameraState | null = null;
 
     constructor(
         private readonly getViewportParams: () => ViewportParams,
@@ -85,13 +107,55 @@ export class CameraController {
     }
 
     public reset(): void {
-        this.orbitYaw = 0.45;
-        this.orbitPitch = 0.25;
-        this.orbitDistance = 3.0;
-        this.targetX = 0.0;
-        this.targetY = 0.0;
-        this.targetZ = 0.0;
+        this.applyOrbit({
+            yaw: this.home.yaw,
+            pitch: this.home.pitch,
+            distance: this.home.distance,
+            targetX: this.home.target.x,
+            targetY: this.home.target.y,
+            targetZ: this.home.target.z,
+        });
+    }
+
+    /** Goes to another workbench's home; null returns to the model's orbit as it was left. */
+    public setHome(home: CameraHome | null): void {
+        if (home) {
+            this.modelOrbit ??= this.orbitState();
+            this.home = home;
+            this.reset();
+            return;
+        }
+        this.home = MODEL_HOME;
+        if (this.modelOrbit) {
+            const orbit = this.modelOrbit;
+            this.modelOrbit = null;
+            this.applyOrbit(orbit);
+        }
+    }
+
+    private orbitState(): StoredCameraState {
+        return {
+            yaw: this.orbitYaw,
+            pitch: this.orbitPitch,
+            distance: this.orbitDistance,
+            targetX: this.targetX,
+            targetY: this.targetY,
+            targetZ: this.targetZ,
+        };
+    }
+
+    private applyOrbit(orbit: StoredCameraState): void {
+        this.orbitYaw = orbit.yaw;
+        this.orbitPitch = orbit.pitch;
+        this.orbitDistance = orbit.distance;
+        this.targetX = orbit.targetX;
+        this.targetY = orbit.targetY;
+        this.targetZ = orbit.targetZ;
         this.storeCameraState();
+    }
+
+    private clampDistance(distance: number): number {
+        return Math.max(this.home.minDistance, Math.min(this.home.maxDistance, distance));
     }
 
     public detach(): void {
@@ -173,7 +237,7 @@ export class CameraController {
                 const distance = this.currentPinchDistance();
                 if (this.pinchDistance !== null && distance > 0 && this.pinchDistance > 0) {
                     this.orbitDistance *= this.pinchDistance / distance;
-                    this.orbitDistance = Math.max(1.0, Math.min(16.0, this.orbitDistance));
+                    this.orbitDistance = this.clampDistance(this.orbitDistance);
                     this.storeCameraState();
                 }
                 this.pinchDistance = distance;
@@ -202,7 +266,7 @@ export class CameraController {
 
             if (this.pointerMode === 'dolly') {
                 this.orbitDistance *= Math.exp(dy * viewportParams.dollySensitivity);
-                this.orbitDistance = Math.max(1.0, Math.min(16.0, this.orbitDistance));
+                this.orbitDistance = this.clampDistance(this.orbitDistance);
                 this.storeCameraState();
                 return;
             }
@@ -218,7 +282,7 @@ export class CameraController {
         const onWheel = (event: WheelEvent): void => {
             event.preventDefault();
             this.orbitDistance *= Math.exp(event.deltaY * this.getViewportParams().zoomSensitivity);
-            this.orbitDistance = Math.max(1.0, Math.min(16.0, this.orbitDistance));
+            this.orbitDistance = this.clampDistance(this.orbitDistance);
             this.storeCameraState();
         };
 
@@ -308,17 +372,7 @@ export class CameraController {
     private storeCameraState(): void {
         this.onChanged();
         try {
-            sessionStorage.setItem(
-                CAMERA_STATE_STORAGE_KEY,
-                JSON.stringify({
-                    yaw: this.orbitYaw,
-                    pitch: this.orbitPitch,
-                    distance: this.orbitDistance,
-                    targetX: this.targetX,
-                    targetY: this.targetY,
-                    targetZ: this.targetZ,
-                })
-            );
+            sessionStorage.setItem(CAMERA_STATE_STORAGE_KEY, JSON.stringify(this.modelOrbit ?? this.orbitState()));
         } catch {
             // Ignore storage errors (private mode/storage restrictions).
         }

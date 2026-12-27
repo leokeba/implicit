@@ -11,7 +11,7 @@ import { bindSceneControls, buildSceneControlValueMap } from './control-options'
 import { abandonProgram, createProgram, finishProgram, isProgramReady, startProgram } from './gl/program';
 import { packStepBands, stepBandRange, type StepBands } from './gl/step-bands';
 import { UniformBinder } from './gl/uniforms';
-import { CameraController } from './renderer/camera-controller';
+import { CameraController, type CameraHome } from './renderer/camera-controller';
 import { ThemeClearColorSync } from './renderer/theme-clear-color';
 import type {
     AnimationParams,
@@ -563,6 +563,11 @@ class Renderer {
             viewportWidth: this.canvas.width,
             viewportHeight: this.canvas.height,
         };
+    }
+
+    /** Another workbench's view of the scene; null gives the model's back. */
+    public setCameraHome(home: CameraHome | null): void {
+        this.camera.setHome(home);
     }
 
     public resetCameraView(): void {

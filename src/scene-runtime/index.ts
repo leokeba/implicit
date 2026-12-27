@@ -12,6 +12,7 @@ import {
 } from '../core/curves';
 import type { SceneFieldDefinition, SceneFieldType } from '../core/shaders/types';
 import { isField, isShape, type Field } from '../shape-runtime';
+import { normalizeSite } from '../sun/site';
 import type {
     CurveSpec,
     CurveSpecInput,
@@ -39,6 +40,7 @@ export type {
 } from '../core/toolpath-postprocess';
 export type { ToolpathSurface, ToolpathSurfaceSample } from '../core/slicer/surface';
 export type { CurveInterpolation, CurvePoint } from '../core/curves';
+export type { SkyKind, SunSite, SunSiteInput } from '../sun/site';
 export type {
     CurveSpec,
     CurveSpecInput,
@@ -115,6 +117,7 @@ export function defineScene(input: SceneManifestInput): SceneManifest {
         curves,
         ...normalizeSlicerConfig(input.slicer),
         variants,
+        site: input.site === undefined ? null : normalizeSite(input.site),
         preprocess: input.preprocess ?? null,
         postprocess: normalizePostprocessSteps(input.postprocess),
         export: { ...(input.export ?? {}) },

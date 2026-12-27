@@ -3,6 +3,7 @@
     import type { FilamentProfile } from '../core/filament-profiles';
     import type { PrinterModel } from '../core/printer-models';
     import type { SceneOption } from '../core/shader-pipeline';
+    import type { Workbench } from '../app/layout-mode';
 
     export let sceneOptions: SceneOption[];
     export let sceneId: string;
@@ -28,9 +29,9 @@
     export let onGenerateVaseGcode: () => void | Promise<void>;
     export let onDownloadGeneratedGcode: () => void | Promise<void>;
     export let onSendVaseGcodeToPrinter: () => void | Promise<void>;
-    /** Slice makes G-code; Light traces the same scene with light sources. */
-    export let workbench: 'slice' | 'light';
-    export let onSelectWorkbench: (workbench: 'slice' | 'light') => void;
+    /** Slice makes G-code; Light traces the same scene with light sources; Sun stands it outdoors at real size. */
+    export let workbench: Workbench;
+    export let onSelectWorkbench: (workbench: Workbench) => void;
 </script>
 
 <header class="app-topbar">
@@ -42,6 +43,7 @@
     <div class="segmented topbar-workbench" role="group" aria-label="Workbench">
         <button type="button" aria-pressed={workbench === 'slice'} on:click={() => onSelectWorkbench('slice')}>Slice</button>
         <button type="button" aria-pressed={workbench === 'light'} on:click={() => onSelectWorkbench('light')}>Light</button>
+        <button type="button" aria-pressed={workbench === 'sun'} on:click={() => onSelectWorkbench('sun')}>Sun</button>
     </div>
 
     <div class="topbar-selectors" aria-label="Workspace selectors">

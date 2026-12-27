@@ -23,6 +23,7 @@ import type { SceneVariant } from './scene-runtime';
 import { SceneBoundMeter } from './core/scene-bound';
 import { SceneGeometryFeed, SceneGeometryLibrary, type SceneGeometryForm } from './core/scene-geometry';
 import type { GeometryFeed, GeometryLibrary } from './optics/geometry/contract';
+import type { CameraHome } from './core/renderer/camera-controller';
 import type { CameraState } from './core/renderer/types';
 import {
     getActiveSceneFiles,
@@ -245,6 +246,7 @@ export class StudioController {
             overrideCount: this.countOverrides(),
             printerOverridden: this.overrides.printerId !== null,
             filamentOverridden: this.overrides.filamentId !== null,
+            site: getActiveSceneManifest().site,
             manifestError: getActiveSceneManifestError(),
             preprocessError: this.preprocessError,
             preprocessUniformKeys: [...this.preprocessUniformKeys],
@@ -263,7 +265,12 @@ export class StudioController {
         };
     }
 
-    /** The active scene, followed live, as geometry for the light workbench. */
+    /** Where the viewport camera starts and resets to while another workbench is open; null for the model's own. */
+    public setCameraHome(home: CameraHome | null): void {
+        this.renderer.setCameraHome(home);
+    }
+
+    /** The active scene, followed live, as geometry for the light and sun workbenches. */
     public getSceneGeometryFeed(form: SceneGeometryForm): GeometryFeed {
         return this.sceneGeometry.forForm(form);
     }

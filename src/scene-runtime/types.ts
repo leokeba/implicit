@@ -3,6 +3,7 @@ import type { CurveInterpolation, CurvePoint } from '../core/curves';
 import type { SceneFieldDefinition, SceneFieldType } from '../core/shaders/types';
 import type { VaseSlicerSettings } from '../core/slicer';
 import type { Field, Shape } from '../shape-runtime';
+import type { SunSite, SunSiteInput } from '../sun/site';
 import type {
     ToolpathPostprocessContext,
     ToolpathPostprocessMutablePoint,
@@ -139,6 +140,8 @@ export interface SceneManifestInput {
     slicer?: SceneSlicerConfigInput;
     /** Named configurations, picked beside the scene in the top bar; the key is the name shown. */
     variants?: Record<string, SceneVariantInput>;
+    /** Where the scene stands as a real structure, and when: what the Sun workbench opens with. */
+    site?: SunSiteInput;
     preprocess?: PreprocessFn;
     postprocess?: PostprocessStepInput[];
     export?: SceneExportConfig;
@@ -198,6 +201,7 @@ export interface SceneManifest {
     printer: string | null;
     filament: string | null;
     variants: SceneVariant[];
+    site: SunSite | null;
     preprocess: PreprocessFn | null;
     postprocess: NormalizedPostprocessStep[];
     export: SceneExportConfig;

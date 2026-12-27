@@ -13,6 +13,7 @@
     import ViewportPanel from './components/ViewportPanel.svelte';
     import ShapeGraph from './components/shape-graph/ShapeGraph.svelte';
     import type { LightSession } from './optics/light-session';
+    import type { SunSession } from './sun/sun-session';
     import { type StudioController } from './studio-controller';
     import type { SceneOverrides, SlicerSettingsUpdateResult } from './studio/types';
     import {
@@ -22,7 +23,7 @@
         type InspectorSchemaState,
         type NumericSlicerKey,
     } from './ui/inspector-schema';
-    import { planCommitToSource, planCurveEdit, planVariantEdit, type CommitToSourceScope } from './app/commit-to-source';
+    import { planCommitToSource, planCurveEdit, planSiteEdit, planVariantEdit, type CommitToSourceScope } from './app/commit-to-source';
     import { createEditorSession } from './app/editor-session.svelte';
     import { createNameDialog } from './app/name-dialog.svelte';
     import { createPrintSession } from './app/print-session.svelte';
@@ -30,7 +31,7 @@
     import { createStatusModel } from './ui/status-model';
     import { createWorkspaceStore } from './ui/workspace-store';
     import { createLayoutResizeController } from './app/layout-resize';
-    import { readLayoutMode, type LayoutMode } from './app/layout-mode';
+    import { readLayoutMode, type LayoutMode, type Workbench } from './app/layout-mode';
     import {
         persistRuntimeSnapshot,
         readRuntimeSnapshot,
@@ -73,10 +74,13 @@
     let viewerFullscreen = $state(false);
     // The light workbench is lazy-loaded and owns a tracer session only
     // while it is open; the scene inspector stays reachable beside it.
-    let workbench = $state<'slice' | 'light'>('slice');
-    let lightPane = $state<'light' | 'scene'>('light');
+    let workbench = $state<Workbench>('slice');
+    /** What the side panel shows in Light and Sun: their own panel, or the scene's inspector. */
+    let workbenchPane = $state<'own' | 'scene'>('own');
     let lightMode = $state<typeof import('./components/optics/light-mode') | null>(null);
     let lightSession = $state<LightSession | null>(null);
+    let sunMode = $state<typeof import('./components/sun/sun-mode') | null>(null);
+    let sunSession = $state<SunSession | null>(null);
     // Light studies (studies/<id>/study.ts), kept in sync with the workspace
     // even while Light is closed so opening it needs no extra fetch.
     const studyLibrary = new StudyLibrary();
@@ -135,7 +139,7 @@
     // place (GLSL scenes have no variant), so switching back costs no extra compile.
     const shapePanelOpen = $derived(graphShowing || ($workspace.activeTab === 'shape'
         && showSidePanel
-        && (workbench === 'light' ? lightPane === 'scene' : layoutMode === 'wide' || dockPane === 'inspector')));
+        && (workbench !== 'slice' ? workbenchPane === 'scene' : layoutMode === 'wide' || dockPane === 'inspector')));
 
     // One reactive prop bag for the editor panel so the side-dock and
     // bottom-dock placements cannot drift apart. The shared side panel closes
@@ -577,42 +581,76 @@
         };
     });
 
-    async function selectWorkbench(next: 'slice' | 'light'): Promise<void> {
+    async function selectWorkbench(next: Workbench): Promise<void> {
         if (next === workbench) {
             return;
         }
+        lightSession?.dispose();
+        lightSession = null;
+        sunSession?.dispose();
+        sunSession = null;
         workbench = next;
         if (next === 'slice') {
-            lightSession?.dispose();
-            lightSession = null;
             return;
         }
         try {
-            lightMode ??= await import('./components/optics/light-mode');
+            if (next === 'light') {
+                lightMode ??= await import('./components/optics/light-mode');
+            } else {
+                sunMode ??= await import('./components/sun/sun-mode');
+            }
         } catch (error) {
-            status.setWorkspaceStatus(`Light workbench failed to load: ${error instanceof Error ? error.message : String(error)}`);
+            status.setWorkspaceStatus(`The ${next === 'light' ? 'Light' : 'Sun'} workbench failed to load: ${error instanceof Error ? error.message : String(error)}`);
             workbench = 'slice';
             return;
         }
-        if (workbench !== 'light' || lightSession) {
+        // Wait for the side panel to show the workbench's pane before starting.
+        workbenchPane = 'own';
+        await tick();
+        if (workbench !== next || lightSession || sunSession) {
             return;
         }
-        // Wait for the side panel to show the light pane before starting.
-        lightPane = 'light';
-        await tick();
-        const session = new lightMode.LightSession({
-            studies: studyLibrary,
-            geometryFeed: (form) => studio.getSceneGeometryFeed(form),
-            geometryLibrary: studio.getSceneGeometryLibrary(),
-            camera: () => studio.getCameraState(),
-            viewportElement: () => document.getElementById('preview'),
-        });
-        lightSession = session;
-        session.start();
+        if (next === 'light' && lightMode) {
+            lightSession = new lightMode.LightSession({
+                studies: studyLibrary,
+                geometryFeed: (form) => studio.getSceneGeometryFeed(form),
+                geometryLibrary: studio.getSceneGeometryLibrary(),
+                camera: () => studio.getCameraState(),
+                viewportElement: () => document.getElementById('preview'),
+            });
+            lightSession.start();
+        } else if (sunMode) {
+            sunSession = new sunMode.SunSession({
+                geometryFeed: (form) => studio.getSceneGeometryFeed(form),
+                camera: () => studio.getCameraState(),
+                setCameraHome: (home) => studio.setCameraHome(home),
+                viewportElement: () => document.getElementById('preview'),
+            });
+            sunSession.setSceneSite(sceneId, config.site);
+            sunSession.start();
+        }
+    }
+
+    $effect(() => {
+        sunSession?.setSceneSite(sceneId, config.site);
+    });
+
+    /** Writes the Sun workbench's place, size and moment into scene.ts. */
+    async function saveSite(): Promise<void> {
+        if (!sunSession) {
+            return;
+        }
+        const planned = planSiteEdit(editor.activeSceneBundle, sunSession.currentSite());
+        if (!planned.ok) {
+            status.setWorkspaceStatus(planned.reason);
+            return;
+        }
+        await editor.applyManifestEdit(planned.plan, () => {});
     }
 
     onDestroy(() => {
         lightSession?.dispose();
+        sunSession?.dispose();
         layoutResize.cleanup();
         editor.dispose();
         print.dispose();
@@ -685,6 +723,7 @@
         <ViewportPanel
             {layoutMode}
             {viewMode}
+            showViewModes={workbench !== 'sun'}
             onCommitViewMode={commitViewMode}
             inspectorCollapsed={$workspace.inspectorCollapsed}
             editorVisible={$workspace.editorVisible}
@@ -701,11 +740,14 @@
             onToolpathLayerRange={print.setToolpathLayerRange}
             onToggleToolpathTravels={(visible) => studio.setToolpathTravelsVisible(visible)}
             onToggleToolpathAutoScale={print.setToolpathAutoScale}
-            shapeHandles={lightSession && $lightSession?.pictureOpen ? null : shape.handleProps}
+            shapeHandles={sunSession || (lightSession && $lightSession?.pictureOpen) ? null : shape.handleProps}
         >
             {#if workbench === 'light' && lightMode && lightSession}
                 {@const PictureView = lightMode.PictureView}
                 <PictureView session={lightSession} saveCamera={editor.writable ? editor.savePictureCamera : null} />
+            {:else if workbench === 'sun' && sunMode && sunSession}
+                {@const SunTimeline = sunMode.SunTimeline}
+                <SunTimeline session={sunSession} />
             {/if}
         </ViewportPanel>
 
@@ -722,20 +764,23 @@
             {/if}
 
             <div class="side-panel">
-                {#if workbench === 'light'}
+                {#if workbench !== 'slice'}
                     <div class="side-panel-switch">
                         <div class="segmented" role="group" aria-label="Side panel content">
-                            <button type="button" aria-pressed={lightPane === 'light'} onclick={() => { lightPane = 'light'; }}>Light</button>
-                            <button type="button" aria-pressed={lightPane === 'scene'} onclick={() => { lightPane = 'scene'; }}>Scene</button>
+                            <button type="button" aria-pressed={workbenchPane === 'own'} onclick={() => { workbenchPane = 'own'; }}>{workbench === 'light' ? 'Light' : 'Sun'}</button>
+                            <button type="button" aria-pressed={workbenchPane === 'scene'} onclick={() => { workbenchPane = 'scene'; }}>Scene</button>
                         </div>
                     </div>
-                    {#if lightPane === 'scene'}
+                    {#if workbenchPane === 'scene'}
                         <InspectorPanel activeTab={$workspace.activeTab} state={inspectorState} handlers={inspectorHandlers} onSelectTab={selectTab} shapeState={shape.panelState} shapeHandlers={shape.handlers} />
                     {:else if lightMode && lightSession}
                         {@const LightPanel = lightMode.LightPanel}
                         <LightPanel session={lightSession} />
+                    {:else if sunMode && sunSession}
+                        {@const SunPanel = sunMode.SunPanel}
+                        <SunPanel session={sunSession} {saveSite} />
                     {:else}
-                        <p class="group-caption">Loading the light workbench…</p>
+                        <p class="group-caption">Loading the workbench…</p>
                     {/if}
                 {:else}
                     {#if layoutMode !== 'wide'}

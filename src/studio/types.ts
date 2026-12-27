@@ -8,7 +8,7 @@ import type { AnimationParams, RaymarchParams, ViewportParams } from '../core/re
 import type { SceneControlDefinition, SceneOption } from '../core/shader-pipeline';
 import type { VaseSlicerSettings } from '../core/slicer';
 import type { ToolpathChannelSummary } from '../core/toolpath-preview/types';
-import type { ScalarControlSpec, SceneVariant } from '../scene-runtime';
+import type { ScalarControlSpec, SceneVariant, SunSite } from '../scene-runtime';
 
 /**
  * View/result contracts between the studio controller and the UI layer.
@@ -85,6 +85,8 @@ export interface SceneConfigView {
     overrideCount: number;
     printerOverridden: boolean;
     filamentOverridden: boolean;
+    /** The manifest's place under the sun (Sun workbench); null without one. */
+    site: SunSite | null;
     manifestError: string | null;
     preprocessError: string | null;
     /** Uniforms preprocess() sets: their manifest default never shows, so it cannot be committed to. */

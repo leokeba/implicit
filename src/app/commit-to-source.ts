@@ -1,13 +1,13 @@
 import { SCENE_ENTRY_FILES } from '../core/scene-manifest';
 import { SCENE_GLSL_FILE, type SceneBundle } from '../core/shader-pipeline';
 import type { CurvePoint } from '../core/curves';
-import { setManifestCurvePoints, setManifestScalarDefault, setManifestVariant, setNumberLiteral, setPointsArray } from '../core/source-edit';
+import { setManifestBlock, setManifestCurvePoints, setManifestScalarDefault, setManifestVariant, setNumberLiteral, setPointsArray } from '../core/source-edit';
 import type { ShapeCurveStep } from '../core/shape/handles';
 import type { ShapeFeatureList } from '../core/shape/features';
 import { applyShapeEdit, type ShapeEdit } from '../core/shape/structure-edit';
 import type { SourceSpan } from '../core/shape/steps';
 import type { SceneConfigView } from '../studio/types';
-import type { SceneVariant } from '../scene-runtime';
+import type { SceneVariant, SunSite } from '../scene-runtime';
 
 export type CommitToSourceScope = 'uniform' | 'param';
 
@@ -113,6 +113,19 @@ export function planVariantEdit(
     return edit.ok
         ? { ok: true, plan: { sceneId: bundle.id, fileName, source: edit.source, summary: `Variant '${variant.name}'` } }
         : edit;
+}
+
+/** Plans writing the Sun workbench's settings into the manifest's `site` block. */
+export function planSiteEdit(bundle: SceneBundle | null, site: SunSite): { ok: true; plan: CommitToSourcePlan } | { ok: false; reason: string } {
+    if (!bundle) {
+        return { ok: false, reason: 'No scene is active.' };
+    }
+    const fileName = SCENE_ENTRY_FILES.find((name) => typeof bundle.files[name] === 'string');
+    if (!fileName) {
+        return { ok: false, reason: `${bundle.id} has no scene.ts to write its site into.` };
+    }
+    const edit = setManifestBlock({ source: bundle.files[fileName] ?? '', fileName, name: 'site', values: { ...site } });
+    return edit.ok ? { ok: true, plan: { sceneId: bundle.id, fileName, source: edit.source, summary: 'The site' } } : edit;
 }
 
 /**

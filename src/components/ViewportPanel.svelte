@@ -9,6 +9,8 @@
 
     export let layoutMode: LayoutMode;
     export let viewMode: number;
+    /** Off while another workbench draws its own picture over the model's. */
+    export let showViewModes: boolean;
     export let onCommitViewMode: (viewMode: number) => void;
     export let inspectorCollapsed: boolean;
     export let editorVisible: boolean;
@@ -36,18 +38,20 @@
     <section class="viewport-stage" aria-label="Viewport workspace">
         <div class="viewport-toolbar">
             <div class="viewport-toolbar-group">
-                <select
-                    id="viewport-view-mode"
-                    name="view"
-                    class="viewport-select"
-                    aria-label="View mode"
-                    value={String(viewMode)}
-                    on:change={(event) => onCommitViewMode(Number((event.currentTarget as HTMLSelectElement).value))}
-                >
-                    {#each VIEW_MODE_OPTIONS as option}
-                        <option value={option.value}>{option.label}</option>
-                    {/each}
-                </select>
+                {#if showViewModes}
+                    <select
+                        id="viewport-view-mode"
+                        name="view"
+                        class="viewport-select"
+                        aria-label="View mode"
+                        value={String(viewMode)}
+                        on:change={(event) => onCommitViewMode(Number((event.currentTarget as HTMLSelectElement).value))}
+                    >
+                        {#each VIEW_MODE_OPTIONS as option}
+                            <option value={option.value}>{option.label}</option>
+                        {/each}
+                    </select>
+                {/if}
                 <button class="icon-button" type="button" aria-label="Reset view (F)" title="Reset view (F)" on:click={onResetView}>
                     <Icon name="reset-view" />
                 </button>
