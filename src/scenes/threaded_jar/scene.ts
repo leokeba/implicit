@@ -11,6 +11,8 @@ import { add, height01, mix, mul, radial, smoothstep, sub, thread, uniform } fro
 //   into the model's units: the model scale, the thread pitch uniform and
 //   the slicing box. Uniforms keep their sliders for exploring; params are
 //   what a print is specified by.
+// - `variants` names the sizes that get printed. Pick one beside the scene
+//   in the top bar, or slice them all from the Output tab.
 
 const halfHeight = 1;
 
@@ -41,6 +43,15 @@ export default defineScene({
 
     slicer: {
         layerHeight: 0.2,
+    },
+
+    variants: {
+        'Spice jar': {
+            params: { heightMm: 60, pitchMm: 3 },
+        },
+        'Tall jar': {
+            params: { heightMm: 140, pitchMm: 4 },
+        },
     },
 
     preprocess({ params }) {

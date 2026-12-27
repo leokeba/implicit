@@ -35,6 +35,8 @@ export function setManifestScalarDefault(options: {
     fileName: string;
     scope: ManifestScalarScope;
     key: string;
+    /** Write into this variant's value instead of the default. */
+    variant?: string;
     value: number;
     /** The control's step; sets how many decimals the literal gets. */
     step?: number;
@@ -45,6 +47,10 @@ export function setManifestScalarDefault(options: {
     }
 
     const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS);
+
+    if (options.variant !== undefined) {
+        return setVariantScalar({ ...options, sourceFile, variant: options.variant });
+    }
 
     // A shape program declares its uniforms as `const key = uniform({ default: ... })` steps.
     const step = scope === 'uniforms' ? findUniformStepSpec(sourceFile, key) : null;
@@ -86,6 +92,108 @@ export function setManifestScalarDefault(options: {
     const span = { start: literal.getStart(sourceFile), end: literal.getEnd() };
     const previous = source.slice(span.start, span.end);
     return { ok: true, source: replaceSpan(source, span, formatNumberLiteral(value, previous, options.step)) };
+}
+
+function setVariantScalar(options: {
+    source: string;
+    sourceFile: ts.SourceFile;
+    fileName: string;
+    variant: string;
+    scope: ManifestScalarScope;
+    key: string;
+    value: number;
+    step?: number;
+}): SourceEditResult {
+    const { source, sourceFile, fileName, variant, scope, key, value } = options;
+    const manifest = findDefineSceneObject(sourceFile);
+    if (!manifest.ok) {
+        return { ok: false, reason: `${fileName}: ${manifest.reason}` };
+    }
+    let node: ts.Expression | null = manifest.node;
+    for (const name of ['variants', variant, scope, key]) {
+        node = node && ts.isObjectLiteralExpression(node) ? readObjectProperty(node, name) : null;
+    }
+    if (!node || !isNumberLiteral(node)) {
+        return { ok: false, reason: `${fileName}: '${key}' of variant '${variant}' is not a number literal, so it cannot be edited from the UI.` };
+    }
+    const span = { start: node.getStart(sourceFile), end: node.getEnd() };
+    return { ok: true, source: replaceSpan(source, span, formatNumberLiteral(value, source.slice(span.start, span.end), options.step)) };
+}
+
+/** A variant's blocks, as they are written: `{ params: { heightMm: 60 } }`. */
+export type VariantBlocks = Record<string, Record<string, number | string | boolean>>;
+
+/**
+ * Writes one entry of the manifest's `variants` block, replacing the entry
+ * of that name or adding it at the end, with the block itself if there is
+ * none. The rest of the file keeps its text.
+ */
+export function setManifestVariant(options: { source: string; fileName: string; name: string; blocks: VariantBlocks }): SourceEditResult {
+    const { source, fileName, name, blocks } = options;
+    const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS);
+    const manifest = findDefineSceneObject(sourceFile);
+    if (!manifest.ok) {
+        return { ok: false, reason: `${fileName}: ${manifest.reason}` };
+    }
+
+    const baseIndent = readLineIndent(source, manifest.node.getEnd() - 1);
+    const variants = readObjectProperty(manifest.node, 'variants');
+    if (!variants) {
+        if (manifest.node.properties.some((property) => property.name && ts.isIdentifier(property.name) && property.name.text === 'variants')) {
+            return { ok: false, reason: `${fileName}: 'variants' is not written inline, so it cannot be edited from the UI.` };
+        }
+        const entry = `${formatPropertyKey(name)}: ${formatVariant(blocks, `${baseIndent}${INDENT}${INDENT}`)}`;
+        const block = `variants: {\n${baseIndent}${INDENT}${INDENT}${entry},\n${baseIndent}${INDENT}}`;
+        return { ok: true, source: appendProperty(source, sourceFile, manifest.node, block, baseIndent, true) };
+    }
+    if (!ts.isObjectLiteralExpression(variants)) {
+        return { ok: false, reason: `${fileName}: 'variants' is not written inline, so it cannot be edited from the UI.` };
+    }
+
+    const existing = readObjectProperty(variants, name);
+    if (existing) {
+        const span = { start: existing.getStart(sourceFile), end: existing.getEnd() };
+        return { ok: true, source: replaceSpan(source, span, formatVariant(blocks, readLineIndent(source, span.start))) };
+    }
+    const variantsIndent = readLineIndent(source, variants.getStart(sourceFile));
+    const entry = `${formatPropertyKey(name)}: ${formatVariant(blocks, `${variantsIndent}${INDENT}`)}`;
+    return { ok: true, source: appendProperty(source, sourceFile, variants, entry, variantsIndent, false) };
+}
+
+const INDENT = '    ';
+
+function formatVariant(blocks: VariantBlocks, indent: string): string {
+    const lines = Object.entries(blocks)
+        .filter(([, values]) => Object.keys(values).length > 0)
+        .map(([block, values]) => {
+            const entries = Object.entries(values)
+                .map(([key, value]) => `${formatPropertyKey(key)}: ${typeof value === 'number' ? formatNumberLiteral(value, '') : formatScalarLiteral(value)}`);
+            return `${indent}${INDENT}${block}: { ${entries.join(', ')} },`;
+        });
+    return lines.length > 0 ? `{\n${lines.join('\n')}\n${indent}}` : '{}';
+}
+
+function formatScalarLiteral(value: string | boolean): string {
+    if (typeof value === 'boolean') {
+        return String(value);
+    }
+    // JSON's escapes are JavaScript's; only the quote style differs.
+    return `'${JSON.stringify(value).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
+}
+
+function formatPropertyKey(key: string): string {
+    return /^[A-Za-z_$][\w$]*$/.test(key) ? key : formatScalarLiteral(key);
+}
+
+/** Adds a property on its own line before an object literal's closing brace, after any trailing comment. */
+function appendProperty(source: string, sourceFile: ts.SourceFile, object: ts.ObjectLiteralExpression, text: string, indent: string, spaced: boolean): string {
+    const { properties } = object;
+    const brace = object.getEnd() - 1;
+    // The text between the last property and the brace stays: a comma, comments.
+    const bodyEnd = properties.length > 0 ? properties[properties.length - 1].getEnd() : object.getStart(sourceFile) + 1;
+    const comma = properties.length > 0 && !properties.hasTrailingComma ? ',' : '';
+    const tail = source.slice(bodyEnd, brace).trimEnd();
+    return `${source.slice(0, bodyEnd)}${comma}${tail}${spaced && properties.length > 0 ? '\n' : ''}\n${indent}${INDENT}${text},\n${indent}${source.slice(brace)}`;
 }
 
 /**

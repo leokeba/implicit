@@ -8,6 +8,10 @@
     export let sceneId: string;
     /** Workspace scenes laid over a bundled scene of the same id. */
     export let overriddenSceneIds: ReadonlyMap<string, unknown>;
+    /** The scene's variants (scene.ts) and the one in use; no selector without any. */
+    export let variantNames: string[];
+    export let variantName: string | null;
+    export let onSelectVariant: (name: string | null) => void;
     export let printerModels: PrinterModel[];
     export let filamentProfiles: FilamentProfile[];
     export let printerModelId: string;
@@ -41,7 +45,7 @@
     </div>
 
     <div class="topbar-selectors" aria-label="Workspace selectors">
-        <label class="topbar-field topbar-field-scene">
+        <label class="topbar-field" class:topbar-field-scene={variantNames.length === 0}>
             <span>Scene</span>
             <select id="topbar-scene" name="scene" value={sceneId} on:change={(event) => onCommitScene((event.currentTarget as HTMLSelectElement).value)}>
                 {#each sceneOptions as scene}
@@ -49,6 +53,18 @@
                 {/each}
             </select>
         </label>
+
+        {#if variantNames.length > 0}
+            <label class="topbar-field topbar-field-scene">
+                <span>Variant</span>
+                <select id="topbar-variant" name="variant" value={variantName ?? ''} on:change={(event) => onSelectVariant((event.currentTarget as HTMLSelectElement).value || null)}>
+                    <option value="">Defaults</option>
+                    {#each variantNames as name}
+                        <option value={name}>{name}</option>
+                    {/each}
+                </select>
+            </label>
+        {/if}
 
         <!-- Machine and material also live in their inspector tabs; on narrow
              screens the top bar drops them rather than wrapping. -->

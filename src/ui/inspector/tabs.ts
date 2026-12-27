@@ -357,6 +357,10 @@ export function buildInspectorTabSchema(tabId: ControlTabId, state: InspectorSch
             outputActions.push({ id: 'downloadGeneratedGcode', label: 'Download', disabledWhenPending: true });
         }
 
+        if (state.variantCount > 0) {
+            outputActions.push({ id: 'downloadVariants', label: `Download ${state.variantCount === 1 ? 'the Variant' : `All ${state.variantCount} Variants`} (.zip)`, tone: 'secondary', disabledWhenPending: true });
+        }
+
         outputActions.push({ id: 'benchmarkVaseGcode', label: 'Benchmark', tone: 'secondary', disabledWhenPending: true });
 
         return {
@@ -421,6 +425,7 @@ function withOverrideActions(tab: InspectorTabSchema, state: InspectorSchemaStat
         ...tab,
         actions: [
             ...(tab.actions ?? []),
+            { id: 'saveVariant', label: 'Save as Variant…' },
             { id: 'resetAllOverrides', label: `Reset ${state.overrideCount} Override${state.overrideCount === 1 ? '' : 's'}`, tone: 'secondary' },
         ],
     };

@@ -20,6 +20,7 @@ import {
 } from './printer-connection';
 import { SliceEtaEstimator } from './slice-eta';
 import type { PrinterConnectionKind } from '../core/bambu/connection-kind';
+import { buildZipArchive, type ZipEntry } from '../core/bambu/zip';
 import type { FilamentProfile } from '../core/filament-profiles';
 import type { PrinterModel } from '../core/printer-models';
 import type { SceneBundle } from '../core/shader-pipeline';
@@ -34,7 +35,7 @@ import {
     type BambuHandoffFolder,
     type BambuHandoffFolderStatus,
 } from '../ui/bambu-handoff';
-import { downloadTextFile, uploadGcodeToMoonraker } from '../ui/file-export';
+import { downloadBlob, downloadTextFile, uploadGcodeToMoonraker } from '../ui/file-export';
 import type { createStatusModel } from '../ui/status-model';
 import type { createWorkspaceStore } from '../ui/workspace-store';
 
@@ -71,6 +72,8 @@ export interface PrintSessionDeps {
 function buildSliceSignature(id: string, bundle: SceneBundle | null, view: SceneConfigView): string {
     return JSON.stringify({
         sceneId: id,
+        // Named in the file, so another variant is another file even at the same values.
+        variant: view.variant?.name ?? null,
         // Every file: a shape program's structure lives in scene.ts.
         sceneFiles: bundle?.files ?? {},
         uniformValues: view.uniformValues,
@@ -230,6 +233,56 @@ export function createPrintSession(deps: PrintSessionDeps) {
         await status.runCommand('Downloading G-code...', async () => {
             downloadTextFile(current.filename, current.gcode);
             return `Downloaded ${current.filename} (${(current.bytes / 1024).toFixed(1)} KB).`;
+        });
+    }
+
+    /**
+     * Slices every variant of the scene, as picking each in the top bar
+     * would, into one zip of G-code. The variant and overrides in use come
+     * back at the end.
+     */
+    async function downloadVariants(): Promise<void> {
+        const sceneId = deps.sceneId();
+        const names = deps.config().variantNames;
+        const before = studio.exportOverrides();
+        const overridden = deps.config().overrideCount > 0;
+        await status.runCommand(`Slicing ${names.length} variant${names.length === 1 ? '' : 's'}...`, async (reportProgress) => {
+            await refreshSourceRevisions();
+            const files: ZipEntry[] = [];
+            const warned: string[] = [];
+            try {
+                for (const [index, name] of names.entries()) {
+                    if (deps.sceneId() !== sceneId) {
+                        throw new Error('The scene changed while its variants were being sliced; nothing was downloaded.');
+                    }
+                    studio.restoreOverrides(before);
+                    studio.selectVariant(name);
+                    const built = await studio.buildVaseGcodeArtifact(`variant:${name}`, (update) => reportProgress({
+                        percent: ((index + Math.max(0, Math.min(1, update.overall))) / names.length) * 100,
+                        phaseLabel: `${index + 1}/${names.length} ${name}`,
+                        detail: update.detail,
+                    })).catch((error: unknown) => {
+                        throw new Error(`Variant '${name}': ${error instanceof Error ? error.message : String(error)}`);
+                    });
+                    files.push({ path: built.filename, data: new TextEncoder().encode(built.gcode), compress: true });
+                    if (built.warnings.length > 0) {
+                        warned.push(name);
+                    }
+                }
+            } finally {
+                if (deps.sceneId() === sceneId) {
+                    studio.restoreOverrides(before);
+                    studio.clearToolpath();
+                    artifact = null;
+                    refreshToolpathPreview();
+                }
+            }
+            const archive = await buildZipArchive(files);
+            const filename = `${sceneId}-variants.zip`;
+            downloadBlob(filename, new Blob([archive as BlobPart], { type: 'application/zip' }));
+            return `Downloaded ${filename}: ${files.length} G-code file${files.length === 1 ? '' : 's'} (${(archive.length / 1024).toFixed(1)} KB).`
+                + (overridden ? ' This session\'s overrides went into them, wherever the variant does not set the value.' : '')
+                + (warned.length > 0 ? ` The slicer warned about ${warned.join(', ')}; the warnings are in the files' headers.` : '');
         });
     }
 
@@ -409,6 +462,7 @@ export function createPrintSession(deps: PrintSessionDeps) {
 
         generate,
         download,
+        downloadVariants,
         sendToPrinter,
         benchmark,
         refreshToolpathPreview,

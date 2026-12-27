@@ -67,6 +67,18 @@ export interface SceneSlicerConfigInput extends Partial<VaseSlicerSettings> {
     filament?: string;
 }
 
+/**
+ * One named configuration of the scene: a part of a set, a size, a material.
+ * Its values stand in for the manifest's own, below preprocess() and the
+ * session's overrides, exactly as if the defaults had been written so.
+ */
+export interface SceneVariantInput {
+    uniforms?: Record<string, number>;
+    params?: Record<string, number>;
+    /** Laid over the manifest's slicer block, key by key. */
+    slicer?: SceneSlicerConfigInput;
+}
+
 export interface PreprocessInput {
     params: Record<string, number>;
     uniforms: Record<string, number>;
@@ -125,6 +137,8 @@ export interface SceneManifestInput {
     curves?: Record<string, CurveSpecInput>;
     params?: Record<string, ScalarSpecInput>;
     slicer?: SceneSlicerConfigInput;
+    /** Named configurations, picked beside the scene in the top bar; the key is the name shown. */
+    variants?: Record<string, SceneVariantInput>;
     preprocess?: PreprocessFn;
     postprocess?: PostprocessStepInput[];
     export?: SceneExportConfig;
@@ -157,6 +171,15 @@ export interface CurveSpec {
     max: number | null;
 }
 
+export interface SceneVariant {
+    name: string;
+    uniforms: Record<string, number>;
+    params: Record<string, number>;
+    slicer: Partial<VaseSlicerSettings>;
+    printer: string | null;
+    filament: string | null;
+}
+
 export interface SceneManifest {
     /** Brand marker so evaluators can recognize a defineScene result. */
     readonly __implicitSceneManifest: true;
@@ -174,6 +197,7 @@ export interface SceneManifest {
     slicer: Partial<VaseSlicerSettings>;
     printer: string | null;
     filament: string | null;
+    variants: SceneVariant[];
     preprocess: PreprocessFn | null;
     postprocess: NormalizedPostprocessStep[];
     export: SceneExportConfig;

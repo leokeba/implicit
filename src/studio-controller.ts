@@ -18,7 +18,8 @@ import { measureSilhouette, type SceneSilhouette } from './core/shape/silhouette
 import { getShapeProgramRecord } from './core/scene-manifest';
 import type { ShaderReloadResult } from './core/renderer';
 import type { CurvePoint } from './core/curves';
-import { resolveSceneConfiguration } from './core/scene-configuration';
+import { NO_SCENE_OVERRIDES, resolveSceneConfiguration } from './core/scene-configuration';
+import type { SceneVariant } from './scene-runtime';
 import { SceneBoundMeter } from './core/scene-bound';
 import { SceneGeometryFeed, SceneGeometryLibrary, type SceneGeometryForm } from './core/scene-geometry';
 import type { GeometryFeed, GeometryLibrary } from './optics/geometry/contract';
@@ -77,6 +78,7 @@ import type { ToolpathPreviewView } from './studio/types';
 
 function emptyOverrides(): SceneOverrides {
     return {
+        variant: null,
         slicer: {},
         uniforms: {},
         params: {},
@@ -125,6 +127,7 @@ export class StudioController {
     private resolvedSettings: VaseSlicerSettings;
     private resolvedUniformValues: Record<string, number>;
     private resolvedParamValues: Record<string, number>;
+    private resolvedVariant: SceneVariant | null = null;
     private resolvedPipeline: ResolvedPipelineStep[];
     private preprocessError: string | null;
     private preprocessUniformKeys: string[];
@@ -220,6 +223,8 @@ export class StudioController {
     public getConfigView(): SceneConfigView {
         return {
             settings: { ...this.resolvedSettings },
+            variantNames: getActiveSceneManifest().variants.map((variant) => variant.name),
+            variant: this.resolvedVariant,
             uniformControls: getSceneControlDefinitions(),
             uniformValues: { ...this.resolvedUniformValues },
             paramControls: getActiveSceneManifest().params.map((spec) => ({ ...spec })),
@@ -306,6 +311,7 @@ export class StudioController {
     /** Exports the active scene's session overrides for snapshot persistence. */
     public exportOverrides(): SceneOverrides {
         return {
+            variant: this.overrides.variant,
             slicer: { ...this.overrides.slicer },
             uniforms: { ...this.overrides.uniforms },
             params: { ...this.overrides.params },
@@ -321,6 +327,7 @@ export class StudioController {
     public restoreOverrides(overrides: Partial<SceneOverrides> | null | undefined): void {
         const base = emptyOverrides();
         this.overrides = {
+            variant: overrides?.variant ?? null,
             slicer: { ...base.slicer, ...(overrides?.slicer ?? {}) },
             uniforms: { ...base.uniforms, ...(overrides?.uniforms ?? {}) },
             params: { ...base.params, ...(overrides?.params ?? {}) },
@@ -744,9 +751,99 @@ export class StudioController {
     }
 
     public resetAllOverrides(): string {
-        this.overrides = emptyOverrides();
+        this.overrides = { ...emptyOverrides(), variant: this.overrides.variant };
         this.resolveConfiguration();
         return 'All session overrides reset to scene-defined values.';
+    }
+
+    /**
+     * Picks one of the manifest's variants, or none. Session overrides of
+     * values that the old or the new variant sets are dropped: they would
+     * hide what was just picked. The others stay.
+     */
+    public selectVariant(name: string | null): string {
+        const variants = getActiveSceneManifest().variants;
+        for (const variant of [this.resolvedVariant, variants.find((candidate) => candidate.name === name)]) {
+            if (variant) {
+                this.dropOverridesOf(variant);
+            }
+        }
+        this.overrides.variant = name;
+        this.resolveConfiguration();
+        return this.resolvedVariant ? `Variant: ${this.resolvedVariant.name}.` : 'Scene defaults, no variant.';
+    }
+
+    /**
+     * The active variant with the session's overrides folded in, as a new
+     * variant. `kept` names the overrides it cannot hold: those of values
+     * that preprocess() computes, which outrank a variant's, and those of
+     * postprocess steps.
+     */
+    public draftVariant(name: string): { variant: SceneVariant; kept: string[] } {
+        const manifest = getActiveSceneManifest();
+        const { overrides } = this;
+        const base = this.resolvedVariant;
+        const draft: SceneVariant = {
+            name,
+            uniforms: { ...base?.uniforms, ...overrides.uniforms },
+            // Resolved, so within range: the manifest refuses a variant that is not.
+            params: { ...base?.params, ...Object.fromEntries(Object.keys(overrides.params).map((key) => [key, this.resolvedParamValues[key]])) },
+            slicer: { ...base?.slicer, ...overrides.slicer },
+            printer: overrides.printerId ?? base?.printer ?? null,
+            filament: overrides.filamentId ?? base?.filament ?? null,
+        };
+        const resolved = resolveSceneConfiguration({
+            manifest: { ...manifest, variants: [draft] },
+            printerModels: this.printerModels,
+            filamentProfiles: this.filamentProfiles,
+            overrides: { ...NO_SCENE_OVERRIDES, variant: name },
+        });
+        const kept: string[] = [];
+        for (const key of Object.keys(overrides.slicer) as Array<keyof VaseSlicerSettings>) {
+            if (resolved.settings[key] !== this.resolvedSettings[key]) {
+                delete draft.slicer[key];
+                kept.push(key);
+            }
+        }
+        for (const key of Object.keys(overrides.uniforms)) {
+            if (resolved.uniformValues[key] !== this.resolvedUniformValues[key]) {
+                delete draft.uniforms[key];
+                kept.push(key);
+            }
+        }
+        for (const [index, values] of Object.entries(overrides.stepParams)) {
+            kept.push(...Object.keys(values).map((key) => `step[${index}].${key}`));
+        }
+        kept.push(...overrides.disabledSteps.map((index) => `step[${index}] disabled`));
+        return { variant: draft, kept };
+    }
+
+    /** Switches to a variant just written into the manifest; the overrides it now holds are dropped. */
+    public adoptVariant(variant: SceneVariant): void {
+        this.dropOverridesOf(variant);
+        this.overrides.variant = variant.name;
+        this.resolveConfiguration();
+    }
+
+    private dropOverridesOf(variant: SceneVariant): void {
+        const without = <T extends object>(values: T, held: object): T => (
+            Object.fromEntries(Object.entries(values).filter(([key]) => !(key in held))) as T
+        );
+        this.overrides = {
+            ...this.overrides,
+            slicer: without(this.overrides.slicer, variant.slicer),
+            uniforms: without(this.overrides.uniforms, variant.uniforms),
+            params: without(this.overrides.params, variant.params),
+            printerId: variant.printer ? null : this.overrides.printerId,
+            filamentId: variant.filament ? null : this.overrides.filamentId,
+        };
+    }
+
+    /** Forgets the sliced toolpath, for when the preview no longer shows the current configuration. */
+    public clearToolpath(): void {
+        this.cachedBaseToolpath = null;
+        this.preview.setToolpathData(null);
+        this.renderer.requestRender();
     }
 
     public resetView(): string {
@@ -925,6 +1022,7 @@ export class StudioController {
         this.resolvedSettings = configuration.settings;
         this.resolvedUniformValues = configuration.uniformValues;
         this.resolvedParamValues = configuration.paramValues;
+        this.resolvedVariant = configuration.variant;
 
         this.resolvedPipeline = resolvePipelineSteps({
             manifest,
@@ -995,6 +1093,7 @@ export class StudioController {
         const filename = buildSlicerFilename(
             this.resolvedSettings,
             getActiveSceneManifest(),
+            this.resolvedVariant?.name ?? null,
             { ...this.resolvedParamValues, ...this.resolvedUniformValues },
             this.getEnabledPipelineSteps().map((step) => step.scriptId ?? step.name),
         );
@@ -1047,6 +1146,9 @@ export class StudioController {
             `implicit_scene = ${sceneId}`,
         ];
 
+        if (this.resolvedVariant) {
+            lines.push(`implicit_variant = ${this.resolvedVariant.name}`);
+        }
         if (this.sourceRevisions.length === 0) {
             lines.push('implicit_commit = unknown');
         }

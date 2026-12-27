@@ -1,7 +1,8 @@
 /**
  * The configuration ladder as a pure function (OPTICS-PLAN.md Phase 0 item
  * 1), lowest to highest precedence: slicer defaults -> printer/filament
- * presets -> manifest slicer block -> manifest preprocess() -> overrides.
+ * presets -> manifest slicer block -> variant -> manifest preprocess() ->
+ * overrides. A variant's params and uniforms replace the manifest's defaults.
  *
  * The studio runs it for the active scene with the session's overrides;
  * the optics geometry library runs it for any scene by id, with only the
@@ -16,9 +17,11 @@ import { applyPrinterModel, type PrinterModel } from './printer-models';
 import { getShapeProgramRecord } from './scene-manifest';
 import { evaluateShapeBound, type ShapeBound } from './shape/bounds';
 import { getDefaultVaseSettings, resolveVaseSettings, type VaseSlicerSettings } from './slicer/config';
-import type { ScalarControlSpec, SceneManifest } from '../scene-runtime';
+import type { ScalarControlSpec, SceneManifest, SceneVariant } from '../scene-runtime';
 
 export interface SceneConfigurationOverrides {
+    /** The manifest variant in use, by name; null (or a name it no longer has) for none. */
+    variant: string | null;
     slicer: Partial<VaseSlicerSettings>;
     uniforms: Record<string, number>;
     params: Record<string, number>;
@@ -45,6 +48,8 @@ export interface SceneConfigurationInput {
 
 export interface SceneConfiguration {
     settings: VaseSlicerSettings;
+    /** The variant in effect, or null. */
+    variant: SceneVariant | null;
     uniformValues: Record<string, number>;
     paramValues: Record<string, number>;
     /** Points in effect per curve key: a draft's, else the manifest's. */
@@ -58,6 +63,7 @@ export interface SceneConfiguration {
 }
 
 export const NO_SCENE_OVERRIDES: SceneConfigurationOverrides = {
+    variant: null,
     slicer: {},
     uniforms: {},
     params: {},
@@ -67,22 +73,23 @@ export const NO_SCENE_OVERRIDES: SceneConfigurationOverrides = {
 
 export function resolveSceneConfiguration(input: SceneConfigurationInput): SceneConfiguration {
     const { manifest, overrides } = input;
+    const variant = manifest.variants.find((candidate) => candidate.name === overrides.variant) ?? null;
 
     // Settings base: defaults + presets + manifest static block.
     let settings = getDefaultVaseSettings();
-    const printer = pickById(input.printerModels, overrides.printerId ?? manifest.printer);
+    const printer = pickById(input.printerModels, overrides.printerId ?? variant?.printer ?? manifest.printer);
     if (printer) {
         settings = applyPrinterModel(settings, printer);
     }
-    const filament = pickById(input.filamentProfiles, overrides.filamentId ?? manifest.filament);
+    const filament = pickById(input.filamentProfiles, overrides.filamentId ?? variant?.filament ?? manifest.filament);
     if (filament) {
         settings = applyFilamentProfile(settings, filament);
     }
-    settings = { ...settings, ...manifest.slicer };
+    settings = { ...settings, ...manifest.slicer, ...variant?.slicer };
 
     // Param and uniform bases from manifest defaults + overrides.
-    const paramValues = resolveScalarValues(manifest.params, overrides.params);
-    const uniformDefaults = resolveScalarValues(manifest.uniforms, overrides.uniforms);
+    const paramValues = resolveScalarValues(manifest.params, { ...variant?.params, ...overrides.params });
+    const uniformDefaults = resolveScalarValues(manifest.uniforms, { ...variant?.uniforms, ...overrides.uniforms });
 
     // Preprocess: sees override-adjusted inputs, loses to explicit overrides.
     let preprocessError: string | null = null;
@@ -138,6 +145,7 @@ export function resolveSceneConfiguration(input: SceneConfigurationInput): Scene
 
     return {
         settings: resolved,
+        variant,
         uniformValues,
         paramValues,
         curvePoints,

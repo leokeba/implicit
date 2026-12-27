@@ -8,7 +8,7 @@ import type { AnimationParams, RaymarchParams, ViewportParams } from '../core/re
 import type { SceneControlDefinition, SceneOption } from '../core/shader-pipeline';
 import type { VaseSlicerSettings } from '../core/slicer';
 import type { ToolpathChannelSummary } from '../core/toolpath-preview/types';
-import type { ScalarControlSpec } from '../scene-runtime';
+import type { ScalarControlSpec, SceneVariant } from '../scene-runtime';
 
 /**
  * View/result contracts between the studio controller and the UI layer.
@@ -46,6 +46,8 @@ export type ShaderStatusMode = 'ready' | 'compiling' | 'ok' | 'error';
 
 /** Sparse session-only overrides applied on top of the file-derived configuration. */
 export interface SceneOverrides {
+    /** The manifest variant picked, by name: a choice among committed configurations, not an override. */
+    variant: string | null;
     slicer: Partial<VaseSlicerSettings>;
     uniforms: Record<string, number>;
     params: Record<string, number>;
@@ -68,6 +70,10 @@ export interface PipelineStepView {
 
 export interface SceneConfigView {
     settings: VaseSlicerSettings;
+    /** The manifest's variants, by name. */
+    variantNames: string[];
+    /** The variant in effect; null for the manifest's own defaults. */
+    variant: SceneVariant | null;
     uniformControls: SceneControlDefinition[];
     uniformValues: Record<string, number>;
     paramControls: ScalarControlSpec[];

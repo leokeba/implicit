@@ -70,6 +70,8 @@ export interface InspectorSchemaState {
     overriddenUniformKeys: string[];
     overriddenParamKeys: string[];
     overrideCount: number;
+    /** Named variants in the manifest. */
+    variantCount: number;
     printerOverridden: boolean;
     filamentOverridden: boolean;
     manifestError: string | null;
@@ -122,6 +124,8 @@ export interface InspectorSchemaHandlers {
     resetFieldOverride: (scope: 'slicer' | 'uniform' | 'param', key: string) => void;
     resetStepParamOverride: (stepIndex: number, key: string) => void;
     resetAllOverrides: () => void;
+    /** Asks for a name and writes the session's overrides into scene.ts as that variant. */
+    saveVariant: () => void | Promise<void>;
     /** Writes an overridden uniform's or param's session value into scene.ts as its default. */
     commitFieldToSource: (scope: 'uniform' | 'param', key: string) => void | Promise<void>;
     /** A curve drag in progress: live uniforms, nothing written. */
@@ -152,6 +156,8 @@ export interface InspectorSchemaHandlers {
     pickBambuHandoffFolder: () => void | Promise<void>;
     generateVaseGcode: () => void | Promise<void>;
     downloadGeneratedGcode: () => void | Promise<void>;
+    /** Slices every variant into one zip. */
+    downloadVariants: () => void | Promise<void>;
     benchmarkVaseGcode: () => void | Promise<void>;
 }
 
@@ -228,7 +234,7 @@ export interface InspectorSectionSchema {
 }
 
 export interface InspectorActionSchema {
-    id: 'resetView' | 'generateVaseGcode' | 'downloadGeneratedGcode' | 'benchmarkVaseGcode' | 'createPostprocessScript' | 'savePostprocessScript' | 'revertPostprocessScript' | 'resetAllOverrides' | 'pickBambuHandoffFolder';
+    id: 'resetView' | 'generateVaseGcode' | 'downloadGeneratedGcode' | 'benchmarkVaseGcode' | 'createPostprocessScript' | 'savePostprocessScript' | 'revertPostprocessScript' | 'resetAllOverrides' | 'saveVariant' | 'downloadVariants' | 'pickBambuHandoffFolder';
     label: string;
     tone?: 'secondary';
     disabledWhenPending?: boolean;

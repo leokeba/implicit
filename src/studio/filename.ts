@@ -5,6 +5,7 @@ import type { VaseSlicerSettings } from '../core/slicer';
 export function buildSlicerFilename(
     settings: VaseSlicerSettings,
     manifest: SceneManifest,
+    variantName: string | null,
     templateValues: Record<string, number>,
     pipelineSlugs: string[],
 ): string {
@@ -14,7 +15,8 @@ export function buildSlicerFilename(
     const nozzleSlug = buildNozzleSlug(settings.nozzleDiameter);
     const stepSlugs = pipelineSlugs.map((slug) => slugifyForFilename(slug, '')).filter(Boolean);
     const suffixSlug = buildManifestSuffixSlug(manifest, templateValues);
-    const parts = [modelSlug, printerSlug, nozzleSlug, ...stepSlugs, suffixSlug, stamp].filter(Boolean);
+    const variantSlug = slugifyForFilename(variantName ?? '', '');
+    const parts = [modelSlug, variantSlug, printerSlug, nozzleSlug, ...stepSlugs, suffixSlug, stamp].filter(Boolean);
     return `${parts.join('-')}.gcode`;
 }
 

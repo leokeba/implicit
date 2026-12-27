@@ -22,7 +22,7 @@
         type InspectorSchemaState,
         type NumericSlicerKey,
     } from './ui/inspector-schema';
-    import { planCommitToSource, planCurveEdit, type CommitToSourceScope } from './app/commit-to-source';
+    import { planCommitToSource, planCurveEdit, planVariantEdit, type CommitToSourceScope } from './app/commit-to-source';
     import { createEditorSession } from './app/editor-session.svelte';
     import { createNameDialog } from './app/name-dialog.svelte';
     import { createPrintSession } from './app/print-session.svelte';
@@ -237,6 +237,7 @@
         overriddenUniformKeys: config.overriddenUniformKeys,
         overriddenParamKeys: config.overriddenParamKeys,
         overrideCount: config.overrideCount,
+        variantCount: config.variantNames.length,
         printerOverridden: config.printerOverridden,
         filamentOverridden: config.filamentOverridden,
         manifestError: config.manifestError,
@@ -417,6 +418,37 @@
         await editor.applyManifestEdit(planned.plan, () => studio.clearCurveDraft(key));
     }
 
+    function selectVariant(name: string | null): void {
+        status.setWorkspaceStatus(studio.selectVariant(name));
+        print.schedulePostprocessAutoUpdate();
+    }
+
+    /** Writes the session's overrides, over the active variant, into scene.ts as a named variant. */
+    async function saveVariant(): Promise<void> {
+        const name = await dialog.requestName({
+            title: 'Save as variant',
+            label: 'Name',
+            initial: config.variant?.name ?? '',
+            hint: config.variantNames.length > 0
+                ? `Written into scene.ts. An existing name is replaced: ${config.variantNames.join(', ')}.`
+                : 'Written into scene.ts, and picked beside the scene from then on.',
+            confirmLabel: 'Save',
+        });
+        if (!name) {
+            return;
+        }
+        const { variant, kept } = studio.draftVariant(name);
+        const planned = planVariantEdit(editor.activeSceneBundle, variant);
+        if (!planned.ok) {
+            status.setWorkspaceStatus(planned.reason);
+            return;
+        }
+        await editor.applyManifestEdit(planned.plan, () => studio.adoptVariant(variant));
+        if (kept.length > 0) {
+            status.setWorkspaceStatus(`Variant '${name}' saved without ${kept.join(', ')}: a variant cannot set what preprocess() computes, nor postprocess steps. ${kept.length === 1 ? 'It stays a session override' : 'They stay session overrides'}.`);
+        }
+    }
+
     function commitPrinterModel(printerModelId: string): void {
         status.applyPresetChange(studio.changePrinterModel(printerModelId));
         void print.applyPrinterModelConnectionDefaults(printerModelId);
@@ -452,6 +484,7 @@
         },
         resetAllOverrides: () => status.setWorkspaceStatus(studio.resetAllOverrides()),
         commitFieldToSource,
+        saveVariant,
         previewCurve: (key, points) => studio.previewCurve(key, points),
         commitCurve,
         cancelCurveDraft: (key) => studio.clearCurveDraft(key),
@@ -478,6 +511,7 @@
         pickBambuHandoffFolder: print.pickBambuHandoffFolder,
         generateVaseGcode: print.generate,
         downloadGeneratedGcode: print.download,
+        downloadVariants: print.downloadVariants,
         benchmarkVaseGcode: () => print.benchmark($status.benchmarkIterations, $status.benchmarkWarmups),
     };
 
@@ -595,6 +629,9 @@
         {sceneOptions}
         {sceneId}
         overriddenSceneIds={editor.sceneOverrides}
+        variantNames={config.variantNames}
+        variantName={config.variant?.name ?? null}
+        onSelectVariant={selectVariant}
         {printerModels}
         {filamentProfiles}
         printerModelId={config.settings.printerModelId}

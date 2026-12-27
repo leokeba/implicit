@@ -1,5 +1,5 @@
 import * as sceneRuntime from '../scene-runtime';
-import { defineScene, emptySceneManifest, isSceneManifest, normalizeUniformSpec } from '../scene-runtime';
+import { assertVariantValues, defineScene, emptySceneManifest, isSceneManifest, normalizeUniformSpec } from '../scene-runtime';
 import type { SceneManifest, SceneManifestInput } from '../scene-runtime';
 import * as shapeRuntime from '../shape-runtime';
 import { evaluateFolderModule, resolveFolderSpecifier } from './script-host';
@@ -102,6 +102,7 @@ export function evaluateSceneManifest(sceneId: string, moduleSources: Record<str
                 uniforms: program.uniforms.map(({ key, spec }) => normalizeUniformSpec(key, spec)),
                 fields: manifest.fields.map((field) => ({ ...field, fn: field.fn || program.fieldFunctions[field.key] })),
             };
+            assertVariantValues(compiled.variants, 'uniforms', compiled.uniforms);
             shapePrograms.set(compiled, { program, input, fileName: entryFileName, source: entrySource, pick: null });
             return { manifest: compiled, error: null };
         }

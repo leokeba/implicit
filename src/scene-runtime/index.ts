@@ -24,6 +24,9 @@ import type {
     ScalarSpecInput,
     SceneManifest,
     SceneManifestInput,
+    SceneSlicerConfigInput,
+    SceneVariant,
+    SceneVariantInput,
 } from './types';
 
 export type {
@@ -57,6 +60,8 @@ export type {
     SceneManifest,
     SceneManifestInput,
     SceneSlicerConfigInput,
+    SceneVariant,
+    SceneVariantInput,
 } from './types';
 
 const SCENE_FIELD_TYPES: ReadonlySet<string> = new Set(['float', 'vec2', 'vec3', 'vec4']);
@@ -67,15 +72,6 @@ const SLICER_PRESET_KEYS = new Set(['printer', 'filament']);
 export function defineScene(input: SceneManifestInput): SceneManifest {
     if (!input || typeof input !== 'object') {
         throw new Error('defineScene(...) expects a configuration object.');
-    }
-
-    const slicerInput = input.slicer ?? {};
-    const slicer: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(slicerInput)) {
-        if (SLICER_PRESET_KEYS.has(key) || value === undefined) {
-            continue;
-        }
-        slicer[key] = value;
     }
 
     if (input.preprocess !== undefined && typeof input.preprocess !== 'function') {
@@ -100,22 +96,77 @@ export function defineScene(input: SceneManifestInput): SceneManifest {
         throw new Error(`Field '${fieldSteps[0].key}' references a field step, which needs a scene with \`shape\`.`);
     }
 
+    const params = normalizeScalarSpecs(input.params, 'param');
+    const variants = normalizeVariants(input.variants);
+    assertVariantValues(variants, 'params', params);
+    if (input.shape === undefined) {
+        // A shape program's uniforms are its uniform() steps, known once it is compiled.
+        assertVariantValues(variants, 'uniforms', uniforms);
+    }
+
     return {
         __implicitSceneManifest: true,
         title: typeof input.title === 'string' && input.title.trim().length > 0 ? input.title.trim() : null,
         shape: input.shape ?? null,
         fieldSteps,
         uniforms,
-        params: normalizeScalarSpecs(input.params, 'param'),
+        params,
         fields,
         curves,
-        slicer: slicer as SceneManifest['slicer'],
-        printer: readPresetRef(slicerInput.printer),
-        filament: readPresetRef(slicerInput.filament),
+        ...normalizeSlicerConfig(input.slicer),
+        variants,
         preprocess: input.preprocess ?? null,
         postprocess: normalizePostprocessSteps(input.postprocess),
         export: { ...(input.export ?? {}) },
     };
+}
+
+function normalizeSlicerConfig(input: SceneSlicerConfigInput | undefined): Pick<SceneManifest, 'slicer' | 'printer' | 'filament'> {
+    const slicer: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(input ?? {})) {
+        if (!SLICER_PRESET_KEYS.has(key) && value !== undefined) {
+            slicer[key] = value;
+        }
+    }
+    return {
+        slicer: slicer as SceneManifest['slicer'],
+        printer: readPresetRef(input?.printer),
+        filament: readPresetRef(input?.filament),
+    };
+}
+
+function normalizeVariants(input: Record<string, SceneVariantInput> | undefined): SceneVariant[] {
+    return Object.entries(input ?? {}).map(([key, variant]) => {
+        const name = key.trim();
+        if (!name || !variant || typeof variant !== 'object') {
+            throw new Error(`Variant '${key}' needs a name and an object of uniforms, params or slicer settings.`);
+        }
+        return {
+            name,
+            uniforms: { ...(variant.uniforms ?? {}) },
+            params: { ...(variant.params ?? {}) },
+            ...normalizeSlicerConfig(variant.slicer),
+        };
+    });
+}
+
+/** Every value a variant sets must be declared, and within its declared range: clamping it would print another size than the file says. */
+export function assertVariantValues(variants: SceneVariant[], scope: 'uniforms' | 'params', specs: ScalarControlSpec[]): void {
+    for (const variant of variants) {
+        for (const [key, value] of Object.entries(variant[scope])) {
+            const spec = specs.find((candidate) => candidate.key === key);
+            const kind = scope === 'uniforms' ? 'uniform' : 'param';
+            if (!spec) {
+                throw new Error(`Variant '${variant.name}' sets ${kind} '${key}', which the scene does not declare.`);
+            }
+            if (!Number.isFinite(value)) {
+                throw new Error(`Variant '${variant.name}': ${kind} '${key}' must be a finite number.`);
+            }
+            if (spec.options ? !spec.options.some((option) => option.value === value) : spec.hasControl && (value < spec.min || value > spec.max)) {
+                throw new Error(`Variant '${variant.name}': ${kind} '${key}' = ${value} is not ${spec.options ? 'one of its options' : `within ${spec.min} to ${spec.max}`}.`);
+            }
+        }
+    }
 }
 
 export function usePostprocess(script: string, params: Record<string, number> = {}): PostprocessRef {

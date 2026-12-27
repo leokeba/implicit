@@ -1,12 +1,13 @@
 import { SCENE_ENTRY_FILES } from '../core/scene-manifest';
 import { SCENE_GLSL_FILE, type SceneBundle } from '../core/shader-pipeline';
 import type { CurvePoint } from '../core/curves';
-import { setManifestCurvePoints, setManifestScalarDefault, setNumberLiteral, setPointsArray } from '../core/source-edit';
+import { setManifestCurvePoints, setManifestScalarDefault, setManifestVariant, setNumberLiteral, setPointsArray } from '../core/source-edit';
 import type { ShapeCurveStep } from '../core/shape/handles';
 import type { ShapeFeatureList } from '../core/shape/features';
 import { applyShapeEdit, type ShapeEdit } from '../core/shape/structure-edit';
 import type { SourceSpan } from '../core/shape/steps';
 import type { SceneConfigView } from '../studio/types';
+import type { SceneVariant } from '../scene-runtime';
 
 export type CommitToSourceScope = 'uniform' | 'param';
 
@@ -22,7 +23,7 @@ export interface CommitToSourcePlan {
 /**
  * Plans "commit to source" (SHAPE-AUTHORING-PLAN.md Phase S1): the session
  * value of an overridden uniform or param, written as its default in the
- * scene manifest. The edit applies to the working copy of the manifest, so
+ * scene manifest, or into the active variant when that sets it. The edit applies to the working copy of the manifest, so
  * unsaved editor changes are kept. Returns a readable reason when the value
  * cannot be committed.
  */
@@ -56,12 +57,14 @@ export function planCommitToSource(
         return { ok: false, reason: `${bundle.id} has no scene.ts to write ${label} into.` };
     }
 
+    const heldByVariant = config.variant !== null && key in (scope === 'uniform' ? config.variant.uniforms : config.variant.params);
     const value = scope === 'uniform' ? config.uniformValues[key] : config.paramValues[key];
     const edit = setManifestScalarDefault({
         source: bundle.files[fileName] ?? '',
         fileName,
         scope: scope === 'uniform' ? 'uniforms' : 'params',
         key,
+        variant: heldByVariant ? config.variant?.name : undefined,
         value,
         // An option's value is written as is; a slider's is rounded to its step.
         step: control.options && control.options.length > 0 ? undefined : control.step,
@@ -76,9 +79,40 @@ export function planCommitToSource(
             sceneId: bundle.id,
             fileName,
             source: edit.source,
-            summary: `${label} = ${formatSummaryValue(value)}`,
+            summary: `${label} = ${formatSummaryValue(value)}${heldByVariant ? ` in variant '${config.variant?.name}'` : ''}`,
         },
     };
+}
+
+/** Plans writing a variant into the manifest's `variants` block, replacing one of the same name. */
+export function planVariantEdit(
+    bundle: SceneBundle | null,
+    variant: SceneVariant,
+): { ok: true; plan: CommitToSourcePlan } | { ok: false; reason: string } {
+    if (!bundle) {
+        return { ok: false, reason: 'No scene is active.' };
+    }
+    const fileName = SCENE_ENTRY_FILES.find((name) => typeof bundle.files[name] === 'string');
+    if (!fileName) {
+        return { ok: false, reason: `${bundle.id} has no scene.ts to write a variant into.` };
+    }
+    const edit = setManifestVariant({
+        source: bundle.files[fileName] ?? '',
+        fileName,
+        name: variant.name,
+        blocks: {
+            uniforms: variant.uniforms,
+            params: variant.params,
+            slicer: {
+                ...(variant.printer ? { printer: variant.printer } : {}),
+                ...(variant.filament ? { filament: variant.filament } : {}),
+                ...variant.slicer,
+            },
+        },
+    });
+    return edit.ok
+        ? { ok: true, plan: { sceneId: bundle.id, fileName, source: edit.source, summary: `Variant '${variant.name}'` } }
+        : edit;
 }
 
 /**

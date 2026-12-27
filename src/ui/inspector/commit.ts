@@ -169,6 +169,10 @@ export function triggerInspectorAction(action: InspectorActionSchema, handlers: 
             return handlers.revertPostprocessScript();
         case 'resetAllOverrides':
             return handlers.resetAllOverrides();
+        case 'saveVariant':
+            return handlers.saveVariant();
+        case 'downloadVariants':
+            return handlers.downloadVariants();
         case 'pickBambuHandoffFolder':
             return handlers.pickBambuHandoffFolder();
     }
