@@ -2,7 +2,7 @@
 
 ## Status (2026-12-24)
 
-**Phase 1 (bar its lux-meter check), Phase 3 (bar the heat-load sensor) and Phase 4 are built; Phase 2 waits for prints and measurements.** The Light workbench traces committed studies (`studies/<id>/study.ts`) over the open scene, pinned scenes, study shape programs, study GLSL and a room around them: up to sixteen emitters (filaments straight, coiled and bent, spheres, discs, LED dies and grids, emissive bodies), surface materials per region (absorber, Lambert, mirror, glossy, dielectric, thin translucent walls), grey or as curves over wavelength, media inside bodies and in the air, and plane, slice, far-field and camera sensors (the camera with a second pass that sees through mirrors and glass, diffuse surfaces included, and a white-balanced picture whose highlights roll off), run by a wavefront tracer. Studies declare checks, results, variants and sweeps; the validation suite (V1–V27) runs them all. Section 5 lists each milestone; *Next* at its end says what comes now.
+**Phase 1 (bar its lux-meter check), Phase 3 and Phase 4 are built; Phase 2 waits for prints and measurements.** The Light workbench traces committed studies (`studies/<id>/study.ts`) over the open scene, pinned scenes, study shape programs, study GLSL and a room around them: up to sixteen emitters (filaments straight, coiled and bent, spheres, discs, LED dies and grids, emissive bodies), surface materials per region (absorber, Lambert, mirror, glossy, dielectric, thin translucent walls), grey or as curves over wavelength, media inside bodies and in the air, and plane, slice, far-field and camera sensors (the camera with a second pass that sees through mirrors and glass, diffuse surfaces included, and a white-balanced picture whose highlights roll off), run by a wavefront tracer. Studies declare checks, results, variants and sweeps; the validation suite (V1–V27) runs them all. Section 5 lists each milestone; *Next* at its end says what comes now.
 
 **Where it started.** This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
 
@@ -199,7 +199,7 @@ Providers:
 - **Handedness:** the world's x, z, y are the printer's X, Y, Z (the G-code writes them so). As a frame, (x, y, z) is therefore left-handed: the viewport and `camera()` take a picture's right as up × forward, which is the right-handed view of the printed part. Looking along +z (from the front of the bed), +x is on the right. Rotations and cross products in study code are plain maths; only pictures need the rule.
 - A body is placed by `transform` (translate, rotate, uniform scale) after `unitsToMm`. Distances are scaled by the same uniform factor, so distance bounds hold.
 - Readout converts bin areas to m² and solid angles to sr. Results are given in lx, W/m², cd and W/sr.
-- **Spectral band:** 360–830 nm by default. Radiometric quantities are **in-band** and labelled that way. This matters: about 90 % of an incandescent filament's output is infrared. An extended band (for heat load on printed parts) is a Phase 3 sensor option.
+- **Spectral band:** 360–830 nm by default. Radiometric quantities are **in-band** and labelled that way. This matters: about 90 % of an incandescent filament's output is infrared. `trace: { band: 'thermal' }` goes on to 50 µm for the heat load on printed parts (Phase 3, *Heat load*).
 
 ### 4.4 Rendering contexts
 
@@ -765,8 +765,12 @@ Each item is added when a study needs it:
 - **Wavefront tracer** (done, below): `slice` sensors (cross-sections), and photons registering on several sensors.
 - **Portal importance sampling** (done, below): emission biased toward declared apertures, with weight correction. This brings back efficiency when most photons die inside the enclosure.
 - **IES LM-63 / EULUMDAT export** (done, below).
-- **Heat-load sensor:** extended-band absorbed power per body surface (W/m²). This answers "will this bulb soften this PETG shade?".
-- **Spectral tungsten emissivity, glossy material** (done, below)**, measured LED SPDs** from the workspace.
+- **Heat load** (done 2026-12-27): `bodyHeat({ body })` maps the power a body absorbs, W per m² of its surface, around its vertical axis × up its height. This answers "will this bulb soften this PETG shade?"; the example study `shade-heat` does, with guessed wall curves and a rough temperature rise.
+  - **Band:** `trace: { band: 'thermal' }` traces 360 nm to 50 µm in the same 470 bins, 235 of 2 nm over the visible and 235 in equal ratios beyond it (`bandShape` in `spectra.ts`, `optBandNm` in the shader). Lux and lumens stay right in it, only noisier: most of a filament's photons are infrared. `spectral()` curves take points up to 100 µm. Tungsten's emissivity past Larrabee's fit (926 nm) falls as the power of the wavelength that gives the measured total emissivity.
+  - **Area:** the cell pass that finds emissive surfaces, averaged over 16 passes, whose scatter goes into each bin's error. A wall counts once, not once per face. Its shell stops short of the middle of a thin wall; it did not for emissive bodies, whose walls thinner than 0.4 of a cell came out with too little area, and so too bright through mirrors and glass. Fixed in the same change.
+  - **Not in it:** the warm air a bulb sends up, and what the wall radiates back.
+- **Spectral tungsten emissivity, glossy material** (done, below).
+- **Measured LED spectra** (done 2026-12-27): `measuredSpectrum([[nm, power], ...])` for any emitter, and `led.die`/`led.grid` take a `spectrum` in place of a `cct`. A table is relative power per nm, linear between its points, none beyond them; a long one goes in a module beside `study.ts`.
 
 ### Phase 4: Seen views and richer optics
 
@@ -801,7 +805,7 @@ On demand or later:
   - **The printed bead's width** comes from the scene's slicer block only; a study cannot set it on a pinned scene.
 - **Emissive bodies through glass** (done 2026-12-24): the cell pass measures a body's emitting area, so the camera pass gives a glowing body its radiance `Φ / (π A)` wherever a ray meets its outside after a mirror, glass or a clear sheet, whatever the body's own material (a glowing clear wall shows its far side through its near one). V28 checks it, each case within 0.1 % at 100 M photons.
 - **Glossy surfaces through mirrors and glass:** the camera pass leaves them dark, because the irradiance grid holds irradiance, not a lobe. A glossy floor in a room seen in a mirror, or a glossy body under a glass shade, shows black. Done properly this means storing directions per patch or tracing the lobe on from the camera ray; wait until a study needs it.
-- **Heat-load sensor** (Phase 3), study GLSL in sibling `.glsl` files, tungsten's reflectance on coils, and a study without a followed scene still shading the open scene in the viewport.
+- Study GLSL in sibling `.glsl` files, tungsten's reflectance on coils, and a study without a followed scene still shading the open scene in the viewport.
 
 ### Not planned (revisit only on a concrete need)
 
@@ -845,6 +849,8 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V27 | A Lambertian ball (R 40 mm) under an LED die in a black 4 × 3.5 m room, seen only in a tilted mirror | `ρm ρ E / π` at its top and 25° off it, E = Φ cos α cos β / (π d²) |
 | V28 | Glowing balls in a mirror, under a plate of dispersive glass and under a clear thin sheet, and a glowing hollow ball with a clear wall; camera | `ρ L`, `⟨(1 − R₀) / (1 + R₀)⟩ L`, `T L` and `(1 + T) L`, L = Φ / (π A), A counting both faces of the wall |
 | V29 | Three half-clear printed panels stacked under a distant lamp; slices just under them and 100 mm below | `(T (1 − d))³` straight, and the rest of a layer three beads thick glowing as a square, by quadrature |
+| V30 | A grey-body sphere in a tube clear to the visible and absorbing the infrared, thermal band | absorbed power by Planck's law, W/m² by the inverse square law |
+| V31 | A source with a measured (triangular) spectrum in a globe absorbing more towards the red | absorbed power from the triangle's centroid, W/m² over the sphere's area |
 
 Beyond the suite:
 

@@ -20,6 +20,7 @@ uniform ivec2 uTargetSize;
 uniform int uMode;
 uniform int uSensorCount;
 uniform vec4 uSensorSlot[OPT_MAX_SENSORS];   // x, y, width, height in atlas texels
+uniform int uHeatSensors;   // a bit per sensor that measures power, not light: its squares are of the weights
 uniform int uCounterRows;
 uniform int uIrrPatches;    // the grid's patches; its ended-photon counters follow them
 uniform int uIrrWidth;      // texels per row of the grid target
@@ -97,7 +98,8 @@ void main() {
         int width = int(slot.z);
         cell = slot.xy + vec2(float(bin % width), float(bin / width));
         vTally = vec4(xyz * weight, weight);
-        vTallySquared = vec4(xyz.y * xyz.y * weight * weight, 0.0, 0.0, 0.0);
+        float counted = (uHeatSensors >> sensor & 1) == 1 ? weight : xyz.y * weight;
+        vTallySquared = vec4(counted * counted, 0.0, 0.0, 0.0);
     }
     gl_Position = vec4((cell + 0.5) / vec2(uTargetSize) * 2.0 - 1.0, 0.0, 1.0);
 }

@@ -26,11 +26,11 @@ import { UniformBinder } from '../../core/gl/uniforms';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import type { TallyAccumulator } from '../sensors/accumulator';
 import type { AtlasLayout } from '../sensors/atlas';
-import type { CameraReadout } from '../sensors/readout';
+import type { CameraReadout, HeatAreas } from '../sensors/readout';
 import { SHOULDER_KNEE, SHOULDER_WHITE } from '../sensors/camera-image';
 import { spectralBins, spectralScale, type SpectralValue } from '../spectra/materials';
-import { BAND_BINS, BAND_MIN_NM, cieX, cieY, cieZ } from '../spectra/spectra';
-import { bodyCorners, type TraceBody } from '../world/bodies';
+import { BAND_BINS, bandShape, bandWavelength, cieX, cieY, cieZ, type SpectralBand } from '../spectra/spectra';
+import { BODY_FORM_SOLID, bodyCorners, type TraceBody } from '../world/bodies';
 import { bodyUniformName, regionUniformName } from '../world/compose';
 import { arcPoints, bodyInterior, cauchyCoefficients, emittingAreaMm2, eventOutputsNeeded, glossExponent, irradianceGridNeeded, keepsIrradiance, MAX_BODIES, MAX_EMITTERS, MAX_EVENT_OUTPUTS, MAX_MATERIALS, sensorBinGrid, type CameraSensorSpec, type EmitterSpec, type LightWorld, type MediumSpec, type PlaneSensorSpec, type SurfaceMaterial } from '../world/types';
 import { PictureDenoiser } from './denoiser';
@@ -60,6 +60,8 @@ const CELL_PASS_WIDTH = 512;
 const SURFACE_CELL_WIDTH = 1024;
 /** The shell's half-width ε, in cells. */
 const SHELL_EPS_CELLS = 0.2;
+/** Cell passes a body's area is averaged over; their scatter gives a heat sensor's areas their own error. */
+const AREA_PASSES = 16;
 
 /**
  * The irradiance grids (trace.frag.glsl, "The irradiance grids"), one per
@@ -138,13 +140,17 @@ function irradianceLayout(bodies: TraceBody[], liveView: boolean, growth: number
     return { grids, patches, rows: Math.ceil((patches + IRRADIANCE_COUNTERS) / IRRADIANCE_WIDTH) };
 }
 
-/** An emissive body's grid and where its cells sit in the cell list. */
-interface SurfaceCells {
-    body: number;
+/** The cell pass's grid over a body's box: cubic cells, and the half-width of the shell around the surface, mm. */
+interface CellGrid {
     origin: Vec3;
     size: number;
     dims: [number, number, number];
     eps: number;
+}
+
+/** An emissive body's grid and where its cells sit in the cell list. */
+interface SurfaceCells extends CellGrid {
+    body: number;
     start: number;
     count: number;
     /** The body's emitting area, mm². */
@@ -279,6 +285,8 @@ export class LightTracer {
     /** Per body, its grid of local bounds, or null where its own bound holds everywhere. */
     private localGrids: Array<LocalGrid | null> = [];
     private surfaceCells = new Map<number, SurfaceCells>();
+    /** Per heat sensor id, the surface area behind each of its bins. */
+    public heatAreas: Map<string, HeatAreas> = new Map();
     /** Why an emissive body cannot emit, or null. */
     public surfaceError: string | null = null;
     private hasMap = false;
@@ -432,13 +440,13 @@ export class LightTracer {
     // --- State ------------------------------------------------------------------
 
     /** One wavelength CDF per emitter, in the world's order; each gets a guide row for the shader's search (optWavelengthAt). */
-    public setSpectra(cdfs: Float32Array[]): void {
+    public setSpectra(cdfs: Float32Array[], band: SpectralBand): void {
         const gl = this.gl;
         gl.bindTexture(gl.TEXTURE_2D, this.spectrumTexture);
         cdfs.forEach((cdf, row) => {
             const table = new Float32Array(cdf.length * 4);
             cdf.forEach((share, bin) => {
-                const nm = BAND_MIN_NM + bin + 0.5;
+                const nm = bandWavelength(band, bin + 0.5);
                 table.set([share, cieX(nm), cieY(nm), cieZ(nm)], bin * 4);
             });
             gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, cdf.length, 1, gl.RGBA, gl.FLOAT, table);
@@ -468,7 +476,7 @@ export class LightTracer {
         gl.bindTexture(gl.TEXTURE_2D, this.spectraTexture);
         const write = (row: number, first: SpectralValue, second: SpectralValue): void => {
             const data = new Float32Array(BAND_BINS * 2);
-            const [a, b] = [spectralBins(first), spectralBins(second)];
+            const [a, b] = [spectralBins(first, frame.world.trace.band), spectralBins(second, frame.world.trace.band)];
             for (let bin = 0; bin < BAND_BINS; bin++) {
                 data[bin * 2] = a[bin];
                 data[bin * 2 + 1] = b[bin];
@@ -564,6 +572,7 @@ export class LightTracer {
         layout.slots.forEach((slot, index) => {
             splat.set4f(`uSensorSlot[${index}]`, slot.x, slot.y, slot.width, slot.height);
         });
+        splat.set1i('uHeatSensors', frame.world.sensors.reduce((mask, sensor, index) => (sensor.kind === 'heat' ? mask | (1 << index) : mask), 0));
         splat.set1i('uCounterRows', COUNTER_ROWS);
         splat.set1i('uGridWidth', PHOTON_GRID);
         splat.set1i('uEvents', SPLAT_EVENTS_UNIT);
@@ -834,7 +843,7 @@ export class LightTracer {
         uniforms.set1i('uOptSeed', trace.seed);
         uniforms.set1i('uOptGridWidth', PHOTON_GRID);
         uniforms.set1i('uOptSpectrumCdf', 0);
-        uniforms.set1f('uOptBandMinNm', BAND_MIN_NM);
+        uniforms.set4f('uOptBand', ...bandShape(trace.band));
         uniforms.set1i('uOptBandBins', BAND_BINS);
 
         uniforms.set1i('uOptCellPass', 0);
@@ -870,6 +879,7 @@ export class LightTracer {
         let planes = 0;
         let farField = -1;
         let camera = -1;
+        const heatSensors = new Map<string, number>();
         world.sensors.forEach((sensor, index) => {
             const bins = uniforms.location(`uOptSensorBins[${index}]`);
             if (bins !== null) {
@@ -877,6 +887,10 @@ export class LightTracer {
             }
             if (sensor.kind === 'farField') {
                 farField = index;
+                return;
+            }
+            if (sensor.kind === 'heat') {
+                heatSensors.set(sensor.body, index);
                 return;
             }
             if (sensor.kind === 'camera') {
@@ -947,6 +961,7 @@ export class LightTracer {
                 uniforms.set2f(slot('uOptTransmission'), spectralScale(surfaceTransmittance(material)), material.kind === 'thinSheet' ? material.diffusion : 0);
                 materialBase += 1;
             }
+            uniforms.set1i(at('uOptBodySensor'), heatSensors.get(body.id) ?? -1);
             uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
             const grid = this.localGrids[index] ?? null;
             uniforms.set4f(at('uOptLocalGridA'), grid?.origin[0] ?? 0, grid?.origin[1] ?? 0, grid?.origin[2] ?? 0, grid?.cell ?? 1);
@@ -980,10 +995,10 @@ export class LightTracer {
     // --- Emissive bodies ----------------------------------------------------------
 
     /**
-     * Finds, for each emissive body, the cells of a grid over its box that
-     * the shell around its surface reaches into, once per world and program:
-     * the trace program's cell pass marks them, and their indices go into the
-     * cell list the launches draw from.
+     * Finds, once per world and program, the cells of a grid over each
+     * emissive body's box that the shell around its surface reaches into
+     * (they go into the cell list the launches draw from), and the surface
+     * area in each bin of every heat sensor.
      */
     private prepareSurfaces(frame: TraceFrame, uniforms: UniformBinder): void {
         if (this.surfaceFor?.world === frame.world && this.surfaceFor.programKey === this.traceKey) {
@@ -991,11 +1006,10 @@ export class LightTracer {
         }
         this.surfaceFor = { world: frame.world, programKey: this.traceKey };
         this.surfaceCells = new Map();
+        this.heatAreas = new Map();
         this.surfaceError = null;
-        const surfaces = frame.world.emitters
-            .map((emitter, index) => ({ emitter, index }))
-            .filter((entry): entry is { emitter: Extract<EmitterSpec, { kind: 'surface' }>; index: number } => entry.emitter.kind === 'surface');
-        if (surfaces.length === 0 || !this.traceProgram) {
+        const { emitters, sensors } = frame.world;
+        if (!this.traceProgram || !(emitters.some((emitter) => emitter.kind === 'surface') || sensors.some((sensor) => sensor.kind === 'heat'))) {
             return;
         }
         const gl = this.gl;
@@ -1007,54 +1021,38 @@ export class LightTracer {
         gl.bindVertexArray(this.emptyVao);
         gl.disable(gl.BLEND);
         this.bindTraceUniforms(uniforms, frame);
-        uniforms.set1i('uOptCellPass', 1);
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.cellPass.fbo);
 
         const lists: number[][] = [];
         let start = 0;
-        for (const { emitter, index } of surfaces) {
+        emitters.forEach((emitter, index) => {
+            if (emitter.kind !== 'surface') {
+                return;
+            }
             const body = frame.bodies.findIndex((candidate) => candidate.id === emitter.body);
             if (body < 0) {
                 this.surfaceError = `Emissive body '${emitter.body}' is not in the world.`;
-                continue;
+                return;
             }
-            const { min, max } = frame.bodies[body].localBounds;
-            const extent = [0, 1, 2].map((axis) => Math.max(1e-6, max[axis] - min[axis]));
-            // Cubic cells, as many as the grid holds.
-            let size = Math.cbrt((extent[0] * extent[1] * extent[2]) / MAX_SURFACE_CELLS);
-            let dims = extent.map((length) => Math.max(1, Math.ceil(length / size))) as [number, number, number];
-            while (dims[0] * dims[1] * dims[2] > MAX_SURFACE_CELLS) {
-                size *= 1.02;
-                dims = extent.map((length) => Math.max(1, Math.ceil(length / size))) as [number, number, number];
-            }
-            const eps = SHELL_EPS_CELLS * size;
-            const cells = dims[0] * dims[1] * dims[2];
-            const rows = Math.ceil(cells / CELL_PASS_WIDTH);
-            uniforms.set1i('uOptCellBody', body);
-            uniforms.set3f('uOptCellOrigin', min[0], min[1], min[2]);
-            uniforms.set1f('uOptCellSize', size);
-            uniforms.set3f('uOptCellDims', dims[0], dims[1], dims[2]);
-            uniforms.set1f('uOptCellEps', eps);
-            gl.viewport(0, 0, CELL_PASS_WIDTH, rows);
-            gl.drawArrays(gl.TRIANGLES, 0, 3);
-            const marks = new Float32Array(CELL_PASS_WIDTH * rows * 4);
-            gl.readBuffer(gl.COLOR_ATTACHMENT0);
-            gl.readPixels(0, 0, CELL_PASS_WIDTH, rows, gl.RGBA, gl.FLOAT, marks);
-            const active: number[] = [];
-            let shellCells = 0;
-            for (let cell = 0; cell < cells; cell++) {
-                if (marks[cell * 4] > 0.5) {
-                    active.push(cell);
-                    shellCells += marks[cell * 4 + 1];
-                }
-            }
+            const { grid, passes: [marks] } = this.measureCells(uniforms, frame.bodies[body], body, 1, false);
+            const active = [...marks.keys()].filter((cell) => marks[cell] >= 0);
             if (active.length === 0) {
                 this.surfaceError = `Emissive body '${emitter.body}' has no surface inside its bounds.`;
-                continue;
+                return;
             }
-            this.surfaceCells.set(index, { body, origin: [...min], size, dims, eps, start, count: active.length, areaMm2: (shellCells * size ** 3) / (2 * eps) });
+            // The wide shell finds points fast, but overfills a wall thinner than itself: the area is measured apart.
+            const { passes: areas } = this.measureCells(uniforms, frame.bodies[body], body, AREA_PASSES, true);
+            const areaMm2 = areas.reduce((total, cells) => total + cells.reduce((sum, area) => sum + Math.max(0, area), 0), 0) / AREA_PASSES;
+            this.surfaceCells.set(index, { body, ...grid, start, count: active.length, areaMm2 });
             lists.push(active);
             start += active.length;
+        });
+        for (const sensor of sensors) {
+            const body = sensor.kind === 'heat' ? frame.bodies.findIndex((candidate) => candidate.id === sensor.body) : -1;
+            if (sensor.kind === 'heat' && body >= 0) {
+                const { grid, passes } = this.measureCells(uniforms, frame.bodies[body], body, AREA_PASSES, true);
+                this.heatAreas.set(sensor.id, binSurfaceArea(grid, passes, frame.bodies[body], sensor.bins));
+            }
         }
         uniforms.set1i('uOptCellPass', 0);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1069,6 +1067,45 @@ export class LightTracer {
         gl.bindTexture(gl.TEXTURE_2D, this.surfaceCellsTexture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, SURFACE_CELL_WIDTH, rows, 0, gl.RED, gl.FLOAT, data);
         gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+
+    /**
+     * Runs the cell pass over body `index`, with its uniforms and target
+     * bound: per pass, each cell's surface area in mm², or -1 where the shell
+     * cannot reach. Passes differ in their random points only. With `exact`
+     * the shell stops short of the middle of the body's wall or floor: there
+     * one face's shell would run into the other's and hold too little.
+     */
+    private measureCells(uniforms: UniformBinder, body: TraceBody, index: number, passes: number, exact: boolean): { grid: CellGrid; passes: Float32Array[] } {
+        const gl = this.gl;
+        const { min, max } = body.localBounds;
+        const extent = [0, 1, 2].map((axis) => Math.max(1e-6, max[axis] - min[axis]));
+        // Cubic cells, as many as the grid holds.
+        let size = Math.cbrt((extent[0] * extent[1] * extent[2]) / MAX_SURFACE_CELLS);
+        let dims = extent.map((length) => Math.max(1, Math.ceil(length / size))) as [number, number, number];
+        while (dims[0] * dims[1] * dims[2] > MAX_SURFACE_CELLS) {
+            size *= 1.02;
+            dims = extent.map((length) => Math.max(1, Math.ceil(length / size))) as [number, number, number];
+        }
+        const thinnest = !exact || body.form === BODY_FORM_SOLID ? Infinity : 0.9 * Math.min(body.halfThicknessMm, body.floorMm > 0 ? body.floorMm / 2 : Infinity);
+        const eps = Math.min(SHELL_EPS_CELLS * size, thinnest);
+        const cells = dims[0] * dims[1] * dims[2];
+        const rows = Math.ceil(cells / CELL_PASS_WIDTH);
+        uniforms.set1i('uOptCellBody', index);
+        uniforms.set3f('uOptCellOrigin', min[0], min[1], min[2]);
+        uniforms.set1f('uOptCellSize', size);
+        uniforms.set3f('uOptCellDims', dims[0], dims[1], dims[2]);
+        uniforms.set1f('uOptCellEps', eps);
+        gl.viewport(0, 0, CELL_PASS_WIDTH, rows);
+        gl.readBuffer(gl.COLOR_ATTACHMENT0);
+        const marks = new Float32Array(CELL_PASS_WIDTH * rows * 4);
+        const areas = Array.from({ length: passes }, (_, pass) => {
+            uniforms.set1i('uOptCellPass', pass + 1);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.readPixels(0, 0, CELL_PASS_WIDTH, rows, gl.RGBA, gl.FLOAT, marks);
+            return Float32Array.from({ length: cells }, (_, cell) => (marks[cell * 4] > 0.5 ? (marks[cell * 4 + 1] * size ** 3) / (2 * eps) : -1));
+        });
+        return { grid: { origin: [...min], size, dims, eps }, passes: areas };
     }
 
     // --- Local bounds ----------------------------------------------------------------
@@ -1661,6 +1698,57 @@ const SPLAT_EVENTS_UNIT = 4;
  * The emitters as the trace shader's four vec4 arrays (see trace.frag.glsl),
  * with each one's cumulative share of the in-band flux, the photon's choice.
  */
+/**
+ * Shares the cells' areas out over a heat sensor's bins: a cell's by how far
+ * it reaches into each row, and by where a lattice of its points lies around
+ * the axis. A wall's two faces count as one.
+ */
+function binSurfaceArea(grid: CellGrid, passes: Float32Array[], body: TraceBody, [around, up]: [number, number]): HeatAreas {
+    const { min, max } = body.localBounds;
+    const faces = body.form === BODY_FORM_SOLID ? 1 : 2;
+    const [centreX, centreZ] = [(min[0] + max[0]) / 2, (min[2] + max[2]) / 2];
+    const rowHeight = (max[1] - min[1]) / up;
+    const [nx, ny, nz] = grid.dims;
+    const lattice = 4;
+    const perPass = passes.map(() => new Float64Array(around * up));
+    const wedges = new Float64Array(around);
+    for (let z = 0; z < nz; z++) {
+        for (let x = 0; x < nx; x++) {
+            wedges.fill(0);
+            for (let k = 0; k < lattice * lattice; k++) {
+                const px = grid.origin[0] + (x + ((k % lattice) + 0.5) / lattice) * grid.size - centreX;
+                const pz = grid.origin[2] + (z + (Math.floor(k / lattice) + 0.5) / lattice) * grid.size - centreZ;
+                const turn = Math.atan2(pz, px) / (2 * Math.PI);
+                wedges[Math.min(around - 1, Math.floor((turn - Math.floor(turn)) * around))] += 1 / (lattice * lattice);
+            }
+            const columns = [...wedges.keys()].filter((column) => wedges[column] > 0);
+            for (let y = 0; y < ny; y++) {
+                const cell = (z * ny + y) * nx + x;
+                if (passes[0][cell] < 0) {
+                    continue;
+                }
+                const from = (y * grid.size) / rowHeight;
+                const to = Math.min(up, ((y + 1) * grid.size) / rowHeight);
+                for (let row = Math.floor(from); row < to; row++) {
+                    const share = (Math.min(to, row + 1) - Math.max(from, row)) / (to - from) / faces;
+                    for (const column of columns) {
+                        passes.forEach((areas, pass) => { perPass[pass][row * around + column] += areas[cell] * share * wedges[column]; });
+                    }
+                }
+            }
+        }
+    }
+    const areaMm2 = new Float64Array(around * up);
+    const relativeError = new Float64Array(around * up);
+    for (let bin = 0; bin < areaMm2.length; bin++) {
+        const mean = perPass.reduce((total, areas) => total + areas[bin], 0) / passes.length;
+        const variance = perPass.reduce((total, areas) => total + (areas[bin] - mean) ** 2, 0) / (passes.length - 1);
+        areaMm2[bin] = mean;
+        relativeError[bin] = mean > 0 ? Math.sqrt(variance / passes.length) / mean : 0;
+    }
+    return { areaMm2, relativeError };
+}
+
 function packEmitters(emitters: EmitterSpec[], inBandW: number[], surfaces: Map<number, SurfaceCells>): { a: Float32Array; b: Float32Array; n: Float32Array; info: Float32Array } {
     const a = new Float32Array(4 * MAX_EMITTERS);
     const b = new Float32Array(4 * MAX_EMITTERS);

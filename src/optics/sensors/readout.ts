@@ -10,7 +10,7 @@
 import { chromaticity, correlatedColourTemperature, LUMENS_PER_WATT_AT_PEAK } from '../spectra/spectra';
 import { CAMERA_SLOT, CROSSING_SLOT, EVENT_KINDS, type EventKindKey } from '../tracer/events';
 import type { EmissionSummary } from '../world/emission';
-import { MAX_SENSOR_BINS, type CameraSensorSpec, type FarFieldSensorSpec, type LightWorld, type PlaneMode, type PlaneSensorSpec } from '../world/types';
+import { MAX_SENSOR_BINS, type CameraSensorSpec, type FarFieldSensorSpec, type HeatSensorSpec, type LightWorld, type PlaneMode, type PlaneSensorSpec } from '../world/types';
 import type { TallyAccumulator } from './accumulator';
 import type { AtlasSlot } from './atlas';
 
@@ -44,7 +44,40 @@ export interface WorldReadout {
     sensors: SensorReadout[];
 }
 
-export type SensorReadout = PlaneReadout | FarFieldReadout | CameraReadout;
+export type SensorReadout = PlaneReadout | FarFieldReadout | CameraReadout | HeatReadout;
+
+/** A body's surface behind each bin of its heat sensor, a wall's two faces counted as one. */
+export interface HeatAreas {
+    areaMm2: Float64Array;
+    /** Relative standard error of each, from measuring them at random points. */
+    relativeError: Float64Array;
+}
+
+/** What a body absorbs, on its surface and inside it, inside the traced band. */
+export interface HeatReadout {
+    kind: 'heat';
+    id: string;
+    body: string;
+    /** Around the body's vertical axis (from local +X towards +Z) × up its height. */
+    binsU: number;
+    binsV: number;
+    /** Absorbed power per area of surface, W/m²; row-major, up rows of around bins. 0 where a bin holds next to no surface. */
+    wattsPerM2: Float64Array;
+    /** Relative standard error of each bin (Infinity when empty). */
+    relativeError: Float64Array;
+    /** Absorbed power over the whole body, W, with its standard error. */
+    watts: number;
+    wattsSigma: number;
+    areaM2: number;
+    areaSigmaM2: number;
+    meanWattsPerM2: number;
+    maxWattsPerM2: number;
+    /** The 99th percentile of the lit bins: the top of the map's colour scale. */
+    scaleWattsPerM2: number;
+}
+
+/** Bins with less surface than this share of the mean bin's show no power density: a sliver of a wall's edge would top the map. */
+const HEAT_MIN_AREA = 0.1;
 
 /** What a camera saw: each pixel's mean luminance and colour over its solid angle. */
 export interface CameraReadout {
@@ -66,6 +99,27 @@ export interface CameraReadout {
     maxLuminance: number;
     /** The 99th percentile of the lit pixels: a filament seen directly would set any exposure to its own brightness. */
     scaleLuminance: number;
+}
+
+/** What a flat map shows of a sensor: its bins' values and the top of the colour scale. */
+export interface SensorMap {
+    values: Float64Array;
+    relativeError: Float64Array;
+    binsU: number;
+    binsV: number;
+    scale: number;
+    max: number;
+}
+
+/** A plane's illuminance or a body's absorbed power as a map; null for the far field and cameras. */
+export function sensorMap(readout: SensorReadout | null): SensorMap | null {
+    if (readout?.kind === 'plane') {
+        return { values: readout.lux, relativeError: readout.relativeError, binsU: readout.binsU, binsV: readout.binsV, scale: readout.scaleLux, max: readout.maxLux };
+    }
+    if (readout?.kind === 'heat') {
+        return { values: readout.wattsPerM2, relativeError: readout.relativeError, binsU: readout.binsU, binsV: readout.binsV, scale: readout.scaleWattsPerM2, max: readout.maxWattsPerM2 };
+    }
+    return null;
 }
 
 interface SensorTotals {
@@ -124,7 +178,7 @@ export interface FarFieldReadout extends SensorTotals {
     photons: number;
 }
 
-export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emission: EmissionSummary): WorldReadout {
+export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emission: EmissionSummary, heatAreas: ReadonlyMap<string, HeatAreas>): WorldReadout {
     const { photons } = accumulator;
     const lumensPerY = photons > 0 ? (LUMENS_PER_WATT_AT_PEAK * emission.inBandW) / photons : 0;
 
@@ -162,6 +216,9 @@ export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emis
             if (sensor.kind === 'plane') {
                 return readPlane(accumulator, slot, sensor, emission);
             }
+            if (sensor.kind === 'heat') {
+                return readHeat(accumulator, slot, sensor, emission, heatAreas.get(sensor.id) ?? null);
+            }
             return sensor.kind === 'camera'
                 ? readCamera(accumulator, slot, sensor, emission)
                 : readFarField(accumulator, slot, sensor, emission);
@@ -169,7 +226,7 @@ export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emis
     };
 }
 
-/** The slot's bins as (ΣwX, ΣwY, ΣwZ, Σw) and Σ(wY)² per bin, row-major (w = 1 without a portal). */
+/** The slot's bins as (ΣwX, ΣwY, ΣwZ, Σw) and Σ(wY)² per bin (Σw² for a heat sensor), row-major (w = 1 without a portal). */
 function sliceSlot(accumulator: TallyAccumulator, slot: AtlasSlot): { tally: Float64Array; squared: Float64Array } {
     const bins = slot.width * slot.height;
     const tally = new Float64Array(bins * 4);
@@ -263,6 +320,46 @@ function readPlane(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Plane
         centreLuxSigma: (Math.sqrt(centreVariance) * luxPerY) / centreBins.length,
         medianRelativeError: brightErrors.length > 0 ? brightErrors[Math.floor(brightErrors.length / 2)] : null,
         ...totals,
+    };
+}
+
+function readHeat(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: HeatSensorSpec, emission: EmissionSummary, areas: HeatAreas | null): HeatReadout {
+    const { photons } = accumulator;
+    const { tally, squared } = sliceSlot(accumulator, slot);
+    const wattsPerPhoton = photons > 0 ? emission.inBandW / photons : 0;
+    const wattsPerM2 = new Float64Array(squared.length);
+    const relativeError = new Float64Array(squared.length).fill(Infinity);
+    const areaMm2 = areas ? areas.areaMm2.reduce((total, area) => total + area, 0) : 0;
+    const least = (HEAT_MIN_AREA * areaMm2) / squared.length;
+    let sum = 0;
+    let sumSquared = 0;
+    let most = 0;
+    for (let bin = 0; bin < squared.length; bin++) {
+        const weight = tally[bin * 4 + 3];
+        sum += weight;
+        sumSquared += squared[bin];
+        if (areas && weight > 0 && areas.areaMm2[bin] > least) {
+            wattsPerM2[bin] = (weight * wattsPerPhoton) / (areas.areaMm2[bin] * 1e-6);
+            relativeError[bin] = Math.hypot(standardError(weight, squared[bin], photons) / weight, areas.relativeError[bin]);
+            most = Math.max(most, wattsPerM2[bin]);
+        }
+    }
+    const watts = sum * wattsPerPhoton;
+    return {
+        kind: 'heat',
+        id: sensor.id,
+        body: sensor.body,
+        binsU: slot.width,
+        binsV: slot.height,
+        wattsPerM2,
+        relativeError,
+        watts,
+        wattsSigma: standardError(sum, sumSquared, photons) * wattsPerPhoton,
+        areaM2: areaMm2 * 1e-6,
+        areaSigmaM2: areas ? Math.hypot(...areas.areaMm2.map((area, bin) => area * areas.relativeError[bin])) * 1e-6 : 0,
+        meanWattsPerM2: areaMm2 > 0 ? watts / (areaMm2 * 1e-6) : 0,
+        maxWattsPerM2: most,
+        scaleWattsPerM2: litPercentile(wattsPerM2, 0.99, most),
     };
 }
 

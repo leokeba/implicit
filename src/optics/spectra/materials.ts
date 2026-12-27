@@ -4,7 +4,7 @@
  * made from sRGB colours.
  */
 
-import { BAND_BINS, BAND_MAX_NM, BAND_MIN_NM, cieX, cieY, cieZ, XYZ_TO_SRGB } from './spectra';
+import { BAND_BINS, BAND_MAX_NM, BAND_MIN_NM, bandWavelength, cieX, cieY, cieZ, XYZ_TO_SRGB, type SpectralBand } from './spectra';
 
 /** Points (nm, value), nm increasing: linear between them, constant beyond the ends. */
 export interface SpectralCurve {
@@ -33,9 +33,9 @@ export function spectralAt(value: SpectralValue, nm: number): number {
     return points[points.length - 1][1];
 }
 
-/** The value at the centre of each 1 nm bin of the band: what the tracer reads. */
-export function spectralBins(value: SpectralValue): Float32Array {
-    return Float32Array.from({ length: BAND_BINS }, (_, bin) => spectralAt(value, BAND_MIN_NM + bin + 0.5));
+/** The value at the centre of each of the band's bins: what the tracer reads. */
+export function spectralBins(value: SpectralValue, band: SpectralBand): Float32Array {
+    return Float32Array.from({ length: BAND_BINS }, (_, bin) => spectralAt(value, bandWavelength(band, bin + 0.5)));
 }
 
 export function spectralPeak(value: SpectralValue): number {
@@ -53,7 +53,7 @@ export function spectralScale(value: SpectralValue): number {
     }
     let total = 0;
     let weighted = 0;
-    spectralBins(value).forEach((sample, bin) => {
+    spectralBins(value, 'visible').forEach((sample, bin) => {
         const weight = cieY(BAND_MIN_NM + bin + 0.5);
         total += weight;
         weighted += weight * sample;

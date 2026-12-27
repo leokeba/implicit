@@ -72,7 +72,9 @@ export function runFigures(source: FigureSource): RecordFigure[] {
         // A camera's pixels hold luminance, not flux.
         ...readout.sensors.flatMap((sensor) => sensor.kind === 'camera'
             ? []
-            : [{ label: `Flux on ${sensor.id}`, value: sensor.lumens, sigma: sensor.lumensSigma, unit: 'lm' }]),
+            : sensor.kind === 'heat'
+                ? [{ label: `Absorbed by ${sensor.body}`, value: sensor.watts, sigma: sensor.wattsSigma, unit: 'W' }]
+                : [{ label: `Flux on ${sensor.id}`, value: sensor.lumens, sigma: sensor.lumensSigma, unit: 'lm' }]),
         ...readout.events.map((share) => ({
             label: `Share: ${share.label}`,
             value: share.fraction * 100,

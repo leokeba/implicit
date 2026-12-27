@@ -10,11 +10,43 @@
  * CIE data replaces both once `spectra/*.json` exists.
  */
 
-/** The in-band spectral range every radiometric quantity refers to. */
+/** The visible band: what every radiometric quantity refers to unless the study traces the thermal one. */
 export const BAND_MIN_NM = 360;
 export const BAND_MAX_NM = 830;
-/** One sampling bin per nanometre. */
+/** Sampling bins of a band: one per nanometre of the visible one. */
 export const BAND_BINS = BAND_MAX_NM - BAND_MIN_NM;
+
+/**
+ * The band a run traces, cut into BAND_BINS bins: `visible`, 1 nm bins over
+ * 360–830 nm, or `thermal`, which goes on to 50 µm and so holds the heat a
+ * hot source radiates (over 99.8 % of its power from 1500 K up): half the
+ * bins 2 nm wide over the visible, the rest in equal ratios beyond it.
+ */
+export type SpectralBand = 'visible' | 'thermal';
+
+const THERMAL_KNEE_BIN = BAND_BINS / 2;
+const THERMAL_MAX_NM = 50_000;
+
+/** What trace.frag.glsl's optBandNm() takes: the first wavelength, the bins' width up to the knee, the knee's bin, the growth rate per bin beyond it. */
+export function bandShape(band: SpectralBand): [number, number, number, number] {
+    return band === 'visible'
+        ? [BAND_MIN_NM, 1, BAND_BINS, 0]
+        : [BAND_MIN_NM, (BAND_MAX_NM - BAND_MIN_NM) / THERMAL_KNEE_BIN, THERMAL_KNEE_BIN, Math.log(THERMAL_MAX_NM / BAND_MAX_NM) / (BAND_BINS - THERMAL_KNEE_BIN)];
+}
+
+/** The wavelength (nm) `x` bins into the band. */
+export function bandWavelength(band: SpectralBand, x: number): number {
+    const [start, width, knee, rate] = bandShape(band);
+    return (start + width * Math.min(x, knee)) * Math.exp(rate * Math.max(0, x - knee));
+}
+
+/** Per bin, its centre and width, nm. */
+function bandBins(band: SpectralBand): Array<{ nm: number; width: number }> {
+    return Array.from({ length: BAND_BINS }, (_, bin) => ({
+        nm: bandWavelength(band, bin + 0.5),
+        width: bandWavelength(band, bin + 1) - bandWavelength(band, bin),
+    }));
+}
 
 /** Maximum luminous efficacy, lm/W. */
 export const LUMENS_PER_WATT_AT_PEAK = 683;
@@ -59,7 +91,7 @@ export function planckRadiance(nm: number, temperatureK: number): number {
 }
 
 export interface EmissionSpectrum {
-    /** Cumulative distribution over 1 nm bins: BAND_BINS + 1 entries, 0 to 1. */
+    /** Cumulative distribution over the band's bins: BAND_BINS + 1 entries, 0 to 1. */
     cdf: Float32Array;
     /** Share of the total emitted power that falls inside the band. */
     inBandFraction: number;
@@ -71,17 +103,16 @@ export interface EmissionSpectrum {
     chromaticity: { x: number; y: number };
 }
 
-/** Builds the sampling table and summaries from a spectral density over the band. */
-function tabulate(density: (nm: number) => number, inBandFraction: number): EmissionSpectrum {
+/** Builds the sampling table and summaries from a spectral density (per nm) over the band. */
+function tabulate(density: (nm: number) => number, inBandFraction: number, band: SpectralBand): EmissionSpectrum {
     const cdf = new Float32Array(BAND_BINS + 1);
     const running = new Float64Array(BAND_BINS + 1);
     let total = 0;
     let sumX = 0;
     let sumY = 0;
     let sumZ = 0;
-    for (let bin = 0; bin < BAND_BINS; bin++) {
-        const nm = BAND_MIN_NM + bin + 0.5;
-        const value = density(nm);
+    for (const [bin, { nm, width }] of bandBins(band).entries()) {
+        const value = density(nm) * width;
         total += value;
         sumX += value * cieX(nm);
         sumY += value * cieY(nm);
@@ -105,8 +136,8 @@ function tabulate(density: (nm: number) => number, inBandFraction: number): Emis
  * A grey body at `temperatureK`: the spectrum's shape is Planck's, whatever
  * the emissivity, so the sampling table and efficacy follow from T alone.
  */
-export function greyBodySpectrum(temperatureK: number): EmissionSpectrum {
-    return thermalSpectrum(temperatureK, () => 1, 1);
+export function greyBodySpectrum(temperatureK: number, band: SpectralBand = 'visible'): EmissionSpectrum {
+    return thermalSpectrum(temperatureK, () => 1, 1, band);
 }
 
 /**
@@ -117,12 +148,36 @@ export function greyBodySpectrum(temperatureK: number): EmissionSpectrum {
  * since the electrical power model's radiated fraction counts every
  * wavelength.
  */
-export function tungstenSpectrum(temperatureK: number): EmissionSpectrum {
+export function tungstenSpectrum(temperatureK: number, band: SpectralBand): EmissionSpectrum {
+    const total = tungstenTotalEmissivity(temperatureK);
+    const exponent = band === 'thermal' ? tungstenInfraredExponent(temperatureK, total) : 0;
     return thermalSpectrum(
         temperatureK,
-        (nm) => tungstenEmissivity(nm, temperatureK),
-        tungstenTotalEmissivity(temperatureK),
+        (nm) => tungstenEmissivity(Math.min(nm, TUNGSTEN_FIT_MAX_NM), temperatureK) * (Math.max(nm, TUNGSTEN_FIT_MAX_NM) / TUNGSTEN_FIT_MAX_NM) ** -exponent,
+        total,
+        band,
     );
+}
+
+/** Where Larrabee's fit ends; beyond it tungsten's emissivity falls as a power of the wavelength. */
+const TUNGSTEN_FIT_MAX_NM = 926;
+
+/** The power that makes the whole spectrum radiate the total emissivity measured at this temperature. */
+function tungstenInfraredExponent(temperatureK: number, totalEmissivity: number): number {
+    const bins = bandBins('thermal').map(({ nm, width }) => ({ nm, power: planckRadiance(nm, temperatureK) * width }));
+    const sum = (weight: (nm: number) => number): number => bins.reduce((total, { nm, power }) => total + weight(nm) * power, 0);
+    const target = totalEmissivity * sum(() => 1);
+    let [low, high] = [0, 4];
+    for (let step = 0; step < 40; step++) {
+        const middle = (low + high) / 2;
+        const radiated = sum((nm) => tungstenEmissivity(Math.min(nm, TUNGSTEN_FIT_MAX_NM), temperatureK) * (Math.max(nm, TUNGSTEN_FIT_MAX_NM) / TUNGSTEN_FIT_MAX_NM) ** -middle);
+        if (radiated > target) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return (low + high) / 2;
 }
 
 /**
@@ -162,15 +217,15 @@ export function tungstenTotalEmissivity(temperatureK: number): number {
  * A thermal emitter: `emissivity(λ)` times Planck's radiance. The in-band
  * share is ∫band ε B dλ against the total radiance ε_total σT⁴/π.
  */
-function thermalSpectrum(temperatureK: number, emissivity: (nm: number) => number, totalEmissivity: number): EmissionSpectrum {
+function thermalSpectrum(temperatureK: number, emissivity: (nm: number) => number, totalEmissivity: number, band: SpectralBand): EmissionSpectrum {
     const density = (nm: number): number => emissivity(nm) * planckRadiance(nm, temperatureK);
     let inBand = 0;
-    for (let bin = 0; bin < BAND_BINS; bin++) {
-        inBand += density(BAND_MIN_NM + bin + 0.5);
+    for (const { nm, width } of bandBins(band)) {
+        inBand += density(nm) * width;
     }
-    // ∫ε B dλ over the band (1 nm bins) against ε_total σT⁴/π over all wavelengths.
+    // ∫ε B dλ over the band against ε_total σT⁴/π over all wavelengths.
     const totalRadiance = (totalEmissivity * STEFAN_BOLTZMANN * temperatureK ** 4) / Math.PI;
-    return tabulate(density, (inBand * 1e-9) / totalRadiance);
+    return tabulate(density, (inBand * 1e-9) / totalRadiance, band);
 }
 
 /** Pump and phosphor bands of the parametric white LED. */
@@ -187,10 +242,10 @@ function gaussian(nm: number, mu: number, sigma: number): number {
  * A phosphor-converted white LED, parametric: a 450 nm pump plus one broad
  * phosphor band. The phosphor's peak and the pump's share are solved so the
  * light lands on the Planckian locus at the requested CCT (about 613 nm at
- * 2200 K down to 557 nm at 6500 K). A stand-in until measured SPD tables
- * exist; all of its power is inside the band.
+ * 2200 K down to 557 nm at 6500 K). A stand-in for a measured spectrum
+ * (measuredSpectrum); all of its power is inside the band.
  */
-export function whiteLedSpectrum(cct: number): EmissionSpectrum {
+export function whiteLedSpectrum(cct: number, band: SpectralBand): EmissionSpectrum {
     const target = uv(greyBodySpectrum(cct).chromaticity);
     const pumpXyz = tristimulus((nm) => gaussian(nm, LED_PUMP_NM, LED_PUMP_SIGMA_NM));
     // The mixture's tristimulus values are linear in the pump's share, so
@@ -211,7 +266,25 @@ export function whiteLedSpectrum(cct: number): EmissionSpectrum {
     const phosphorXyzAt = (peak: number) => tristimulus((nm) => gaussian(nm, peak, LED_PHOSPHOR_SIGMA_NM));
     const phosphorNm = goldenMinimum(520, 660, (peak) => bestPump(phosphorXyzAt(peak)).distance);
     const { pump } = bestPump(phosphorXyzAt(phosphorNm));
-    return tabulate((nm) => pump * gaussian(nm, LED_PUMP_NM, LED_PUMP_SIGMA_NM) + gaussian(nm, phosphorNm, LED_PHOSPHOR_SIGMA_NM), 1);
+    return tabulate((nm) => pump * gaussian(nm, LED_PUMP_NM, LED_PUMP_SIGMA_NM) + gaussian(nm, phosphorNm, LED_PHOSPHOR_SIGMA_NM), 1, band);
+}
+
+/**
+ * A measured spectrum: relative power per nm at increasing wavelengths,
+ * linear between the points and nothing beyond them. All of its power counts
+ * as inside the band, so the table should cover what the source emits.
+ */
+export function measuredSpectrum(points: ReadonlyArray<readonly [number, number]>, band: SpectralBand): EmissionSpectrum {
+    const density = (nm: number): number => {
+        const next = points.findIndex(([at]) => nm <= at);
+        if (next < 0 || nm < points[0][0]) {
+            return 0;
+        }
+        const [x1, y1] = points[next];
+        const [x0, y0] = points[Math.max(0, next - 1)];
+        return x1 > x0 ? y0 + ((y1 - y0) * (nm - x0)) / (x1 - x0) : y1;
+    };
+    return tabulate(density, 1, band);
 }
 
 type Vec3Tuple = [number, number, number];

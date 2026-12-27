@@ -103,9 +103,9 @@ uniform sampler2D uOptStateB;   // xyz: direction, w: the second's
 uniform sampler2D uOptStateC;   // x: -1 once ended, else next segment + 512 · (the body it is inside + 1, 0 in the air) + 8192 · passes the photon has run (below 512) + 2²² when it has just come off that body's surface; y: photons launched so far; zw: the third's and fourth's weights
 
 uniform sampler2D uOptSpectrumCdf;    // BAND_BINS + 1 wide: a row per emitter (r: its CDF at the bin's start, gba: CIE XYZ at the bin's centre), then a guide row per emitter: where the search for a share of its spectrum starts
-uniform float uOptBandMinNm;
+uniform vec4 uOptBand;               // the band's bins in nm (optBandNm; spectra.ts bandShape)
 uniform int uOptBandBins;
-// Materials and media that depend on wavelength: one texel per nm bin, a row
+// Materials and media that depend on wavelength: one texel per bin of the band, a row
 // per surface material (reflectance, transmittance), then one per body's
 // medium and one for the air's (scattering, absorption, per mm).
 uniform sampler2D uOptSpectra;
@@ -122,8 +122,8 @@ uniform vec4 uOptEmitterInfo[OPT_MAX_EMITTERS];  // x: kind (0 tube, 1 sphere, 2
 // first entry and count of its cells in uOptSurfaceCells, and the body.
 uniform sampler2D uOptSurfaceCells;               // R32F, OPT_SURFACE_CELL_WIDTH wide: cell indices, every emissive body's in turn
 
-// The cell pass (uOptCellPass = 1) marks which cells of one body's grid can
-// hold shell points, instead of tracing.
+// The cell pass (uOptCellPass > 0, which keys its random numbers) marks which
+// cells of one body's grid can hold shell points, instead of tracing.
 uniform int uOptCellPass;
 uniform int uOptCellBody;
 uniform vec3 uOptCellOrigin;
@@ -211,6 +211,7 @@ uniform int uOptSpectral[OPT_MAX_MATERIALS];          // 1: reflectance and tran
 uniform float uOptGlossExponent[OPT_MAX_MATERIALS];   // glossy: e of the cos^e lobe
 uniform vec2 uOptTransmission[OPT_MAX_MATERIALS];     // thin sheet: transmittance, and the share of it leaving diffusely
 uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
+uniform int uOptBodySensor[OPT_BODY_COUNT];        // the heat sensor counting what the body absorbs, -1 for none
 #ifdef OPT_LOCAL_BOUNDS
 // A body's grid of local bounds (see optLocalInvBound): xyz its origin (local
 // mm), w the cell size; xyz the cells per axis, w its first entry in
@@ -266,7 +267,7 @@ layout(location = 6) out uvec4 outEvent3;
 layout(location = 7) out uvec4 outEvent4;
 #endif
 
-// The photon's four wavelengths (nm), their colour matching values (a column
+// The photon's four wavelengths (in bins along the band; optBandNm gives nm), their colour matching values (a column
 // each) and their weights.
 vec4 optLambdas = vec4(0.0);
 mat4x3 optColours = mat4x3(0.0);
@@ -439,10 +440,15 @@ vec3 optHgDirection(vec3 axis, float g) {
     return normalize(axis * cosTheta + (t * cos(phi) + b * sin(phi)) * sinTheta);
 }
 
-// Emitter e's wavelength at the share u of its spectrum, and its colour
-// matching values (its 1 nm bin's).
+// The wavelength (nm) x bins into the band.
+float optBandNm(float x) {
+    return (uOptBand.x + uOptBand.y * min(x, uOptBand.z)) * exp(uOptBand.w * max(x - uOptBand.z, 0.0));
+}
+
+// Emitter e's wavelength (in bins) at the share u of its spectrum, and its
+// colour matching values (its bin's).
 float optWavelengthAt(int e, float u, out vec3 colour) {
-    // Inverse CDF over 1 nm bins, uniform within a bin: from the bin the
+    // Inverse CDF over the band's bins, uniform within a bin: from the bin the
     // guide gives for this slice of u, on to the one that holds it.
     int slot = min(int(u * float(uOptBandBins)), uOptBandBins - 1);
     int lo = int(texelFetch(uOptSpectrumCdf, ivec2(slot, OPT_MAX_EMITTERS + e), 0).r + 0.5);
@@ -457,7 +463,7 @@ float optWavelengthAt(int e, float u, out vec3 colour) {
     float c0 = low.r;
     float c1 = high.r;
     float f = c1 > c0 ? clamp((u - c0) / (c1 - c0), 0.0, 1.0) : 0.5;
-    return uOptBandMinNm + float(lo) + f;
+    return float(lo) + f;
 }
 
 // Draws the four wavelengths from emitter e's spectrum: one random share of
@@ -475,7 +481,7 @@ void optDrawWavelengths(int e) {
 // Row `row` of uOptSpectra at the four wavelengths: its two channels.
 void optSpectraAt(int row, out vec4 first, out vec4 second) {
     for (int k = 0; k < 4; k++) {
-        int bin = clamp(int(optLambdas[k] - uOptBandMinNm), 0, uOptBandBins - 1);
+        int bin = clamp(int(optLambdas[k]), 0, uOptBandBins - 1);
         vec2 value = texelFetch(uOptSpectra, ivec2(bin, row), 0).rg;
         first[k] = value.r;
         second[k] = value.g;
@@ -556,9 +562,8 @@ void optSurfaceSpectra(int slot, out vec4 reflectance, out vec4 transmittance) {
 }
 #endif
 
-// Emitter e's spectral density at λ (per nm): its CDF's step over the 1 nm bin.
-float optSpectrumDensity(int e, float lambda) {
-    float x = lambda - uOptBandMinNm;
+// Emitter e's spectral density x bins into the band (per bin): its CDF's step there.
+float optSpectrumDensity(int e, float x) {
     if (x < 0.0 || x >= float(uOptBandBins)) {
         return 0.0;
     }
@@ -1377,11 +1382,27 @@ vec3 optBodyNormal(int i, vec3 p) {
     return normalize(optBodyWorldDirection(i, optBodyLocalGradient(i, optBodyLocal(i, p))));
 }
 
+// Ends the photon absorbed at p by body i, on its surface or inside it: in
+// the bin of its heat sensor, if it has one (around the vertical axis of the
+// body's box, and up it).
+void optEndAbsorbed(int i, vec3 p, int kind) {
+    vec2 uv = vec2(0.0);
+    if (uOptBodySensor[i] >= 0) {
+        vec3 lo = uOptBodyMin[i];
+        vec3 hi = uOptBodyMax[i];
+        vec3 q = optBodyLocal(i, p);
+        vec2 across = q.xz - 0.5 * (lo.xz + hi.xz);
+        uv = vec2(dot(across, across) > 0.0 ? fract(atan(across.y, across.x) / (2.0 * OPT_PI)) : 0.0, (q.y - lo.y) / (hi.y - lo.y));
+    }
+    optEnd(uv, kind, uOptBodySensor[i]);
+}
+
 // --- Dielectric bodies -------------------------------------------------------------
 
+// `lambda` in bins, as the photon's.
 float optBodyIndex(int i, float lambda) {
     vec2 cauchy = uOptBodyCauchy[i];
-    float um = lambda * 1e-3;
+    float um = optBandNm(lambda) * 1e-3;
     return cauchy.x + cauchy.y / (um * um);
 }
 
@@ -2409,9 +2430,9 @@ vec4 optGuideSample(vec2 pixel) {
 
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
-    if (uOptCellPass == 1) {
+    if (uOptCellPass > 0) {
         int index = texel.y * OPT_CELL_PASS_WIDTH + texel.x;
-        optState = optPcg(uint(index) ^ 0x2545f491u);
+        optState = optPcg(uint(index) ^ optPcg(uint(uOptCellPass)));
         float reached = optCellActive(index);
         outStateA = vec4(reached, reached > 0.0 ? optCellShellShare(index) : 0.0, 0.0, 0.0);
         return;
@@ -2606,6 +2627,12 @@ void main() {
                 optCameraFromAir(p, rd);
             }
             if (!optDecide(scattering / max(sigmaT, vec4(1e-30)))) {
+#if OPT_BODY_COUNT > 0
+                if (optMedium >= 0) {
+                    optEndAbsorbed(optMedium, p, OPT_EVENT_MEDIUM);
+                    return;
+                }
+#endif
                 optEnd(vec2(0.0), OPT_EVENT_MEDIUM, -1);
                 return;
             }
@@ -2665,7 +2692,7 @@ void main() {
                 if (u >= meanReflectance + meanTransmittance) {
                     float absorbed = 1.0 - meanReflectance - meanTransmittance;
                     optWeights *= absorbed > 0.0 ? max(1.0 - reflectance - transmittance, 0.0) / absorbed : vec4(1.0);
-                    optEnd(vec2(0.0), OPT_EVENT_BODY, -1);
+                    optEndAbsorbed(body, p, OPT_EVENT_BODY);
                     return;
                 }
                 optWeights *= transmittance / meanTransmittance;
@@ -2704,7 +2731,7 @@ void main() {
                 survives = optDecide(reflectance);
             }
             if (!survives) {
-                optEnd(vec2(0.0), OPT_EVENT_BODY, -1);
+                optEndAbsorbed(body, p, OPT_EVENT_BODY);
                 return;
             }
             if (!hasNormal) {
@@ -2715,7 +2742,7 @@ void main() {
                 rd = optPhongDirection(reflect(rd, n), uOptGlossExponent[slot]);
                 if (dot(rd, n) <= 0.0) {
                     // The lobe reached under the surface: absorbed there.
-                    optEnd(vec2(0.0), OPT_EVENT_BODY, -1);
+                    optEndAbsorbed(body, p, OPT_EVENT_BODY);
                     return;
                 }
             } else {

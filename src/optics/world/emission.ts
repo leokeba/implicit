@@ -3,11 +3,11 @@
  * readout scales tallies by (OPTICS-PLAN.md section 4.6, "Power").
  */
 
-import { greyBodySpectrum, tungstenSpectrum, whiteLedSpectrum, type EmissionSpectrum } from '../spectra/spectra';
+import { greyBodySpectrum, measuredSpectrum, tungstenSpectrum, whiteLedSpectrum, type EmissionSpectrum, type SpectralBand } from '../spectra/spectra';
 import type { EmitterSpec, SpectrumSpec } from './types';
 
 export interface EmissionSummary {
-    /** Radiant flux inside the band, W, over every emitter. */
+    /** Radiant flux inside the traced band, W, over every emitter. */
     inBandW: number;
     /** Luminous flux, lm, over every emitter. */
     luminousLm: number;
@@ -23,36 +23,47 @@ export interface EmissionSummary {
     emitterLm: number[];
 }
 
-export function spectrumKey(spectrum: SpectrumSpec): string {
-    return spectrum.kind === 'whiteLed' ? `whiteLed:${spectrum.cct}` : `${spectrum.kind}:${spectrum.temperatureK}`;
+export function spectrumKey(spectrum: SpectrumSpec, band: SpectralBand): string {
+    return `${band}:${JSON.stringify(spectrum)}`;
 }
 
 const spectrumCache = new Map<string, EmissionSpectrum>();
 
-export function emissionSpectrum(spectrum: SpectrumSpec): EmissionSpectrum {
-    const key = spectrumKey(spectrum);
+function tabulateSpectrum(spectrum: SpectrumSpec, band: SpectralBand): EmissionSpectrum {
+    switch (spectrum.kind) {
+        case 'planck':
+            return greyBodySpectrum(spectrum.temperatureK, band);
+        case 'tungsten':
+            return tungstenSpectrum(spectrum.temperatureK, band);
+        case 'whiteLed':
+            return whiteLedSpectrum(spectrum.cct, band);
+        case 'measured':
+            return measuredSpectrum(spectrum.points, band);
+    }
+}
+
+export function emissionSpectrum(spectrum: SpectrumSpec, band: SpectralBand): EmissionSpectrum {
+    const key = spectrumKey(spectrum, band);
     let table = spectrumCache.get(key);
     if (!table) {
-        table = spectrum.kind === 'planck'
-            ? greyBodySpectrum(spectrum.temperatureK)
-            : spectrum.kind === 'tungsten' ? tungstenSpectrum(spectrum.temperatureK) : whiteLedSpectrum(spectrum.cct);
+        table = tabulateSpectrum(spectrum, band);
         spectrumCache.set(key, table);
     }
     return table;
 }
 
-/** In-band radiant flux of one emitter, W. */
-export function emitterInBandW(emitter: EmitterSpec): number {
-    const spectrum = emissionSpectrum(emitter.spectrum);
+/** Radiant flux of one emitter inside the band, W. */
+export function emitterInBandW(emitter: EmitterSpec, band: SpectralBand): number {
+    const spectrum = emissionSpectrum(emitter.spectrum, band);
     const { power } = emitter;
     return power.kind === 'electrical'
         ? power.electricalW * power.radiatedFraction * spectrum.inBandFraction
         : power.kind === 'luminous'
             ? power.lumens / spectrum.inBandEfficacy
-            : power.inBandW;
+            : power.inBandW * (spectrum.inBandFraction / emissionSpectrum(emitter.spectrum, 'visible').inBandFraction);
 }
 
-export function emissionSummary(emitters: EmitterSpec[]): EmissionSummary {
+export function emissionSummary(emitters: EmitterSpec[], band: SpectralBand): EmissionSummary {
     let inBandW = 0;
     let radiatedW = 0;
     let luminousLm = 0;
@@ -63,8 +74,8 @@ export function emissionSummary(emitters: EmitterSpec[]): EmissionSummary {
     const xyz: [number, number, number] = [0, 0, 0];
     const emitterLm: number[] = [];
     const perEmitter = emitters.map((emitter) => {
-        const spectrum = emissionSpectrum(emitter.spectrum);
-        const watts = emitterInBandW(emitter);
+        const spectrum = emissionSpectrum(emitter.spectrum, band);
+        const watts = emitterInBandW(emitter, band);
         const lumens = watts * spectrum.inBandEfficacy;
         const { x, y } = spectrum.chromaticity;
         inBandW += watts;

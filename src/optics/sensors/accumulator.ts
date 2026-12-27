@@ -19,7 +19,7 @@ export interface CameraTallies {
 export class TallyAccumulator {
     /** Per atlas texel: ΣX, ΣY, ΣZ, count (interleaved by 4). */
     public readonly tally: Float64Array;
-    /** Per atlas texel: ΣY². */
+    /** Per atlas texel: ΣY², or Σw² in a heat sensor's bins. */
     public readonly tallySquared: Float64Array;
     /** Per event kind: photon count, ΣwY, Σ(wY)² and Σw (interleaved by 4). */
     public readonly events: Float64Array;

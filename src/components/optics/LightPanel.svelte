@@ -2,6 +2,7 @@
     import type { LightSession, LightSessionState } from '../../optics/light-session';
     import { divergingGradient, LOG_DECADES, rampGradient, renderDiverging } from '../../optics/sensors/false-colour';
     import { planeDifference, type DifferenceMode } from '../../optics/sensors/difference';
+    import { sensorMap } from '../../optics/sensors/readout';
     import type { StudyParamSpec } from '../../optics/study/params';
     import { downloadBlob, downloadTextFile } from '../../ui/file-export';
     import { lineProfile, type PlanePointMm } from '../../optics/sensors/profile';
@@ -13,7 +14,7 @@
 
     let view = $state<LightSessionState | null>(null);
     let mapCanvas = $state<HTMLCanvasElement | null>(null);
-    let hover = $state<{ u: number; v: number; lux: number; error: number } | null>(null);
+    let hover = $state<{ u: number; v: number; value: number; error: number } | null>(null);
 
     $effect(() => session.subscribe((next) => {
         view = next;
@@ -62,10 +63,13 @@
     const readout = $derived(selectedReadout?.kind === 'plane' ? selectedReadout : null);
     const farReadout = $derived(selectedReadout?.kind === 'farField' ? selectedReadout : null);
     const cameraView = $derived(selectedReadout?.kind === 'camera' ? selectedReadout : null);
+    const heat = $derived(selectedReadout?.kind === 'heat' ? selectedReadout : null);
+    const map = $derived(sensorMap(selectedReadout));
+    const formatMapValue = $derived(heat ? formatHeat : formatLux);
     const planeSpec = $derived(selectedSensor?.kind === 'plane' ? selectedSensor : null);
     // What a plane's bins hold: illuminance, or for a fluence slice the fluence rate (also lm/m²).
     const quantity = $derived(planeSpec?.mode === 'fluence' ? 'Fluence rate' : 'Illuminance');
-    const mapTitle = $derived(planeSpec?.mode === 'fluence'
+    const mapTitle = $derived(heat ? `Heat absorbed by ${heat.body}` : planeSpec?.mode === 'fluence'
         ? 'Slice fluence rate'
         : planeSpec?.mode === 'irradiance' ? 'Slice illuminance (front)' : 'Receiver illuminance');
     const axisLabels = $derived({
@@ -85,7 +89,7 @@
         void view?.selectedSensorId;
         profileLine = null;
     });
-    const legendMin = $derived(view?.scale === 'log' && readout ? readout.scaleLux / 10 ** LOG_DECADES : 0);
+    const legendMin = $derived(view?.scale === 'log' && map ? map.scale / 10 ** LOG_DECADES : 0);
     const statusLabel = $derived.by(() => {
         switch (view?.status) {
             case 'tracing':
@@ -114,6 +118,10 @@
             return `${value.toFixed(0)} lx`;
         }
         return `${value.toPrecision(3)} lx`;
+    }
+
+    function formatHeat(value: number): string {
+        return Number.isFinite(value) ? `${Math.abs(value) >= 1000 ? value.toFixed(0) : value.toPrecision(3)} W/m²` : '–';
     }
 
     function formatCount(value: number): string {
@@ -187,7 +195,7 @@
 
     function handleMapPointer(event: PointerEvent): void {
         const canvas = mapCanvas;
-        const current = readout;
+        const current = map;
         if (!canvas || !current) {
             hover = null;
             return;
@@ -206,7 +214,7 @@
             return;
         }
         const bin = v * current.binsU + u;
-        hover = { u, v, lux: current.lux[bin], error: current.relativeError[bin] };
+        hover = { u, v, value: current.values[bin], error: current.relativeError[bin] };
     }
 
     function hoverPositionMm(index: number, bins: number, axis: 0 | 1): string {
@@ -263,7 +271,7 @@
     /** The receiver map as drawn, each bin scaled up to whole pixels at least 1024 wide. */
     function exportPng(): void {
         const source = mapCanvas;
-        if (!source || !readout || !view) {
+        if (!source || !map || !selectedReadout || !view) {
             return;
         }
         const factor = Math.max(1, Math.ceil(1024 / Math.max(source.width, source.height)));
@@ -276,7 +284,7 @@
         }
         context.imageSmoothingEnabled = false;
         context.drawImage(source, 0, 0, canvas.width, canvas.height);
-        const name = `light-${view.studyId ?? 'study'}-${readout.id}-${view.scale}-max${readout.scaleLux.toPrecision(3)}lx.png`;
+        const name = `light-${view.studyId ?? 'study'}-${selectedReadout.id}-${view.scale}-max${map.scale.toPrecision(3)}${heat ? 'wm2' : 'lx'}.png`;
         canvas.toBlob((blob) => {
             if (blob) {
                 downloadBlob(name, blob);
@@ -647,27 +655,36 @@
                             <line x1={profileLine.from[0]} y1={-profileLine.from[1]} x2={profileLine.to[0]} y2={-profileLine.to[1]} />
                         </svg>
                     {/if}
-                    <span class="light-axis light-axis-u">u {axisLabels.u} →</span>
-                    <span class="light-axis light-axis-v">v {axisLabels.v} ↑</span>
+                    <span class="light-axis light-axis-u">{heat ? 'around, from +X to +Z' : `u ${axisLabels.u}`} →</span>
+                    <span class="light-axis light-axis-v">{heat ? 'height' : `v ${axisLabels.v}`} ↑</span>
                 </div>
                 <div class="light-legend">
                     <span class="light-legend-bar" style={`background: ${rampGradient()}`}></span>
                     <div class="light-legend-labels">
-                        <span>{readout ? formatLux(legendMin) : '–'}</span>
+                        <span>{map ? formatMapValue(legendMin) : '–'}</span>
                         <div class="segmented" role="group" aria-label="Map scale">
                             <button type="button" aria-pressed={view.scale === 'linear'} onclick={() => session.setScale('linear')}>Linear</button>
                             <button type="button" aria-pressed={view.scale === 'log'} onclick={() => session.setScale('log')}>Log</button>
                         </div>
-                        <span>{readout ? `${readout.scaleLux < readout.maxLux ? '≥ ' : ''}${formatLux(readout.scaleLux)}` : '–'}</span>
+                        <span>{map ? `${map.scale < map.max ? '≥ ' : ''}${formatMapValue(map.scale)}` : '–'}</span>
                     </div>
                 </div>
                 <p class="group-caption light-hover">
-                    {#if hover && readout}
-                        u {hoverPositionMm(hover.u, readout.binsU, 0)} mm, v {hoverPositionMm(hover.v, readout.binsV, 1)} mm: {formatLux(hover.lux)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
+                    {#if hover && heat}
+                        {((hover.u * 360) / heat.binsU).toFixed(0)}–{(((hover.u + 1) * 360) / heat.binsU).toFixed(0)}° around, {((hover.v * 100) / heat.binsV).toFixed(0)}–{(((hover.v + 1) * 100) / heat.binsV).toFixed(0)} % up: {formatHeat(hover.value)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
+                    {:else if heat}
+                        Point at the map to read a bin. Bins: {heat.binsU} around × {heat.binsV} up.
+                    {:else if hover && readout}
+                        u {hoverPositionMm(hover.u, readout.binsU, 0)} mm, v {hoverPositionMm(hover.v, readout.binsV, 1)} mm: {formatLux(hover.value)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
                     {:else}
                         Point at the map to read a bin; drag across it for a profile.{#if readout && planeSpec} Bins: {readout.binsU} × {readout.binsV} over {planeSpec.sizeMm[0]} × {planeSpec.sizeMm[1]} mm.{/if}
                     {/if}
                 </p>
+                {#if heat}
+                    <p class="group-caption">
+                        Power absorbed per m² of surface (a wall counts once, not once per face), on it and inside it. {view.band === 'thermal' ? 'Light and infrared, 360 nm to 50 µm' : 'Visible light only: the study traces 360–830 nm'}. Heat carried by warm air is not in it.
+                    </p>
+                {/if}
                 {#if planeSpec && planeSpec.mode !== 'absorb'}
                     <p class="group-caption">
                         {planeSpec.mode === 'fluence'
@@ -692,6 +709,24 @@
         {/if}
 
         <section class="inspector-summary" aria-label="Light summary">
+            {#if heat}
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Absorbed</span>
+                    <strong class="summary-chip-value">{heat.watts.toPrecision(3)} ± {heat.wattsSigma.toPrecision(2)} W</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Peak</span>
+                    <strong class="summary-chip-value">{formatHeat(heat.maxWattsPerM2)}</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Mean</span>
+                    <strong class="summary-chip-value">{formatHeat(heat.meanWattsPerM2)}</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Surface</span>
+                    <strong class="summary-chip-value">{(heat.areaM2 * 1e4).toPrecision(3)} cm²</strong>
+                </article>
+            {/if}
             {#if readout}
                 <article class="summary-chip">
                     <span class="summary-chip-label">Centre</span>
@@ -711,7 +746,7 @@
             {/if}
             <article class="summary-chip">
                 <span class="summary-chip-label">Source</span>
-                <strong class="summary-chip-value">{view.emission ? `${view.emission.luminousLm.toPrecision(3)} lm, ${view.emission.inBandW.toPrecision(3)} W visible` : '–'}</strong>
+                <strong class="summary-chip-value">{view.emission ? `${view.emission.luminousLm.toPrecision(3)} lm, ${view.emission.inBandW.toPrecision(3)} W ${view.band === 'thermal' ? 'radiated' : 'visible'}` : '–'}</strong>
             </article>
             <article class="summary-chip">
                 <span class="summary-chip-label">Photons</span>
@@ -850,7 +885,7 @@
                     {#if view.sensors.some((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb')}
                         Photons crossed the slices {formatCount(worldReadout.crossings)} times on their way.
                     {/if}
-                    Radiometric values cover 360–830 nm only.
+                    Radiometric values cover {view.band === 'thermal' ? '360 nm to 50 µm' : '360–830 nm only'}.
                 </p>
             </section>
         {/if}

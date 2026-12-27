@@ -1,6 +1,7 @@
 import type { Shape } from '../../shape-runtime';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import { spectralPeak, type SpectralValue } from '../spectra/materials';
+import type { SpectralBand } from '../spectra/spectra';
 
 /** Everything the tracer needs besides the followed scene's module. All lengths in mm, y up. */
 export interface LightWorld {
@@ -198,14 +199,16 @@ export type SpectrumSpec =
     /** Hot tungsten: Planck's shape times tungsten's spectral emissivity at the given temperature. */
     | { kind: 'tungsten'; temperatureK: number }
     /** A phosphor-converted white LED, parametric: a blue pump plus a broad phosphor band tuned to the CCT. */
-    | { kind: 'whiteLed'; cct: number };
+    | { kind: 'whiteLed'; cct: number }
+    /** A measured spectrum: relative power per nm at increasing wavelengths (nm), linear between them, none beyond. */
+    | { kind: 'measured'; points: Array<[number, number]> };
 
 export type PowerSpec =
     /** Electrical input and the share of it leaving as radiation (all wavelengths). */
     | { kind: 'electrical'; electricalW: number; radiatedFraction: number }
     /** Luminous flux, lm. */
     | { kind: 'luminous'; lumens: number }
-    /** Radiant flux inside the band (360–830 nm), W. */
+    /** Radiant flux inside 360–830 nm (whatever band the study traces), W. */
     | { kind: 'radiant'; inBandW: number };
 
 interface EmitterBase {
@@ -288,7 +291,26 @@ export function glossExponent(spreadDeg: number): number {
     return Math.log(0.5) / Math.log(Math.cos((spreadDeg * Math.PI) / 180));
 }
 
-export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec | CameraSensorSpec;
+export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec | CameraSensorSpec | HeatSensorSpec;
+
+/** Sensors one world can hold, of every kind (OPT_MAX_SENSORS in the shaders). */
+export const MAX_SENSORS = 8;
+
+/**
+ * The power a body absorbs, W per m² of its surface, on its surface and
+ * inside it. Binned around the vertical axis of the body's own box (from
+ * local +X towards +Z) and up its height; whatever lies in one bin's wedge
+ * (a wall, a floor under it) is taken together. A wall's or sheet's area
+ * counts once, not once per face. With `trace.band: 'thermal'` it includes
+ * the infrared.
+ */
+export interface HeatSensorSpec {
+    kind: 'heat';
+    id: string;
+    body: string;
+    /** Around × up. */
+    bins: [number, number];
+}
 
 /**
  * A rectangle binned u × v. `absorb`: it absorbs photons from both sides and
@@ -359,6 +381,8 @@ export interface TraceSettings {
     /** Stop refining after this many photons. */
     photonBudget: number;
     seed: number;
+    /** The wavelengths traced: 360–830 nm, or on to 50 µm for the heat a hot source radiates. */
+    band: SpectralBand;
     /** Aim a share of the emitted photons at this sphere (OPTICS-PLAN.md Phase 3); null: none. */
     portal: PortalSpec | null;
 }
@@ -376,9 +400,9 @@ export interface PortalSpec {
     share: number;
 }
 
-/** Atlas width × height of a sensor's bins: u × v for planes, C × γ for the far field, pixels for a camera. */
+/** Atlas width × height of a sensor's bins: u × v for planes, around × up for a body's heat, C × γ for the far field, pixels for a camera. */
 export function sensorBinGrid(sensor: SensorSpec): [number, number] {
-    if (sensor.kind === 'plane') {
+    if (sensor.kind === 'plane' || sensor.kind === 'heat') {
         return [sensor.bins[0], sensor.bins[1]];
     }
     if (sensor.kind === 'camera') {

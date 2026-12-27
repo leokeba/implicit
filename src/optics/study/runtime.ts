@@ -19,12 +19,13 @@ import {
     type CameraReadout,
     type FarFieldBand,
     type FarFieldReadout,
+    type HeatReadout,
     type PlaneReadout,
     type WorldReadout,
 } from '../sensors/readout';
 import { lineProfile, type LineProfile, type PlanePointMm } from '../sensors/profile';
 import { spectralAt, spectralBins, srgbReflectance, type SpectralCurve, type SpectralValue } from '../spectra/materials';
-import { BAND_MIN_NM, BAND_BINS, cieY } from '../spectra/spectra';
+import { BAND_MIN_NM, BAND_MAX_NM, BAND_BINS, cieY } from '../spectra/spectra';
 import { emissionSpectrum, type EmissionSummary } from '../world/emission';
 import {
     bodySurfaceMaterials,
@@ -37,6 +38,7 @@ import {
     MAX_SURFACE_EMITTERS,
     MAX_PLANE_SENSORS,
     MAX_SENSOR_BINS,
+    MAX_SENSORS,
     MAX_EVENT_OUTPUTS,
     MAX_SLICES,
     type BodyMaterial,
@@ -45,6 +47,7 @@ import {
     type CameraSensorSpec,
     type EmitterSpec,
     type FarFieldSensorSpec,
+    type HeatSensorSpec,
     type LightWorld,
     type MediumSpec,
     type PlaneMode,
@@ -61,7 +64,7 @@ import { clampStudyParam, type StudyParamSpec } from './params';
 import { createStudyMaterials, type StudyMaterials } from './printed-material';
 
 export type { Vec3, GeometryBounds } from '../geometry/contract';
-export type { CameraBlock, CameraReadout, FarFieldBand, FarFieldReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
+export type { CameraBlock, CameraReadout, FarFieldBand, FarFieldReadout, HeatReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
 export type { EmissionSummary } from '../world/emission';
 export type { SpectralCurve, SpectralValue } from '../spectra/materials';
 export { glossExponent };
@@ -75,6 +78,7 @@ export type {
     CameraSensorSpec,
     EmitterSpec,
     FarFieldSensorSpec,
+    HeatSensorSpec,
     LightWorld,
     MediumSpec,
     PlaneMode,
@@ -135,8 +139,9 @@ export interface StudyWorldInput {
     emitters: EmitterSpec[];
     /**
      * Up to six plane() and slice() sensors (at most four slices), at most
-     * one farField() and at most one camera(), with distinct ids. A camera
-     * takes the room of two slices.
+     * one farField() and at most one camera(), and a bodyHeat() for any body,
+     * eight sensors in all, with distinct ids. A camera takes the room of two
+     * slices.
      */
     sensors: SensorSpec[];
     /** The medium filling the world outside the bodies, from medium() (haze); omit for clear air. */
@@ -730,6 +735,18 @@ export function whiteLed(cct: number): SpectrumSpec {
 }
 
 /**
+ * A measured spectrum, for a real LED: relative power per nm at increasing
+ * wavelengths (nm), as a spectrometer or a datasheet's curve gives it, in any
+ * unit; linear between the points, nothing beyond them. A long table reads
+ * better in its own module beside study.ts:
+ *
+ *     measuredSpectrum([[400, 0], [450, 1], [480, 0.2], [600, 0.9], [780, 0]])
+ */
+export function measuredSpectrum(points: Array<[number, number]>): SpectrumSpec {
+    return { kind: 'measured', points: points.map(([nm, value]) => [nm, value]) };
+}
+
+/**
  * How much the source puts out: electrical input and its radiated share
  * (all wavelengths; the in-band part follows from the spectrum), luminous
  * flux, or radiant flux inside 360–830 nm.
@@ -838,17 +855,20 @@ function dot3(a: Vec3, b: Vec3): number {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+/** An LED's light: the parametric white one at a colour temperature, or a spectrum (measuredSpectrum()). */
+export type LedLight = { cct: number } | { spectrum: SpectrumSpec };
+
 export const led = {
     /**
-     * One white LED die, modelled as a Lambertian disc of the same area,
+     * One LED die, modelled as a Lambertian disc of the same area,
      * facing `normal` (straight down by default).
      */
-    die(options: { center: Vec3; normal?: Vec3; diameterMm: number; cct: number; power: PowerInput }): EmitterSpec {
+    die(options: { center: Vec3; normal?: Vec3; diameterMm: number; power: PowerInput } & LedLight): EmitterSpec {
         return lambertDisc({
             center: options.center,
             normal: options.normal ?? [0, -1, 0],
             radiusMm: options.diameterMm / 2,
-            spectrum: whiteLed(options.cct),
+            spectrum: 'spectrum' in options ? options.spectrum : whiteLed(options.cct),
             power: options.power,
         });
     },
@@ -858,7 +878,7 @@ export const led = {
      * default: the grid then runs along x, then z). `power` is the whole
      * grid's, shared equally between the dies.
      */
-    grid(options: { center: Vec3; normal?: Vec3; count: [number, number]; pitchMm: number | [number, number]; diameterMm: number; cct: number; power: PowerInput }): EmitterSpec[] {
+    grid(options: { center: Vec3; normal?: Vec3; count: [number, number]; pitchMm: number | [number, number]; diameterMm: number; power: PowerInput } & LedLight): EmitterSpec[] {
         const [nu, nv] = options.count;
         if (!Number.isInteger(nu) || !Number.isInteger(nv) || nu < 1 || nv < 1 || nu * nv > MAX_EMITTERS) {
             throw new Error(`led.grid count must be two whole numbers, at least 1, with at most ${MAX_EMITTERS} dies in all.`);
@@ -869,6 +889,7 @@ export const led = {
         const u: Vec3 = Math.abs(normal[1]) > 0.9 ? [1, 0, 0] : normalize(cross([0, 1, 0], normal), 'grid axis');
         const v = cross(normal, u);
         const power = splitPower(options.power, nu * nv);
+        const light: LedLight = 'spectrum' in options ? { spectrum: options.spectrum } : { cct: options.cct };
         const dies: EmitterSpec[] = [];
         for (let j = 0; j < nv; j++) {
             for (let i = 0; i < nu; i++) {
@@ -878,7 +899,7 @@ export const led = {
                     center: [0, 1, 2].map((axis) => options.center[axis] + u[axis] * du + v[axis] * dv) as Vec3,
                     normal,
                     diameterMm: options.diameterMm,
-                    cct: options.cct,
+                    ...light,
                     power,
                 }));
             }
@@ -1039,6 +1060,18 @@ export function camera(options: { id?: string; position: Vec3; target: Vec3; up?
     };
 }
 
+/**
+ * The power a body absorbs, in W per m² of its surface (heatReadout()):
+ * around the vertical axis of its box × up its height, 24 × 24 bins by
+ * default. Set `trace: { band: 'thermal' }` for a filament, whose heat is
+ * mostly infrared, and give the materials' curves points beyond 830 nm (a
+ * number, or a curve's last point, holds for all of the infrared). It counts
+ * light and radiant heat only, not the warm air a bulb sends up.
+ */
+export function bodyHeat(options: { body: string; id?: string; bins?: [number, number] }): HeatSensorSpec {
+    return { kind: 'heat', id: options.id ?? `${options.body}-heat`, body: options.body, bins: options.bins ?? [24, 24] };
+}
+
 // --- Reading results in checks() -----------------------------------------------------
 
 export function planeSensor(world: LightWorld, id: string): PlaneSensorSpec {
@@ -1069,6 +1102,15 @@ export function cameraReadout(readout: WorldReadout, id = 'camera'): CameraReado
     const sensor = readout.sensors.find((candidate) => candidate.id === id);
     if (!sensor || sensor.kind !== 'camera') {
         throw new Error(`The readout has no camera '${id}'.`);
+    }
+    return sensor;
+}
+
+/** What bodyHeat({ body }) measured. */
+export function heatReadout(readout: WorldReadout, body: string): HeatReadout {
+    const sensor = readout.sensors.find((candidate): candidate is HeatReadout => candidate.kind === 'heat' && candidate.body === body);
+    if (!sensor) {
+        throw new Error(`The readout has no heat sensor on body '${body}'.`);
     }
     return sensor;
 }
@@ -1198,7 +1240,7 @@ export const analytic = {
      * averages over when it depends on wavelength.
      */
     luminousAverage(spectrum: SpectrumSpec, valueAt: (nm: number) => number): number {
-        const { cdf } = emissionSpectrum(spectrum);
+        const { cdf } = emissionSpectrum(spectrum, 'visible');
         let total = 0;
         let weighted = 0;
         for (let bin = 0; bin < BAND_BINS; bin++) {
@@ -1343,6 +1385,7 @@ export const DEFAULT_TRACE: TraceSettings = {
     maxBounces: 8,
     photonBudget: 100e6,
     seed: 1,
+    band: 'visible',
     portal: null,
 };
 
@@ -1378,7 +1421,7 @@ export function normalizeStudyWorld(input: unknown): LightWorld {
             throw new Error(`emissiveBody(): there is no body '${surface.body}'${bodies.length > 0 ? ` (bodies: ${bodies.map((body) => body.id).join(', ')})` : ''}.`);
         }
     }
-    const sensors = normalizeSensors(world.sensors);
+    const sensors = normalizeSensors(world.sensors, bodies);
     if (eventOutputsNeeded({ bodies, sensors, liveView: false }) > MAX_EVENT_OUTPUTS) {
         throw new Error(`A camera that sees diffuse surfaces through mirrors, glass or clear sheets also needs room for its irradiance grid: with it, a world holds at most ${MAX_SLICES - 3} slices.`);
     }
@@ -1542,7 +1585,7 @@ function normalizeSpectral(value: SpectralValue | undefined, min: number, max: n
         }
         const normalized = points.map((point: unknown, index): [number, number] => {
             const [nm, sample] = Array.isArray(point) ? point as unknown[] : [];
-            requireRange(nm, 100, 3000, `${label}: point ${index + 1}'s wavelength (nm)`);
+            requireRange(nm, 100, 100_000, `${label}: point ${index + 1}'s wavelength (nm)`);
             requireRange(sample, min, max, `${label} at ${String(nm)} nm`);
             return [nm as number, sample as number];
         });
@@ -1575,8 +1618,10 @@ function normalizeSurfaceMaterial(material: SurfaceMaterial | undefined, label: 
         const reflectance = normalizeSpectral(material.reflectance, 0, 1, `${label}.reflectance`);
         const transmittance = normalizeSpectral(material.transmittance, 0, 1, `${label}.transmittance`);
         requireRange(material.diffusion, 0, 1, `${label}.diffusion`);
-        const through = spectralBins(transmittance);
-        const most = spectralBins(reflectance).reduce((peak, value, bin) => Math.max(peak, value + through[bin]), 0);
+        const most = (['visible', 'thermal'] as const).reduce((highest, band) => {
+            const through = spectralBins(transmittance, band);
+            return spectralBins(reflectance, band).reduce((peak, value, bin) => Math.max(peak, value + through[bin]), highest);
+        }, 0);
         if (most > 1 + 1e-6) {
             throw new Error(`${label}: reflectance and transmittance add up to ${most.toPrecision(4)}; together they are at most 1 at every wavelength.`);
         }
@@ -1712,7 +1757,16 @@ function normalizeSpectrum(spectrum: SpectrumSpec | undefined): SpectrumSpec {
         requireRange(spectrum.cct, 2200, 8000, 'white LED CCT (K)');
         return { kind: 'whiteLed', cct: spectrum.cct };
     }
-    throw new Error('The emitter needs a spectrum: planck(temperatureK), tungsten(temperatureK) or whiteLed(cct).');
+    if (spectrum?.kind === 'measured') {
+        const curve = normalizeSpectral({ kind: 'spectralCurve', points: spectrum.points }, 0, 1e12, 'measuredSpectrum()');
+        const points = typeof curve === 'number' ? [] : curve.points;
+        if (points.length < 2 || !points.some(([nm, value], index) => value > 0
+            && (points[index + 1]?.[0] ?? nm) > BAND_MIN_NM && (points[index - 1]?.[0] ?? nm) < BAND_MAX_NM)) {
+            throw new Error(`measuredSpectrum() needs at least two points and some power inside ${BAND_MIN_NM}–${BAND_MAX_NM} nm.`);
+        }
+        return { kind: 'measured', points };
+    }
+    throw new Error('The emitter needs a spectrum: planck(temperatureK), tungsten(temperatureK), whiteLed(cct) or measuredSpectrum(points).');
 }
 
 function normalizePower(power: PowerSpec | undefined): PowerSpec {
@@ -1732,16 +1786,20 @@ function normalizePower(power: PowerSpec | undefined): PowerSpec {
     }
 }
 
-function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
+function normalizeSensors(sensors: SensorSpec[] | undefined, bodies: BodySpec[]): SensorSpec[] {
     if (!Array.isArray(sensors)) {
         throw new Error('build() must return sensors: [plane(...), farField()], possibly empty.');
     }
+    if (sensors.length > MAX_SENSORS) {
+        throw new Error(`A world holds at most ${MAX_SENSORS} sensors (got ${sensors.length}).`);
+    }
     const ids = new Set<string>();
+    const heated = new Set<string>();
     let planes = 0;
     let slices = 0;
     let farFields = 0;
     let cameras = 0;
-    const normalized = sensors.map((sensor) => {
+    const normalized = sensors.map((sensor): SensorSpec => {
         if (!sensor || typeof sensor !== 'object' || typeof sensor.id !== 'string' || !sensor.id) {
             throw new Error('Each sensor needs an id; build them with plane() or farField().');
         }
@@ -1763,6 +1821,18 @@ function normalizeSensors(sensors: SensorSpec[] | undefined): SensorSpec[] {
         if (sensor.kind === 'camera') {
             cameras += 1;
             return normalizeCamera(sensor);
+        }
+        if (sensor.kind === 'heat') {
+            if (!bodies.some((body) => body.id === sensor.body)) {
+                throw new Error(`bodyHeat(): there is no body '${sensor.body}'.`);
+            }
+            if (heated.has(sensor.body)) {
+                throw new Error(`Body '${sensor.body}' has two heat sensors; one is enough.`);
+            }
+            heated.add(sensor.body);
+            requireRange(sensor.bins?.[0], 1, MAX_SENSOR_BINS, `heat sensor '${sensor.id}' bins (around)`);
+            requireRange(sensor.bins?.[1], 1, MAX_SENSOR_BINS, `heat sensor '${sensor.id}' bins (up)`);
+            return { ...sensor, bins: [Math.round(sensor.bins[0]), Math.round(sensor.bins[1])] };
         }
         throw new Error(`Unknown sensor kind '${String((sensor as { kind?: unknown }).kind)}'.`);
     });
@@ -1830,10 +1900,14 @@ function normalizeTrace(trace: Partial<TraceSettings> | undefined): TraceSetting
     requireRange(merged.maxBounces, 0, 256, 'trace.maxBounces');
     requireRange(merged.photonBudget, 1, 1e12, 'trace.photonBudget');
     requireRange(merged.seed, 0, 2 ** 31 - 1, 'trace.seed');
+    if (merged.band !== 'visible' && merged.band !== 'thermal') {
+        throw new Error(`trace.band must be 'visible' or 'thermal' (got '${String(merged.band)}').`);
+    }
     return {
         maxBounces: Math.round(merged.maxBounces),
         photonBudget: merged.photonBudget,
         seed: Math.round(merged.seed),
+        band: merged.band,
         portal: normalizePortal(merged.portal),
     };
 }
