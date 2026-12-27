@@ -60,6 +60,8 @@ const uint OPT_NO_EVENT = 0xffffffffu;
 const float OPT_PI = 3.14159265358979;
 const float OPT_INF = 1e30;
 const int OPT_MAX_STEPS = 768;
+const float OPT_STEP_OVERLAP = 0.9;    // how much of the next point's clearance a long step counts on (optLongStep)
+const float OPT_LONGEST_STEP = 4.0;    // in safe steps
 const float OPT_HIT_EPS = 0.002;   // mm, from the surface, to first order (optSurfaceStep)
 // The longest step optSurfaceStep takes near a surface (mm): beyond about
 // this far, a field's first-order expansion is no longer trusted.
@@ -1196,11 +1198,28 @@ float optLocalInvBound(int i, vec3 q) {
 }
 #endif
 
+// --- Long steps -------------------------------------------------------------------
+// A safe step clears the ray ahead of its start; the point it leads to clears
+// some of the ray behind itself too. So a march may step farther than is
+// safe, as long as the two stretches meet: the next point then shows that
+// nothing was passed over, and when they do not, the step is taken back and
+// the safe one made instead (Keinert et al., Enhanced sphere tracing).
+
+// The step from a point whose safe step is d: where the next point's safe
+// step, expected to follow the last step's trend (d growing by `slope` per
+// mm of ray), would reach back OPT_STEP_OVERLAP of the way. Approaching a
+// surface head on, slope = -1 and this is d; leaving one, or passing by, it
+// is longer.
+float optLongStep(float d, float slope) {
+    return d * clamp((1.0 + OPT_STEP_OVERLAP) / (1.0 - OPT_STEP_OVERLAP * min(slope, 1.0)), 1.0, OPT_LONGEST_STEP);
+}
+
 // How far the march may go from p along rd for body i: the field over the
 // height band's bound inside the body's box, capped before any band whose
 // bound is larger (gl/step-bands.ts); elsewhere over the body's bound. Also
-// the field itself, for optWorldStep's local step.
-float optBodyStep(int i, vec3 p, vec3 rd, out float field, out vec3 q) {
+// the field itself, for optWorldStep's local step, and `back`, how far the
+// ray behind p is clear of the body, by the same bounds.
+float optBodyStep(int i, vec3 p, vec3 rd, out float field, out vec3 q, out float back) {
     q = optBodyLocal(i, p);
     field = optBodyLocalField(i, q);
     float scale = uOptBodyScale[i];
@@ -1209,17 +1228,21 @@ float optBodyStep(int i, vec3 p, vec3 rd, out float field, out vec3 q) {
     float band = floor((y - range.x) / range.y);
     bool inside = all(greaterThanEqual(q, uOptBodyMin[i])) && all(lessThanEqual(q, uOptBodyMax[i]));
     float stepLen;
+    back = field * uOptStepScale[i];
     if (!inside || band < 0.0 || band >= float(STEP_BAND_COUNT)) {
-        stepLen = field * uOptStepScale[i];
+        stepLen = back;
     } else {
         vec4 bounds = uOptStepBands[i * STEP_BAND_COUNT + int(band)];
         stepLen = field * bounds.x;
         // The local y of rd: the rows are a rotation, so q moves as fast as p.
         float ry = dot(uOptBodyRow1[i], rd);
+        float bandBack = stepLen;
         if (stepLen > 0.0 && abs(ry) > 1e-6) {
-            float room = (ry > 0.0 ? bounds.z - y : y - bounds.y) * scale;
-            stepLen = min(stepLen, room / abs(ry));
+            vec2 room = vec2(bounds.z - y, y - bounds.y) * scale / abs(ry);
+            stepLen = min(stepLen, ry > 0.0 ? room.x : room.y);
+            bandBack = min(bandBack, ry > 0.0 ? room.y : room.x);
         }
+        back = max(back, bandBack);
     }
     return stepLen;
 }
@@ -1264,42 +1287,52 @@ float optSurfaceStep(float t, float phi, float tPrev, float phiPrev, float safeS
 // standing in for it. With local bounds and `local`, near the nearest body:
 // its local step when that is longer, up to the next body's step, and
 // inside it, how deep the point lies by the local bound, so that a step
-// that went past the surface shows (optTraceBodies).
-float optWorldStep(vec3 p, vec3 rd, bool local, out int body, out float bestField, out vec3 bestQ, out float second) {
+// that went past the surface shows (optTraceBodies). `back`: how far the ray
+// behind p is clear of every body.
+float optWorldStep(vec3 p, vec3 rd, bool local, out int body, out float bestField, out vec3 bestQ, out float second, out float back) {
     float best = OPT_INF;
     body = -1;
     second = OPT_INF;
     bestField = 0.0;
     bestQ = vec3(0.0);
+    float bestBack = OPT_INF;
+    float othersBack = OPT_INF;
     for (int i = 0; i < OPT_BODY_COUNT; i++) {
         float boxDistance = optBoxBound(p, uOptBodyWorldMin[i], uOptBodyWorldMax[i]);
         if (boxDistance >= best) {
             second = min(second, boxDistance);
+            othersBack = min(othersBack, boxDistance);
             continue;
         }
         float field;
         vec3 q;
-        float d = optBodyStep(i, p, rd, field, q);
+        float bodyBack;
+        float d = optBodyStep(i, p, rd, field, q, bodyBack);
         if (d < best) {
             second = best;
+            othersBack = min(othersBack, bestBack);
+            bestBack = bodyBack;
             bestField = field;
             bestQ = q;
             best = d;
             body = i;
         } else {
             second = min(second, d);
+            othersBack = min(othersBack, bodyBack);
         }
     }
 #ifdef OPT_LOCAL_BOUNDS
     if (local && body >= 0 && best < uOptLocalGridA[body].w) {
         float invBound = optLocalInvBound(body, bestQ);
         if (invBound > 0.0) {
+            bestBack = max(bestBack, min(bestField * invBound, uOptLocalGridA[body].w));
             best = bestField > 0.0
                 ? max(best, min(min(bestField * invBound, uOptLocalGridA[body].w), second))
                 : min(best, bestField * invBound);
         }
     }
 #endif
+    back = min(bestBack, othersBack);
     return best;
 }
 
@@ -1375,6 +1408,10 @@ float optTraceInside(int i, vec3 ro, vec3 rd, float tLimit) {
     float t = 0.0;
     float tPrev = -1.0;
     float insidePrev = 0.0;
+    // As in optTraceBodies.
+    float dPrev = 0.0;
+    float longStep = 0.0;
+    float slope = -1.0;
 #ifdef OPT_LOCAL_BOUNDS
     // The start of the last step while local bounds are in use; -1 once a
     // step went clearly past the surface (a local bound fell short): the
@@ -1385,8 +1422,19 @@ float optTraceInside(int i, vec3 ro, vec3 rd, float tLimit) {
         vec3 q = optBodyLocal(i, ro + rd * t);
         float inside = -optBodyLocalField(i, q);
         float d = inside * uOptStepScale[i];
+        float back = d;
+        float dSafe = 0.0;
 #ifdef OPT_LOCAL_BOUNDS
         float invBound = tLocal >= 0.0 ? optLocalInvBound(i, q) : 0.0;
+        back = max(back, min(inside * invBound, uOptLocalGridA[i].w));
+#endif
+        if (longStep > 0.0 && longStep > dPrev + max(back, 0.0)) {
+            t = tPrev + dPrev;
+            longStep = 0.0;
+            slope = -1.0;
+            continue;
+        }
+#ifdef OPT_LOCAL_BOUNDS
         if (invBound > 0.0 && inside < 0.0) {
             // Beyond the surface: how far, by the local bound.
             d = min(d, inside * invBound);
@@ -1395,9 +1443,12 @@ float optTraceInside(int i, vec3 ro, vec3 rd, float tLimit) {
             t = tLocal;
             tLocal = -1.0;
             tPrev = -1.0;
+            longStep = 0.0;
+            slope = -1.0;
             continue;
         }
 #endif
+        dSafe = d;
         if (d < OPT_HIT_EPS) {
             bool hit;
             d = optSurfaceStep(t, inside, tPrev, insidePrev, d, hit);
@@ -1411,8 +1462,23 @@ float optTraceInside(int i, vec3 ro, vec3 rd, float tLimit) {
             d = max(d, min(inside * invBound, uOptLocalGridA[i].w));
         }
 #endif
+        if (dSafe >= OPT_HIT_EPS) {
+            // The local bound's step, where it is longer.
+            dSafe = d;
+        }
+        slope = tPrev >= 0.0 && t > tPrev ? (dSafe - dPrev) / (t - tPrev) : -1.0;
         tPrev = t;
         insidePrev = inside;
+        dPrev = dSafe;
+        longStep = 0.0;
+        if (dSafe >= OPT_HIT_EPS && t + d <= tLimit) {
+            float reach = min(optLongStep(d, slope), tLimit - t);
+            if (reach > d) {
+                longStep = reach;
+                t += reach;
+                continue;
+            }
+        }
         t = max(t + d, 0.0);
         if (t > tLimit) {
             return OPT_INF;
@@ -1607,24 +1673,45 @@ float optTraceBodies(vec3 ro, vec3 rd, float tLimit, out int body) {
     float tPrev = -1.0;
     float fieldPrev = 0.0;
     int bodyPrev = -1;
+    // The safe step at the previous point, the step made instead when it was
+    // longer (0 otherwise), and how the safe step changes along the ray.
+    float dPrev = 0.0;
+    float longStep = 0.0;
+    float slope = -1.0;
     for (int i = 0; i < OPT_MAX_STEPS; i++) {
         float field;
         vec3 q;
         float second;
+        float back;
 #ifdef OPT_LOCAL_BOUNDS
-        float d = optWorldStep(ro + rd * t, rd, tLocal >= 0.0, body, field, q, second);
+        float d = optWorldStep(ro + rd * t, rd, tLocal >= 0.0, body, field, q, second, back);
+        if (longStep > 0.0 && longStep > dPrev + max(back, 0.0)) {
+            t = tPrev + dPrev;
+            longStep = 0.0;
+            slope = -1.0;
+            continue;
+        }
         if (d < -OPT_HIT_EPS && tLocal >= 0.0 && t > tLocal) {
             t = tLocal;
             tLocal = -1.0;
             tPrev = -1.0;
+            longStep = 0.0;
+            slope = -1.0;
             continue;
         }
         if (tLocal >= 0.0 && d >= OPT_HIT_EPS) {
             tLocal = t;
         }
 #else
-        float d = optWorldStep(ro + rd * t, rd, false, body, field, q, second);
+        float d = optWorldStep(ro + rd * t, rd, false, body, field, q, second, back);
+        if (longStep > 0.0 && longStep > dPrev + max(back, 0.0)) {
+            t = tPrev + dPrev;
+            longStep = 0.0;
+            slope = -1.0;
+            continue;
+        }
 #endif
+        float dSafe = d;
         if (d < OPT_HIT_EPS) {
             bool hit;
             d = min(optSurfaceStep(t, field, body == bodyPrev ? tPrev : -1.0, fieldPrev, d, hit), second);
@@ -1632,9 +1719,22 @@ float optTraceBodies(vec3 ro, vec3 rd, float tLimit, out int body) {
                 return t;
             }
         }
+        slope = tPrev >= 0.0 && t > tPrev ? (dSafe - dPrev) / (t - tPrev) : -1.0;
         tPrev = t;
         fieldPrev = field;
         bodyPrev = body;
+        dPrev = dSafe;
+        longStep = 0.0;
+        // Not from a point near a surface: optSurfaceStep's steps are aimed, not safe.
+        if (dSafe >= OPT_HIT_EPS && t + d <= tEnd) {
+            // Not past the end: what lies before it would go unseen.
+            float reach = min(optLongStep(d, slope), tEnd - t);
+            if (reach > d) {
+                longStep = reach;
+                t += reach;
+                continue;
+            }
+        }
         t = max(t + d, 0.0);
         if (t > tEnd) {
             body = -1;
