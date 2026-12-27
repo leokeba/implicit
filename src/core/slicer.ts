@@ -14,6 +14,7 @@ import {
     getDefaultVaseSettings,
     getSliceSampleY,
     resolveVaseSettings,
+    sdfYToHeightMm,
     type VaseSlicerSettings,
 } from './slicer/config';
 import type {
@@ -37,6 +38,8 @@ import type { FieldBatch, PendingFieldBatch } from './slicer/field-sampler';
 import { GpuFieldSampler } from './slicer/field-sampler-gpu';
 import { prepareSliceJob, type SliceBatchPlan, type SliceJob } from './slicer/job-planner';
 import {
+    contourPerimeter,
+    signedContourArea,
     buildContourFailureMessage,
     buildSliceDebugSnapshot,
     createSliceLayerWarningStats,
@@ -50,7 +53,7 @@ import { finalizeContourLayers, finalizeMarchedContourLayers } from './slicer/co
 import {
     defaultSurfaceMarchOptions,
     marchSurfaceContours,
-    surfaceSeedHeight,
+    surfaceBaseLayerY,
 } from './slicer/surface-march';
 import {
     applyMinimumLayerTime,
@@ -85,6 +88,9 @@ export type {
     VaseToolpath,
 } from './slicer/types';
 export type { FieldBatch, FieldBatchRequest, FieldSampler, PendingFieldBatch } from './slicer/field-sampler';
+
+/** Heights searched for the model's foot when the first layer comes back empty. */
+const EMPTY_BED_PROBES = 64;
 
 interface VaseSliceExecution extends VaseSliceResult {
     timings: VaseSlicePhaseTimings;
@@ -520,9 +526,10 @@ export class Slicer {
     }
 
     /**
-     * Surface mode: one planar slice seeds the front where the model meets
-     * the bed, then every following revolution is marched across the surface
-     * instead of cut from it.
+     * Surface mode: planar slices from the bed up to the solid base's top
+     * (one, without a solid base), then every following revolution is marched
+     * across the surface from the last of them instead of cut from it. The
+     * solid layers are flat, so each is filled like any solid bottom.
      */
     private marchSurfaceSliceContours(
         settings: VaseSlicerSettings,
@@ -531,37 +538,39 @@ export class Slicer {
         const job = prepareSliceJob(this.sampler, settings);
         reportSliceProgress(onProgress, 'sampling', 0, 1, 0.02, 'Sampling the seed contour at the bed...');
 
-        const seedY = surfaceSeedHeight(settings);
-        const seedBatch = this.sampler.sampleBatch(settings, {
-            bounds: job.bounds,
-            gridSize: job.gridSize,
-            firstSampleY: seedY,
-            sliceYStep: 0,
-            batchLayerCount: 1,
-        })[0];
-        if (!seedBatch) {
-            throw new Error('Surface marching could not sample the seed slice.');
+        const planarLayers = clampInt(settings.bottomLayers, 1, Math.max(1, job.layerCount - 1));
+        const base: SliceContourLayer[] = [];
+        const layerStats = createSliceLayerWarningStats();
+        while (base.length < planarLayers) {
+            const batch = this.sampler.sampleBatch(settings, {
+                bounds: job.bounds,
+                gridSize: job.gridSize,
+                firstSampleY: surfaceBaseLayerY(settings, base.length),
+                sliceYStep: job.sliceYStep,
+                batchLayerCount: Math.min(job.batchCapacity, planarLayers - base.length),
+            });
+            for (const slice of batch) {
+                base.push({
+                    ...this.extractSliceLayer(slice, job.bounds, job.gridSize, planarLayers, settings, base.length, layerStats, false),
+                    printHeightMm: sdfYToHeightMm(slice.sampleY, settings),
+                });
+            }
         }
-
-        const extraction = extractContoursFromField(seedBatch.field, job.gridSize, job.bounds, seedY);
-        const selection = selectPrimaryContour(extraction.closedContours, job.bounds, job.gridSize, settings);
-        if (!selection.ok) {
-            this.lastSliceDebugSnapshot = buildSliceDebugSnapshot(
-                seedBatch.field, job.bounds, job.gridSize, seedY, 1, 0, settings, selection, extraction,
-            );
-            throw new Error(buildContourFailureMessage(selection, extraction, job.bounds, job.gridSize, settings, seedY, 0, 1));
+        const seed = base.pop();
+        if (!seed) {
+            throw new Error('Surface marching could not sample the seed slice.');
         }
 
         const options = defaultSurfaceMarchOptions(settings);
         // The march is sequential - each revolution depends on the last - so
         // progress is reported by how far the front has climbed rather than
         // by a layer count that is not known in advance.
-        const span = Math.max(1e-6, settings.maxY - seedY);
-        const marched = marchSurfaceContours(this.sampler, settings, selection.contour, options, (index, contour) => {
+        const span = Math.max(1e-6, settings.maxY - seed.sampleY);
+        const marched = marchSurfaceContours(this.sampler, settings, seed.contour, options, (index, contour) => {
             if ((index & 15) !== 0) {
                 return;
             }
-            const climbed = clamp((contour[0].y - seedY) / span, 0, 1);
+            const climbed = clamp((contour[0].y - seed.sampleY) / span, 0, 1);
             reportSliceProgress(
                 onProgress,
                 'sampling',
@@ -572,9 +581,52 @@ export class Slicer {
             );
         });
 
-        const finalized = finalizeMarchedContourLayers(marched.layers, settings, [...job.warnings, ...marched.warnings]);
+        const finalized = finalizeMarchedContourLayers(
+            [...base, ...marched.layers],
+            settings,
+            [...job.warnings, ...summarizeSliceLayerWarnings(layerStats), ...describeSolidBaseOverhang([...base, seed], settings), ...marched.warnings],
+        );
         settings.pointsPerLayer = finalized.pointsPerLayer;
         return { layers: finalized.layers, warnings: finalized.warnings };
+    }
+
+    /**
+     * What to do about a first layer that found nothing: how far above the
+     * bed the model starts, and the minY that puts it there. Only sampled
+     * once a slice has failed.
+     */
+    private describeEmptyBed(settings: VaseSlicerSettings, bounds: SliceBounds, gridSize: number, bedY: number): string {
+        const hasOutline = (slice: FieldBatch): boolean => (
+            extractContoursFromField(slice.field, gridSize, bounds, slice.sampleY).closedContours.length > 0
+        );
+        const step = (settings.maxY - bedY) / EMPTY_BED_PROBES;
+        const capacity = this.sampler.batchCapacity(gridSize);
+        let found: FieldBatch | undefined;
+        for (let probe = 1; probe < EMPTY_BED_PROBES && !found; probe += capacity) {
+            found = this.sampler.sampleBatch(settings, {
+                bounds,
+                gridSize,
+                firstSampleY: bedY + (step * probe),
+                sliceYStep: step,
+                batchLayerCount: Math.min(capacity, EMPTY_BED_PROBES - probe),
+            }).find(hasOutline);
+        }
+        if (!found) {
+            return ' Nothing of the model was found between minY and maxY.';
+        }
+
+        let above = found.sampleY;
+        let below = above - step;
+        for (let iteration = 0; iteration < 12; iteration++) {
+            const middle = (below + above) * 0.5;
+            const [slice] = this.sampler.sampleBatch(settings, { bounds, gridSize, firstSampleY: middle, sliceYStep: 0, batchLayerCount: 1 });
+            if (slice && hasOutline(slice)) {
+                above = middle;
+            } else {
+                below = middle;
+            }
+        }
+        return ` The model starts ${((above - settings.minY) * settings.modelScale).toFixed(1)} mm above the bed: set minY to ${(Math.ceil(above * 1000) / 1000).toFixed(3)} to print from there.`;
     }
 
     /**
@@ -655,7 +707,7 @@ export class Slicer {
                 contourSelection,
                 contourExtraction,
             );
-            throw new Error(buildContourFailureMessage(
+            const message = buildContourFailureMessage(
                 contourSelection,
                 contourExtraction,
                 bounds,
@@ -664,7 +716,10 @@ export class Slicer {
                 batchResult.sampleY,
                 acceptedLayerCount,
                 layerCount,
-            ));
+            );
+            throw new Error(acceptedLayerCount === 0 && contourSelection.kind === 'none' && contourExtraction.openPolylines.length === 0
+                ? message + this.describeEmptyBed(settings, bounds, gridSize, batchResult.sampleY)
+                : message);
         }
 
         if (tight && extractionTouchesBounds(contourExtraction, bounds, gridSize)) {
@@ -711,6 +766,26 @@ export class Slicer {
             postprocessSummaries: postprocessed.summaries,
         };
     }
+}
+
+/**
+ * Solid layers whose outline grows by more than a line width past the layer
+ * below, on average around it: their outer loops have nothing under them.
+ */
+function describeSolidBaseOverhang(layers: SliceContourLayer[], settings: VaseSlicerSettings): string[] {
+    let topMm = 0;
+    let worstMm = 0;
+    for (let index = 1; index < layers.length; index++) {
+        const growth = Math.abs(signedContourArea(layers[index].contour)) - Math.abs(signedContourArea(layers[index - 1].contour));
+        const reachMm = (growth / contourPerimeter(layers[index].contour)) * settings.modelScale;
+        if (reachMm > settings.lineWidth) {
+            topMm = sdfYToHeightMm(layers[index].sampleY, settings);
+            worstMm = Math.max(worstMm, reachMm);
+        }
+    }
+    return worstMm > 0
+        ? [`The solid base widens by up to ${worstMm.toFixed(1)} mm a layer, so its outer loops hang over air up to ${topMm.toFixed(1)} mm; a higher minY starts it wider.`]
+        : [];
 }
 
 function reportSliceProgress(

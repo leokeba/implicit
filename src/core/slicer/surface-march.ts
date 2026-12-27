@@ -34,7 +34,7 @@
  */
 
 import { clamp } from './math';
-import { getModelHeightMm, heightMmToSdfY, type VaseSlicerSettings } from './config';
+import { getModelHeightMm, heightMmToSdfY, MAX_BOTTOM_LAYERS, type VaseSlicerSettings } from './config';
 import { contourPerimeter, dedupeClosedContour, signedContourArea } from './contours';
 import { resampleClosedContour, smoothClosedContourTaubin } from './contour-postprocess';
 import type { GpuFieldSampler } from './field-sampler-gpu';
@@ -370,9 +370,13 @@ function describeUnsupportedBands(bands: UnsupportedBand[], settings: VaseSlicer
     const cuttable = foot.firstRevolution <= UNSUPPORTED_BAND_GAP
         && foot.points > foot.contourPoints * 0.5
         && toHeightMm(foot.maxY) <= getModelHeightMm(settings) * MAX_SUGGESTED_CUT;
-    return cuttable
-        ? `${message} Setting minY to ${(Math.ceil(foot.maxY * 1000) / 1000).toFixed(3)} cuts the model flat above the first.`
-        : message;
+    if (!cuttable) {
+        return message;
+    }
+    // Or kept, and printed solid up to there: planar layers rest on each other.
+    const solidLayers = Math.ceil(toHeightMm(foot.maxY) / settings.layerHeight);
+    return `${message} Setting minY to ${(Math.ceil(foot.maxY * 1000) / 1000).toFixed(3)} cuts the model flat above the first`
+        + `${solidLayers <= MAX_BOTTOM_LAYERS ? `; ${solidLayers} bottom layers print it solid instead` : ''}.`;
 }
 
 function pushLayer(layers: SliceContourLayer[], contour: SlicePoint[], settings: VaseSlicerSettings): void {
@@ -788,11 +792,12 @@ function averageHeight(contour: SlicePoint[]): number {
 }
 
 /**
- * Height of the seed contour: the first layer's deposit height, which is
- * where the model meets the bed.
+ * Height of planar layer `index` under the march: the top of its bead, as
+ * the marched points are deposited at their own height. The last of them
+ * seeds the march.
  */
-export function surfaceSeedHeight(settings: VaseSlicerSettings): number {
-    return heightMmToSdfY(settings.layerHeight, settings);
+export function surfaceBaseLayerY(settings: VaseSlicerSettings, index: number): number {
+    return heightMmToSdfY(settings.layerHeight * (index + 1), settings);
 }
 
 /**

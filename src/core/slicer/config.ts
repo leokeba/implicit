@@ -1,6 +1,9 @@
 import { clamp, clampInt } from './math';
 import { getDefaultEndGcode, getDefaultStartGcode } from './gcode-template';
 
+/** Enough for a solid base of a few millimetres at any usual layer height. */
+export const MAX_BOTTOM_LAYERS = 60;
+
 export interface VaseSlicerSettings {
     /**
      * `planar` cuts contours out of the model with horizontal planes.
@@ -59,7 +62,8 @@ export interface VaseSlicerSettings {
     /**
      * Number of solid bottom layers (0 = open vase). Each is printed as a
      * flat perimeter plus concentric inward fill before the helix starts.
-     * Surface mode allows one at most: see resolveVaseSettings.
+     * In surface mode the march starts from the last of them, so enough of
+     * them turn a shallow base that would hang over air into a solid plug.
      */
     bottomLayers: number;
     /**
@@ -188,15 +192,7 @@ export function resolveVaseSettings(next: Partial<VaseSlicerSettings>): VaseSlic
     merged.retractMm = clamp(merged.retractMm, 0, 10);
     merged.retractSpeedMmPerSec = clamp(merged.retractSpeedMmPerSec, 5, 80);
     merged.primeMm = clamp(merged.primeMm, 0, 5);
-    merged.bottomLayers = clampInt(merged.bottomLayers, 0, 3);
-    if (merged.slicerMode === 'surface') {
-        // A marched revolution is not a layer. The first is the planar seed
-        // slice and fills like any first layer, but the second is the seed
-        // pushed one bead along the surface - on a shallow base, sideways at
-        // almost the same height - so a second solid bottom would lay its
-        // fill on the plane the first one just filled.
-        merged.bottomLayers = Math.min(merged.bottomLayers, 1);
-    }
+    merged.bottomLayers = clampInt(merged.bottomLayers, 0, MAX_BOTTOM_LAYERS);
     merged.maxLayerHeightMm = clamp(merged.maxLayerHeightMm, 0, 1.5);
     merged.spiralPitchMm = clamp(merged.spiralPitchMm, 0, 10);
     merged.brimWidthMm = clamp(merged.brimWidthMm, 0, 30);

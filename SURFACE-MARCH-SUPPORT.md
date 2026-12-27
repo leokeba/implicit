@@ -160,7 +160,7 @@ bands' heights:
 
 > About 5.9 m of bead hangs over air, under surfaces within 40° of horizontal,
 > at heights 0.5-6.2 mm. Setting minY to -0.752 cuts the model flat above the
-> first.
+> first; 32 bottom layers print it solid instead.
 
 - **The cut is offered, not made.** It answers the proposal's "start the march
   where the wall can stand" without changing the object silently: `minY` is a
@@ -171,17 +171,25 @@ bands' heights:
   prints), and shallow tops, which close inwards from a finished wall.
 - **Where it shows:** the status bar's *warnings* button, and the G-code header.
 
+## The solid base (done 2026-12-27)
+
+`bottomLayers` now means the same in surface mode as elsewhere: that many
+planar layers, each filled, and the march starts from the last one. It used to
+be capped at one there. On a 50 mm sphere 29 layers fill the cap up to 5.8 mm
+(900 mm of filament in the fill) and the unsupported-region warning goes away.
+
+It is not support all the way down. Near the pole each layer is wider than the
+one below by more than a bead (1.1 mm at worst on that sphere, up to 2.4 mm
+high), so the outer loops still hang there; the slicer says so. A small cut and
+a solid base together (`minY` 1 mm up, 24 layers) halve that.
+
 ## Still open
 
-Deferred from the original proposal, in value order:
+Deferred from the original proposal, and waiting for a test print:
 
 - **Weld the lowest revolutions to the bed.** A revolution sitting within a
   bead height of the bed is printed hovering over it; clamp those to the first
   layer height and give them first-layer width and speed.
-- **Planar solid base**, for keeping the cap rather than cutting it: stack
-  ordinary solid layers to the trim height and march from there. Turns the
-  shell into a shell with a plug (~2.4 cm3 on the test sphere), so it belongs
-  behind an explicit setting.
 
 ## Validation
 
