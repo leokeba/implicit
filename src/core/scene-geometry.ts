@@ -138,7 +138,7 @@ export class SceneGeometryFeed {
 /**
  * Scenes by id for studies that pin one (`pinnedScene()`): each is resolved
  * through the configuration ladder with its manifest's defaults, the
- * presets it names, and only the uniforms the study sets. The studio calls
+ * presets it names, and only the uniforms and bead width the study sets. The studio calls
  * `changed()` when scene sources or presets change.
  */
 export class SceneGeometryLibrary implements GeometryLibrary {
@@ -171,10 +171,18 @@ export class SceneGeometryLibrary implements GeometryLibrary {
             manifest: scene.manifest,
             printerModels,
             filamentProfiles,
-            overrides: { ...NO_SCENE_OVERRIDES, uniforms: { ...request.uniforms } },
+            overrides: {
+                ...NO_SCENE_OVERRIDES,
+                uniforms: { ...request.uniforms },
+                slicer: request.beadMm === null ? {} : { lineWidth: request.beadMm },
+            },
         });
         if (configuration.preprocessError) {
             throw new Error(`Scene '${request.sceneId}' preprocess(): ${configuration.preprocessError}`);
+        }
+        const { lineWidth } = configuration.settings;
+        if (request.beadMm !== null && lineWidth !== request.beadMm) {
+            throw new Error(`beadMm: the slicer cannot print a ${request.beadMm} mm line (the nearest it takes is ${lineWidth} mm).`);
         }
         return buildSceneGeometryModule(request.form, source, {
             settings: configuration.settings,

@@ -150,9 +150,10 @@ export type BodySource =
     | { kind: 'scene'; form: BodyFormRequest }
     /**
      * A scene named by id, resolved from its files whatever is open: the
-     * manifest's defaults with `uniforms` set on top.
+     * manifest's defaults with `uniforms`, and the line width `beadMm` when
+     * there is one, set on top.
      */
-    | { kind: 'pinnedScene'; sceneId: string; form: BodyFormRequest; uniforms: Record<string, number> }
+    | { kind: 'pinnedScene'; sceneId: string; form: BodyFormRequest; uniforms: Record<string, number>; beadMm: number | null }
     /**
      * A study's own GLSL ES 3.00 module, in mm: global functions and consts
      * defining `float <entry>(vec3 p)`, reading the float `uniforms` by name.

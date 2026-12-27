@@ -117,8 +117,8 @@ export interface StudySceneInfo {
 
 /** Scenes by id, for placing a pinnedScene() body. */
 export interface StudyScenes {
-    /** Where a scene sits and how big it is, resolved with these uniforms (as pinnedScene() would). Throws for an unknown scene. */
-    info(sceneId: string, options?: { uniforms?: Record<string, number> }): StudySceneInfo;
+    /** Where a scene sits and how big it is, resolved with these uniforms and bead (as pinnedScene() would). Throws for an unknown scene. */
+    info(sceneId: string, options?: { uniforms?: Record<string, number>; beadMm?: number }): StudySceneInfo;
 }
 
 export interface StudyBuildContext {
@@ -400,19 +400,30 @@ export function followedScene(options: {
  * `uniforms` given here, so the study reproduces from committed files. Use
  * `scenes.info(id, { uniforms })` in build() to place things around it. Its
  * distance bound comes as followedScene()'s does.
+ *
+ * `beadMm` prints it with that line width instead of the scene's own: the
+ * traced wall is that thick. The wall's material is the study's to match, as
+ * `materials.get(id).wall(beadMm)` does.
  */
 export function pinnedScene(options: {
     scene: string;
     id?: string;
     form?: 'printed' | 'solid';
     uniforms?: Record<string, number>;
+    beadMm?: number;
     material?: BodyMaterial;
     transform?: TransformInput;
     lipschitz?: number;
 }): BodySpec {
     return {
         id: options.id ?? options.scene,
-        source: { kind: 'pinnedScene', sceneId: options.scene, form: options.form ?? 'printed', uniforms: { ...(options.uniforms ?? {}) } },
+        source: {
+            kind: 'pinnedScene',
+            sceneId: options.scene,
+            form: options.form ?? 'printed',
+            uniforms: { ...(options.uniforms ?? {}) },
+            beadMm: options.beadMm ?? null,
+        },
         material: options.material ?? absorber(),
         transform: toTransform(options.transform),
         lipschitz: options.lipschitz ?? 1,
@@ -1513,7 +1524,19 @@ function normalizeBodies(bodies: BodySpec[] | undefined): BodySpec[] {
             if (source.form !== 'printed' && source.form !== 'solid') {
                 throw new Error(`${label}: form must be 'printed' or 'solid', not '${String(source.form)}'.`);
             }
-            return { ...common, source: { kind: 'pinnedScene', sceneId: source.sceneId, form: source.form, uniforms: normalizeUniforms(source.uniforms, label) } };
+            if (source.beadMm !== null) {
+                requireRange(source.beadMm, 0.01, 100, `${label}: beadMm`);
+            }
+            return {
+                ...common,
+                source: {
+                    kind: 'pinnedScene',
+                    sceneId: source.sceneId,
+                    form: source.form,
+                    uniforms: normalizeUniforms(source.uniforms, label),
+                    beadMm: source.beadMm,
+                },
+            };
         }
         if (source.kind === 'shape') {
             if (!source.shape || typeof source.shape !== 'object') {

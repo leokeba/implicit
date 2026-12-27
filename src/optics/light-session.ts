@@ -1036,7 +1036,7 @@ export class LightSession {
 
         const library = this.host.geometryLibrary;
         const scenes: StudyScenes = {
-            info: (sceneId, options) => sceneInfo(library.resolve({ sceneId, form: 'solid', uniforms: { ...(options?.uniforms ?? {}) } })),
+            info: (sceneId, options) => sceneInfo(library.resolve({ sceneId, form: 'solid', uniforms: { ...(options?.uniforms ?? {}) }, beadMm: options?.beadMm ?? null })),
         };
         let world: LightWorld;
         try {

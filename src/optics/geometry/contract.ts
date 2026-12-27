@@ -93,6 +93,8 @@ export interface PinnedGeometryRequest {
     sceneId: string;
     form: 'printed' | 'solid';
     uniforms: Record<string, number>;
+    /** The printed line width, in place of the one the scene is configured with. */
+    beadMm: number | null;
 }
 
 /**
