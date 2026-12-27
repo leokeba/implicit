@@ -396,6 +396,7 @@ class HandleContext {
             case 'shell':
             case 'mirror':
             case 'repeatPolar':
+            case 'repeatLinear':
             case 'union':
             case 'subtract':
             case 'intersect':

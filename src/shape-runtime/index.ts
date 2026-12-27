@@ -636,6 +636,22 @@ export function repeatPolar(shape: Shape, options: { count: Num }): Shape {
     return shapeNode('repeatPolar', [shape, options]);
 }
 
+/**
+ * A row of `count` copies along an axis, `spacing` apart and centred on the
+ * origin: slats, bars, battens. A copy may reach into its neighbours'
+ * places, but no further.
+ */
+export function repeatLinear(shape: Shape, axis: Axis, options: { spacing: Num; count: Num }): Shape {
+    checkShape(shape, 'repeatLinear: shape');
+    if (!AXES.includes(axis)) {
+        throw new Error(`repeatLinear: axis must be 'x', 'y' or 'z', got ${describe(axis)}.`);
+    }
+    const object = checkObject(options, 'repeatLinear(shape, axis, options)');
+    checkNum(object.spacing, 'repeatLinear: spacing');
+    checkNum(object.count, 'repeatLinear: count');
+    return shapeNode('repeatLinear', [shape, axis, options]);
+}
+
 /** Adds a field to a shape's distance: positive values shrink it. */
 export function displace(shape: Shape, amount: Num): Shape {
     checkShape(shape, 'displace: shape');

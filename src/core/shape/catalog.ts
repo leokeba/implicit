@@ -281,6 +281,13 @@ export const BUILDERS: BuilderSpec[] = [
         params: [SHAPE, options([num('count', '6')])],
     },
     {
+        name: 'repeatLinear',
+        importName: 'repeatLinear',
+        kind: 'shape',
+        description: 'A row of count copies along an axis (\'x\', \'y\' or \'z\'), spacing apart, centred on the origin.',
+        params: [SHAPE, { name: 'axis', type: 'string', template: "'x'" }, options([num('spacing', '0.2'), num('count', '5')])],
+    },
+    {
         name: 'displace',
         importName: 'displace',
         kind: 'shape',
@@ -512,6 +519,7 @@ export const SHAPE_WRAPS: Array<{ name: string; description: string; code: (shap
     { name: 'scale', description: 'Scale it', code: ([shape]) => `scale(${shape}, 1)`, min: 1, max: 1, kind: 'shape' },
     { name: 'mirror', description: 'Mirror it across an axis', code: ([shape]) => `mirror(${shape}, 'x')`, min: 1, max: 1, kind: 'shape' },
     { name: 'repeatPolar', description: 'Repeat it around the y axis', code: ([shape]) => `repeatPolar(${shape}, { count: 6 })`, min: 1, max: 1, kind: 'shape' },
+    { name: 'repeatLinear', description: 'Repeat it in a row along an axis', code: ([shape]) => `repeatLinear(${shape}, 'x', { spacing: 0.2, count: 5 })`, min: 1, max: 1, kind: 'shape' },
     { name: 'shell', description: 'Hollow it to a skin', code: ([shape]) => `shell(${shape}, { thickness: 0.02 })`, min: 1, max: 1, kind: 'shape' },
     { name: 'intersect', description: 'Keep what the selected shapes share', code: (shapes) => `intersect(${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'smoothUnion', description: 'Join the selected shapes with a fillet', code: (shapes) => `smoothUnion({ blend: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },

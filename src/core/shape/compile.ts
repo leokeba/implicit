@@ -743,6 +743,25 @@ class ShapeCompiler {
                 const id = body.local('int', `${d2} < ${d1} ? ${this.idOf(body, d2)} : ${this.idOf(body, d1)}`, '_k');
                 return this.tag(body, `min(${d1}, ${d2})`, id);
             }
+            case 'repeatLinear': {
+                // The nearest copy and the next one over, as for repeatPolar.
+                const axis = a[1] as string;
+                const spacing = body.local('float', `max(${n(options(2).spacing, '2.spacing')}, 1e-6)`);
+                const last = body.local('float', `0.5 * (max(floor(${n(options(2).count, '2.count')} + 0.5), 1.0) - 1.0)`);
+                const nearest = body.local('float', `clamp(floor(${p}.${axis} / ${spacing} + ${last} + 0.5) - ${last}, -${last}, ${last})`);
+                const next = body.local('float', `clamp(${nearest} + (${p}.${axis} < ${nearest} * ${spacing} ? -1.0 : 1.0), -${last}, ${last})`);
+                const first = body.local('vec3', p, '_p');
+                const second = body.local('vec3', p, '_p');
+                body.lines.push(`    ${first}.${axis} -= ${nearest} * ${spacing};`, `    ${second}.${axis} -= ${next} * ${spacing};`);
+                const at = { owner: site.owner, path: joinPath(site.path, '0') };
+                const d1 = this.emit(a[0] as ShapeNode, { p: first, w: frame.w }, body, at);
+                const d2 = this.emit(a[0] as ShapeNode, { p: second, w: frame.w }, body, at);
+                if (!this.pick) {
+                    return `min(${d1}, ${d2})`;
+                }
+                const id = body.local('int', `${d2} < ${d1} ? ${this.idOf(body, d2)} : ${this.idOf(body, d1)}`, '_k');
+                return this.tag(body, `min(${d1}, ${d2})`, id);
+            }
             case 'displace': {
                 const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
                 return this.tag(body, `(${distance} + ${n(a[1], '1')})`, this.idOf(body, distance));

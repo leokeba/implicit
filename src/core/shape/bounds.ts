@@ -322,6 +322,19 @@ class BoundPass {
                 const reach = maxRho(context.box);
                 return this.child(a[0], { ...context, box: { ...context.box, x: [-reach, reach], z: [-reach, reach] } });
             }
+            case 'repeatLinear': {
+                const spacing = field(options(2).spacing, '2.spacing');
+                const count = field(options(2).count, '2.count');
+                if (!isConstant(spacing) || !isConstant(count)) {
+                    throw this.noBound(node, 'a repeat spacing or count that varies in space');
+                }
+                // How far from a copy's middle its nearest two are read: within the row, and past its ends.
+                const axis = a[1] as 'x' | 'y' | 'z';
+                const [low, high] = context.box[axis];
+                const past = Math.max(0, Math.max(-low, high) - (0.5 * (Math.max(1, Math.round(count.lo)) - 1)) * spacing.lo);
+                const reach = Math.max(spacing.lo / 2, past) + spacing.lo;
+                return this.child(a[0], { ...context, box: { ...context.box, [axis]: [-reach, reach] } });
+            }
 
             case 'union':
             case 'subtract':
