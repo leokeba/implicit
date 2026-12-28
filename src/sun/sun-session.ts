@@ -409,7 +409,7 @@ export class SunSession implements Readable<SunState> {
             groundReflectance: state.site.groundReflectance,
             showStructure: state.showStructure,
             showGrid: state.showGrid,
-            figure: state.showFigure ? [min[0] - 1.2 * unitsPerMetre, min[2] * 0.5] : null,
+            figure: !state.showFigure ? null : state.site.person === 'middle' ? [0, 0] : [min[0] - 1.2 * unitsPerMetre, min[2] * 0.5],
             illuminance: state.illuminance,
         };
     }

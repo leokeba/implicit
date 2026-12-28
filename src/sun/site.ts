@@ -6,6 +6,7 @@
  */
 
 export type SkyKind = 'clear' | 'partly-cloudy';
+export type PersonPlace = 'beside' | 'middle';
 
 export interface SunSite {
     /** Degrees, north positive. */
@@ -26,6 +27,8 @@ export interface SunSite {
     sky: SkyKind;
     /** Share of light the ground reflects: about 0.55 for pale concrete, 0.2 for grass. */
     groundReflectance: number;
+    /** Where the person drawn for scale stands: beside the structure, or in the middle of its floor. */
+    person: PersonPlace;
 }
 
 export type SunSiteInput = Partial<SunSite>;
@@ -41,6 +44,7 @@ export const DEFAULT_SITE: Readonly<SunSite> = {
     time: '12:00',
     sky: 'clear',
     groundReflectance: 0.55,
+    person: 'beside',
 };
 
 const RANGES = {
@@ -74,6 +78,9 @@ export function normalizeSite(input: SunSiteInput): SunSite {
     }
     if (site.sky !== 'clear' && site.sky !== 'partly-cloudy') {
         throw new Error(`site.sky must be 'clear' or 'partly-cloudy' (got '${String(site.sky)}').`);
+    }
+    if (site.person !== 'beside' && site.person !== 'middle') {
+        throw new Error(`site.person must be 'beside' or 'middle' (got '${String(site.person)}').`);
     }
     if (!parseDate(site.date)) {
         throw new Error(`site.date must be a date written 'YYYY-MM-DD' (got '${String(site.date)}').`);

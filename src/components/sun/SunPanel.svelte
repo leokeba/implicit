@@ -32,7 +32,7 @@
     const TOGGLES = [
         ['showStructure', 'Structure', 'Hidden, it still casts its shadow.'],
         ['showGrid', 'Metre grid', 'A line every metre, a heavier one every ten.'],
-        ['showFigure', 'Person', '1.75 m tall, standing beside the structure.'],
+        ['showFigure', 'Person', '1.75 m tall, standing where the site says.'],
     ] as const;
 
     const reading = $derived($view.reading);
@@ -137,6 +137,12 @@
                 <input id={`sun-${field.key}`} type="number" step="any" value={$view.site[field.key]} onchange={(event) => change({ [field.key]: event.currentTarget.valueAsNumber })} />
             </label>
         {/each}
+        <label class="sun-field"><span>Person stands</span>
+            <select id="sun-person" value={$view.site.person} onchange={(event) => change({ person: event.currentTarget.value as SunSite['person'] })}>
+                <option value="beside">Beside it</option>
+                <option value="middle">In the middle</option>
+            </select>
+        </label>
         <label class="sun-field"><span>Time zone</span>
             <input id="sun-timezone" list="sun-timezones" value={$view.site.timeZone} onchange={(event) => change({ timeZone: event.currentTarget.value.trim(), date: $view.clock.date, time: $view.clock.time })} />
         </label>
