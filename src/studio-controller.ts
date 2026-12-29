@@ -8,7 +8,6 @@ import {
 import Renderer from './core/renderer';
 import type { AnimationParams, RaymarchParams, ViewportParams } from './core/renderer';
 import { hashString } from './core/script-host';
-import { SHAPE_SLOT_ARRAY } from './core/gl/shape-slots';
 import { measureDistanceBound, measureSceneBound, measureSceneParity, type MeasuredBound, type ParityOptions, type ParityReport, type SceneBoundCheck } from './core/shape/parity';
 import type { ShapeBound } from './core/shape/bounds';
 import { buildShapeFeatureList, type ShapeFeatureList } from './core/shape/features';
@@ -18,7 +17,7 @@ import { measureSilhouette, type SceneSilhouette } from './core/shape/silhouette
 import { getShapeProgramRecord } from './core/scene-manifest';
 import type { ShaderReloadResult } from './core/renderer';
 import type { CurvePoint } from './core/curves';
-import { NO_SCENE_OVERRIDES, resolveSceneConfiguration } from './core/scene-configuration';
+import { resolveSceneConfiguration } from './core/scene-configuration';
 import type { SceneVariant } from './scene-runtime';
 import { SceneBoundMeter } from './core/scene-bound';
 import { SceneGeometryFeed, SceneGeometryLibrary, type SceneGeometryForm } from './core/scene-geometry';
@@ -34,7 +33,6 @@ import {
     getSceneBundles,
     getActiveSceneGeneratedGlsl,
     getSceneManifestById,
-    getActiveScenePickSteps,
     getSceneControlDefinitions,
     getSceneFieldDefinitions,
     getSceneRegistryVersion,
@@ -70,25 +68,15 @@ import type {
 import { Preview } from './core/preview';
 import { summarizeBenchmarkRuns } from './studio/benchmark-summary';
 import { buildSlicerFilename } from './studio/filename';
+import { copyOverrides, describeOverrides, draftVariant, emptyOverrides, withoutVariantValues } from './studio/overrides';
+import { buildReproducibilityHeader } from './studio/reproducibility-header';
+import { ShapePicking } from './studio/shape-picking';
 import { attachRenderLifecycleHandlers, shouldRenderPreview } from './studio/render-lifecycle';
 import { buildPreviewToolpathPoints } from './core/slicer/preview-points';
 import { buildToolpathPreviewData } from './core/toolpath-preview/build';
 import { summarizeChannel } from './core/toolpath-preview/types';
 import type { ToolpathRendererStyle } from './core/toolpath-preview/renderer';
 import type { ToolpathPreviewView } from './studio/types';
-
-function emptyOverrides(): SceneOverrides {
-    return {
-        variant: null,
-        slicer: {},
-        uniforms: {},
-        params: {},
-        stepParams: {},
-        disabledSteps: [],
-        printerId: null,
-        filamentId: null,
-    };
-}
 
 export class StudioController {
     private renderer: Renderer;
@@ -137,19 +125,18 @@ export class StudioController {
     private curveDrafts: Record<string, CurvePoint[]>;
     /** Shape-program slot values being dragged in the feature list, ahead of scene.ts. */
     private slotDrafts: Record<number, number> = {};
-    /** Whether the viewport draws the pick variant (the Shape tab is open). */
-    private shapePicking = false;
+    /** Picking and marking shape steps in the viewport (the Shape tab). */
+    private readonly shapePicking: ShapePicking;
     /** The sources' git commits, as last read; empty when they could not be. */
     private sourceRevisions: SourceRevision[] = [];
     /** The active shape program's analytic bound at the resolved values. */
     private resolvedShapeBound: ShapeBound | null = null;
     /** The last measured bound, by scene and program structure; `values` says at which values. */
     private measuredBound: { program: string; values: string; bound: MeasuredBound } | null = null;
-    /** Feature-list selection and hover, by step name, tinted in the viewport while picking. */
-    private shapeMarks: { selected: string[]; hovered: string | null } = { selected: [], hovered: null };
 
     constructor() {
         this.renderer = new Renderer();
+        this.shapePicking = new ShapePicking(this.renderer);
         this.slicer = new Slicer();
         this.preview = new Preview();
         this.printerModels = [...bundledPrinterModels];
@@ -317,32 +304,11 @@ export class StudioController {
 
     /** Exports the active scene's session overrides for snapshot persistence. */
     public exportOverrides(): SceneOverrides {
-        return {
-            variant: this.overrides.variant,
-            slicer: { ...this.overrides.slicer },
-            uniforms: { ...this.overrides.uniforms },
-            params: { ...this.overrides.params },
-            stepParams: Object.fromEntries(
-                Object.entries(this.overrides.stepParams).map(([index, values]) => [index, { ...values }])
-            ),
-            disabledSteps: [...this.overrides.disabledSteps],
-            printerId: this.overrides.printerId,
-            filamentId: this.overrides.filamentId,
-        };
+        return copyOverrides(this.overrides);
     }
 
     public restoreOverrides(overrides: Partial<SceneOverrides> | null | undefined): void {
-        const base = emptyOverrides();
-        this.overrides = {
-            variant: overrides?.variant ?? null,
-            slicer: { ...base.slicer, ...(overrides?.slicer ?? {}) },
-            uniforms: { ...base.uniforms, ...(overrides?.uniforms ?? {}) },
-            params: { ...base.params, ...(overrides?.params ?? {}) },
-            stepParams: { ...(overrides?.stepParams ?? {}) },
-            disabledSteps: Array.isArray(overrides?.disabledSteps) ? [...overrides.disabledSteps] : [],
-            printerId: overrides?.printerId ?? null,
-            filamentId: overrides?.filamentId ?? null,
-        };
+        this.overrides = copyOverrides(overrides);
         this.resolveConfiguration();
     }
 
@@ -378,7 +344,7 @@ export class StudioController {
         this.overrides = { ...emptyOverrides(), ...(overrides ?? {}) } as SceneOverrides;
         this.curveDrafts = {};
         this.slotDrafts = {};
-        this.shapeMarks = { selected: [], hovered: null };
+        this.shapePicking.clearMarks();
         this.cachedBaseToolpath = null;
         this.preview.setToolpathData(null);
         this.resolveConfiguration();
@@ -692,16 +658,12 @@ export class StudioController {
      * Switches the viewport to the pick variant of a shape program (or back).
      * The variant compiles on the first switch, not with every edit.
      */
-    public async setShapePicking(enabled: boolean): Promise<ShaderReloadResult> {
-        this.shapePicking = enabled;
-        const result = await this.renderer.setPickEnabled(enabled);
-        this.pushShapeMarks();
-        return result;
+    public setShapePicking(enabled: boolean): Promise<ShaderReloadResult> {
+        return this.shapePicking.setEnabled(enabled);
     }
 
     public setShapeMarks(selected: string[], hovered: string | null): void {
-        this.shapeMarks = { selected, hovered };
-        this.pushShapeMarks();
+        this.shapePicking.setMarks(selected, hovered);
     }
 
     /**
@@ -709,45 +671,7 @@ export class StudioController {
      * when the surface there belongs to no named shape step (or nothing was hit).
      */
     public setShapePickHandler(onPick: ((step: string | null, hit: boolean) => void) | null): void {
-        this.renderer.setClickHandler(onPick
-            ? (x, y) => {
-                const result = this.shapePicking ? this.renderer.pickAt(x, y) : null;
-                if (!result) {
-                    return;
-                }
-                const steps = getActiveScenePickSteps()?.steps ?? [];
-                onPick(result.step >= 0 ? steps[result.step] ?? null : null, result.hit);
-            }
-            : null);
-    }
-
-    /** Marks per pick index: a marked step and every named shape step below it. */
-    private pushShapeMarks(): void {
-        if (!this.shapePicking) {
-            return;
-        }
-        let pick: ReturnType<typeof getActiveScenePickSteps>;
-        try {
-            pick = getActiveScenePickSteps();
-        } catch (error) {
-            console.error('[shape] The pick variant failed to compile.', error);
-            return;
-        }
-        if (!pick) {
-            return;
-        }
-        const marks = pick.steps.map(() => 0);
-        const mark = (name: string | null, bit: number): void => {
-            const index = name ? pick.steps.indexOf(name) : -1;
-            for (const below of index >= 0 ? pick.descendants[index] : []) {
-                marks[below] |= bit;
-            }
-        };
-        mark(this.shapeMarks.hovered, 1);
-        for (const name of this.shapeMarks.selected) {
-            mark(name, 2);
-        }
-        this.renderer.setPickMarks(marks);
+        this.shapePicking.setHandler(onPick);
     }
 
     public resetStepParamOverride(stepIndex: number, key: string): void {
@@ -772,7 +696,7 @@ export class StudioController {
         const variants = getActiveSceneManifest().variants;
         for (const variant of [this.resolvedVariant, variants.find((candidate) => candidate.name === name)]) {
             if (variant) {
-                this.dropOverridesOf(variant);
+                this.overrides = withoutVariantValues(this.overrides, variant);
             }
         }
         this.overrides.variant = name;
@@ -787,63 +711,22 @@ export class StudioController {
      * postprocess steps.
      */
     public draftVariant(name: string): { variant: SceneVariant; kept: string[] } {
-        const manifest = getActiveSceneManifest();
-        const { overrides } = this;
-        const base = this.resolvedVariant;
-        const draft: SceneVariant = {
-            name,
-            uniforms: { ...base?.uniforms, ...overrides.uniforms },
-            // Resolved, so within range: the manifest refuses a variant that is not.
-            params: { ...base?.params, ...Object.fromEntries(Object.keys(overrides.params).map((key) => [key, this.resolvedParamValues[key]])) },
-            slicer: { ...base?.slicer, ...overrides.slicer },
-            printer: overrides.printerId ?? base?.printer ?? null,
-            filament: overrides.filamentId ?? base?.filament ?? null,
-        };
-        const resolved = resolveSceneConfiguration({
-            manifest: { ...manifest, variants: [draft] },
+        return draftVariant(name, {
+            manifest: getActiveSceneManifest(),
             printerModels: this.printerModels,
             filamentProfiles: this.filamentProfiles,
-            overrides: { ...NO_SCENE_OVERRIDES, variant: name },
+            overrides: this.overrides,
+            base: this.resolvedVariant,
+            settings: this.resolvedSettings,
+            uniformValues: this.resolvedUniformValues,
+            paramValues: this.resolvedParamValues,
         });
-        const kept: string[] = [];
-        for (const key of Object.keys(overrides.slicer) as Array<keyof VaseSlicerSettings>) {
-            if (resolved.settings[key] !== this.resolvedSettings[key]) {
-                delete draft.slicer[key];
-                kept.push(key);
-            }
-        }
-        for (const key of Object.keys(overrides.uniforms)) {
-            if (resolved.uniformValues[key] !== this.resolvedUniformValues[key]) {
-                delete draft.uniforms[key];
-                kept.push(key);
-            }
-        }
-        for (const [index, values] of Object.entries(overrides.stepParams)) {
-            kept.push(...Object.keys(values).map((key) => `step[${index}].${key}`));
-        }
-        kept.push(...overrides.disabledSteps.map((index) => `step[${index}] disabled`));
-        return { variant: draft, kept };
     }
 
     /** Switches to a variant just written into the manifest; the overrides it now holds are dropped. */
     public adoptVariant(variant: SceneVariant): void {
-        this.dropOverridesOf(variant);
-        this.overrides.variant = variant.name;
+        this.overrides = { ...withoutVariantValues(this.overrides, variant), variant: variant.name };
         this.resolveConfiguration();
-    }
-
-    private dropOverridesOf(variant: SceneVariant): void {
-        const without = <T extends object>(values: T, held: object): T => (
-            Object.fromEntries(Object.entries(values).filter(([key]) => !(key in held))) as T
-        );
-        this.overrides = {
-            ...this.overrides,
-            slicer: without(this.overrides.slicer, variant.slicer),
-            uniforms: without(this.overrides.uniforms, variant.uniforms),
-            params: without(this.overrides.params, variant.params),
-            printerId: variant.printer ? null : this.overrides.printerId,
-            filamentId: variant.filament ? null : this.overrides.filamentId,
-        };
     }
 
     /** Forgets the sliced toolpath, for when the preview no longer shows the current configuration. */
@@ -1070,7 +953,7 @@ export class StudioController {
         });
         const controlDefinitions = getSceneControlDefinitions();
         this.renderer.setSceneControlState(controlDefinitions, this.resolvedUniformValues);
-        this.pushShapeMarks();
+        this.shapePicking.pushMarks();
         this.slicer.setSceneControlState(controlDefinitions, this.resolvedUniformValues);
         this.renderer.setSceneSlicerUniformState({
             minY: this.resolvedSettings.minY,
@@ -1094,7 +977,18 @@ export class StudioController {
             baseToolpath,
             this.resolvedSettings,
             this.getEnabledPipelineSteps(),
-            this.buildReproducibilityHeader(),
+            buildReproducibilityHeader({
+                sceneId: getActiveSceneId(),
+                variant: this.resolvedVariant?.name ?? null,
+                files: getActiveSceneFiles(),
+                generatedHash: getActiveSceneGeneratedGlsl()?.hash ?? null,
+                revisions: this.sourceRevisions,
+                steps: this.getEnabledPipelineSteps(),
+                overrides: this.overrides,
+                settings: this.resolvedSettings,
+                uniformValues: this.resolvedUniformValues,
+                paramValues: this.resolvedParamValues,
+            }),
         );
         this.publishToolpathPreview(result.toolpath, this.resolvedSettings);
         const filename = buildSlicerFilename(
@@ -1144,95 +1038,13 @@ export class StudioController {
         return reports;
     }
 
-    /** Header lines that make the exported file traceable back to its sources. */
-    private buildReproducibilityHeader(): string[] {
-        const sceneId = getActiveSceneId();
-        const files = getActiveSceneFiles();
-        const lines: string[] = [
-            'IMPLICIT_BLOCK_START',
-            `implicit_scene = ${sceneId}`,
-        ];
-
-        if (this.resolvedVariant) {
-            lines.push(`implicit_variant = ${this.resolvedVariant.name}`);
-        }
-        if (this.sourceRevisions.length === 0) {
-            lines.push('implicit_commit = unknown');
-        }
-        for (const revision of this.sourceRevisions) {
-            lines.push(`implicit_commit = ${revision.source} ${revision.commit}${revision.modified ? ' modified' : ''}`);
-        }
-
-        for (const fileName of Object.keys(files).sort()) {
-            lines.push(`implicit_file = ${sceneId}/${fileName} fnv1a:${hashString(files[fileName] ?? '')}`);
-        }
-        // A shape program's GLSL also depends on the compiler, so it is hashed too.
-        const generated = getActiveSceneGeneratedGlsl();
-        if (generated) {
-            lines.push(`implicit_generated = ${sceneId}/mapScene fnv1a:${generated.hash}`);
-        }
-
-        for (const step of this.getEnabledPipelineSteps()) {
-            const paramText = Object.entries(step.params)
-                .map(([key, value]) => `${key}=${formatHeaderNumber(value)}`)
-                .join(' ');
-            lines.push(`implicit_postprocess = ${step.scriptId ?? step.name}${paramText ? ` ${paramText}` : ''}`);
-        }
-
-        const overrideLines = this.describeOverrides();
-        if (overrideLines.length === 0) {
-            lines.push('implicit_overrides = none');
-        } else {
-            for (const overrideLine of overrideLines) {
-                lines.push(`implicit_override = ${overrideLine}`);
-            }
-        }
-
-        lines.push(`implicit_settings = ${JSON.stringify(this.resolvedSettings)}`);
-        // Shape-program slots are scene.ts's own numbers, covered by its hash.
-        const uniforms = Object.fromEntries(Object.entries(this.resolvedUniformValues).filter(([key]) => !key.startsWith(`${SHAPE_SLOT_ARRAY}.`)));
-        lines.push(`implicit_uniforms = ${JSON.stringify(uniforms)}`);
-        lines.push(`implicit_params = ${JSON.stringify(this.resolvedParamValues)}`);
-        lines.push('IMPLICIT_BLOCK_END');
-        return lines;
-    }
-
     /** The commits the app and the workspace are at, for the next export's header. */
     public setSourceRevisions(revisions: SourceRevision[]): void {
         this.sourceRevisions = revisions;
     }
 
-    private describeOverrides(): string[] {
-        const entries: string[] = [];
-        for (const [key, value] of Object.entries(this.overrides.slicer)) {
-            entries.push(`slicer.${key} = ${String(value)}`);
-        }
-        for (const [key, value] of Object.entries(this.overrides.uniforms)) {
-            entries.push(`uniform.${key} = ${formatHeaderNumber(value)}`);
-        }
-        for (const [key, value] of Object.entries(this.overrides.params)) {
-            entries.push(`param.${key} = ${formatHeaderNumber(value)}`);
-        }
-        for (const [stepIndex, values] of Object.entries(this.overrides.stepParams)) {
-            for (const [key, value] of Object.entries(values)) {
-                entries.push(`step[${stepIndex}].${key} = ${formatHeaderNumber(value)}`);
-            }
-        }
-        for (const stepIndex of this.overrides.disabledSteps) {
-            entries.push(`step[${stepIndex}] disabled`);
-        }
-        if (this.overrides.printerId) {
-            entries.push(`printer = ${this.overrides.printerId}`);
-        }
-        if (this.overrides.filamentId) {
-            entries.push(`filament = ${this.overrides.filamentId}`);
-        }
-
-        return entries;
-    }
-
     private countOverrides(): number {
-        return this.describeOverrides().length;
+        return describeOverrides(this.overrides).length;
     }
 
     private startRenderingLoop(): void {
@@ -1331,8 +1143,4 @@ function buildSlicerSettingsValidationMessage(
     }
 
     return `Slice half-extent must be at least ${actual.maxRadius.toFixed(1)} SDF units. Requested ${requestedMaxRadius.toFixed(2)}; using ${actual.maxRadius.toFixed(2)}.`;
-}
-
-function formatHeaderNumber(value: number): string {
-    return Number.isInteger(value) ? String(value) : value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
 }
