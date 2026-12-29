@@ -335,19 +335,11 @@
 
     const layoutResize = createLayoutResizeController({
         workspace,
-        canResizeDock: () => layoutMode !== 'narrow',
         resizeViewport: () => studio.resizeViewport(),
         resizeViewportAfterLayout: () => {
             void resizeViewportAfterLayout();
         },
     });
-    const {
-        startInspectorResize,
-        startEditorResize,
-        handleDockKeydown,
-        handleEditorResizeKeydown,
-        resetInspectorWidth,
-    } = layoutResize;
 
     function handleWindowKeydown(event: KeyboardEvent): void {
         if (event.key === 'Escape' && viewerFullscreen) {
@@ -667,7 +659,7 @@
     class:is-dock-resizing={$workspace.isInspectorResizing}
     class:is-editor-resizing={$workspace.isEditorResizing}
     class:viewer-fullscreen={viewerFullscreen}
-    style={`--editor-width: ${$workspace.editorWidth}px; --inspector-width: ${$workspace.inspectorWidth}px;`}
+    style={`--editor-width: ${$workspace.editorWidth}px; --inspector-width: ${$workspace.inspectorWidth}px; --stack-height: ${$workspace.stackPercent}%;`}
 >
     <TopBar
         {sceneOptions}
@@ -714,9 +706,9 @@
                 class="column-resizer"
                 type="button"
                 aria-label="Resize code editor (arrow keys adjust, Home resets)"
-                onpointerdown={startEditorResize}
-                onkeydown={handleEditorResizeKeydown}
-                ondblclick={() => { workspace.resetEditorWidth(); void resizeViewportAfterLayout(); }}
+                onpointerdown={layoutResize.editor.start}
+                onkeydown={layoutResize.editor.keydown}
+                ondblclick={layoutResize.editor.reset}
             ></button>
         {/if}
 
@@ -752,16 +744,16 @@
         </ViewportPanel>
 
         {#if showSidePanel}
-            {#if layoutMode !== 'narrow'}
-                <button
-                    class="column-resizer"
-                    type="button"
-                    aria-label="Resize side panel (arrow keys adjust, Home resets)"
-                    onpointerdown={startInspectorResize}
-                    ondblclick={resetInspectorWidth}
-                    onkeydown={handleDockKeydown}
-                ></button>
-            {/if}
+            {@const handle = layoutMode === 'narrow' ? layoutResize.stack : layoutResize.dock}
+            <button
+                class="column-resizer"
+                class:row-resizer={layoutMode === 'narrow'}
+                type="button"
+                aria-label="Resize side panel (arrow keys adjust, Home resets)"
+                onpointerdown={handle.start}
+                onkeydown={handle.keydown}
+                ondblclick={handle.reset}
+            ></button>
 
             <div class="side-panel">
                 {#if workbench !== 'slice'}

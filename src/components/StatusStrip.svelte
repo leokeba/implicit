@@ -2,37 +2,58 @@
     import Icon from './Icon.svelte';
     import type { ShaderStatusMode } from '../studio/types';
 
-    export let shaderStatusMode: ShaderStatusMode;
-    export let shaderStatusText: string;
-    export let shaderStatusDetail: string;
-    export let workspaceStatus: string;
-    export let workspaceActionLabel: string | null = null;
-    export let onWorkspaceAction: (() => void) | null = null;
-    export let outputStatus: string;
-    export let sliceWarnings: string[] = [];
-    export let actionPending: boolean;
-    export let progressVisible: boolean;
-    export let progressPercent: number;
-    export let progressPhaseLabel: string;
-    export let progressDetail: string;
+    interface Props {
+        shaderStatusMode: ShaderStatusMode;
+        shaderStatusText: string;
+        shaderStatusDetail: string;
+        workspaceStatus: string;
+        workspaceActionLabel?: string | null;
+        onWorkspaceAction?: (() => void) | null;
+        outputStatus: string;
+        sliceWarnings?: string[];
+        actionPending: boolean;
+        progressVisible: boolean;
+        progressPercent: number;
+        progressPhaseLabel: string;
+        progressDetail: string;
+    }
 
-    let diagnosticsOpen = false;
-    let warningsOpen = false;
-    let lastShaderStatusMode: ShaderStatusMode | null = null;
+    let {
+        shaderStatusMode,
+        shaderStatusText,
+        shaderStatusDetail,
+        workspaceStatus,
+        workspaceActionLabel = null,
+        onWorkspaceAction = null,
+        outputStatus,
+        sliceWarnings = [],
+        actionPending,
+        progressVisible,
+        progressPercent,
+        progressPhaseLabel,
+        progressDetail,
+    }: Props = $props();
+
+    let diagnosticsOpen = $state(false);
+    let warningsOpen = $state(false);
+    const shaderFailed = $derived(shaderStatusMode === 'error');
+    const hasWarnings = $derived(sliceWarnings.length > 0);
+    const clampedProgress = $derived(Math.max(0, Math.min(100, progressPercent)));
 
     // Compile errors open the diagnostics once per transition into the error
     // state; after that the reader decides whether they stay open.
-    $: if (shaderStatusMode !== lastShaderStatusMode) {
-        if (shaderStatusMode === 'error') {
+    $effect(() => {
+        if (shaderFailed) {
             diagnosticsOpen = true;
             warningsOpen = false;
         }
-        lastShaderStatusMode = shaderStatusMode;
-    }
+    });
 
-    $: if (sliceWarnings.length === 0) {
-        warningsOpen = false;
-    }
+    $effect(() => {
+        if (!hasWarnings) {
+            warningsOpen = false;
+        }
+    });
 
     // One panel at a time: both open above the left end of the bar.
     function toggleDiagnostics(): void {
@@ -44,8 +65,6 @@
         warningsOpen = !warningsOpen;
         diagnosticsOpen = false;
     }
-
-    $: clampedProgress = Math.max(0, Math.min(100, progressPercent));
 </script>
 
 <footer class="status-strip">
@@ -53,7 +72,7 @@
         <section class="status-diagnostics" aria-label="Shader diagnostics">
             <header>
                 <span>Shader diagnostics</span>
-                <button class="icon-button icon-button-small" type="button" aria-label="Close shader diagnostics" on:click={() => (diagnosticsOpen = false)}>
+                <button class="icon-button icon-button-small" type="button" aria-label="Close shader diagnostics" onclick={() => (diagnosticsOpen = false)}>
                     <Icon name="close" size={14} />
                 </button>
             </header>
@@ -64,7 +83,7 @@
         <section class="status-diagnostics" aria-label="Slicer warnings">
             <header>
                 <span>Slicer warnings</span>
-                <button class="icon-button icon-button-small" type="button" aria-label="Close slicer warnings" on:click={() => (warningsOpen = false)}>
+                <button class="icon-button icon-button-small" type="button" aria-label="Close slicer warnings" onclick={() => (warningsOpen = false)}>
                     <Icon name="close" size={14} />
                 </button>
             </header>
@@ -81,7 +100,7 @@
         type="button"
         aria-expanded={diagnosticsOpen}
         title="Shader diagnostics"
-        on:click={toggleDiagnostics}
+        onclick={toggleDiagnostics}
     >
         <span class="status-dot" aria-hidden="true"></span>
         <span class="status-text" role="status" aria-live="polite">{shaderStatusText}</span>
@@ -102,13 +121,13 @@
         {/if}
     </div>
 
-    {#if sliceWarnings.length > 0}
+    {#if hasWarnings}
         <button
             class="status-item status-warnings"
             type="button"
             aria-expanded={warningsOpen}
             title={sliceWarnings.join('\n')}
-            on:click={toggleWarnings}
+            onclick={toggleWarnings}
         >
             <span class="status-dot" aria-hidden="true"></span>
             <span class="status-text">{sliceWarnings.length} warning{sliceWarnings.length === 1 ? '' : 's'}</span>
@@ -118,7 +137,7 @@
     <div class="status-item status-workspace" title={workspaceStatus}>
         <span class="status-text status-muted">{workspaceStatus}</span>
         {#if workspaceActionLabel && onWorkspaceAction}
-            <button class="status-link" type="button" on:click={onWorkspaceAction}>{workspaceActionLabel}</button>
+            <button class="status-link" type="button" onclick={onWorkspaceAction}>{workspaceActionLabel}</button>
         {/if}
     </div>
 

@@ -21,9 +21,17 @@
         type InspectorTabSchema,
     } from '../../ui/inspector-schema';
 
-    export let tab: InspectorTabSchema;
-    export let state: InspectorSchemaState;
-    export let handlers: InspectorSchemaHandlers;
+    interface Props {
+        tab: InspectorTabSchema;
+        state: InspectorSchemaState;
+        handlers: InspectorSchemaHandlers;
+    }
+
+    let {
+        tab,
+        state,
+        handlers,
+    }: Props = $props();
 
     /** Dragging a number field's label steps its value, through the same commit as its slider. */
     function scrubOptions(field: InspectorFieldSchema, current: InspectorSchemaState): ScrubOptions {
@@ -40,10 +48,10 @@
     }
 
     // Curves sit in the section they name; a section no control uses gets a group of its own.
-    $: sceneCurves = tab.id === 'scene' ? state.curves : [];
-    $: curveOnlySections = [...new Set(sceneCurves.map((curve) => curve.section))]
+    const sceneCurves = $derived(tab.id === 'scene' ? state.curves : []);
+    const curveOnlySections = $derived([...new Set(sceneCurves.map((curve) => curve.section))]
         .filter((title) => !tab.sections.some((section) => section.title === title))
-        .map((title) => ({ title, curves: sceneCurves.filter((curve) => curve.section === title) }));
+        .map((title) => ({ title, curves: sceneCurves.filter((curve) => curve.section === title) })));
 </script>
 
 <section class="tab-panel">
@@ -79,7 +87,7 @@
                                     type="button"
                                     title="Override active. Reset to scene-defined value."
                                     aria-label={`Reset ${field.label} override to scene-defined value`}
-                                    on:click={() => resetFieldOverride(field, handlers)}
+                                    onclick={() => resetFieldOverride(field, handlers)}
                                 >&#8634;</button>
                             {/if}
                             {#if overridden && canCommitFieldToSource(field)}
@@ -88,7 +96,7 @@
                                     type="button"
                                     title="Write this value into scene.ts as the scene's default."
                                     aria-label={`Commit ${field.label} to scene.ts`}
-                                    on:click={() => commitFieldToSource(field, handlers)}
+                                    onclick={() => commitFieldToSource(field, handlers)}
                                 >&#8615;</button>
                             {/if}
                         </label>
@@ -98,7 +106,7 @@
                                 id={field.id}
                                 value={String(readFieldValue(field, state))}
                                 disabled={isFieldDisabled(field, state)}
-                                on:change={(event) => commitFieldValue(field, (event.currentTarget as HTMLSelectElement).value, handlers)}
+                                onchange={(event) => commitFieldValue(field, (event.currentTarget as HTMLSelectElement).value, handlers)}
                             >
                                 {#each readFieldOptions(field, state) as option}
                                     <option value={option.value}>{option.label}</option>
@@ -111,7 +119,7 @@
                                 placeholder={field.placeholder ?? ''}
                                 value={String(readFieldValue(field, state))}
                                 disabled={isFieldDisabled(field, state)}
-                                on:change={(event) => commitFieldValue(field, (event.currentTarget as HTMLInputElement).value, handlers)}
+                                onchange={(event) => commitFieldValue(field, (event.currentTarget as HTMLInputElement).value, handlers)}
                             >
                         {:else if field.kind === 'textarea'}
                             <textarea
@@ -119,7 +127,7 @@
                                 rows={field.rows}
                                 value={String(readFieldValue(field, state))}
                                 disabled={isFieldDisabled(field, state)}
-                                on:change={(event) => commitFieldValue(field, (event.currentTarget as HTMLTextAreaElement).value, handlers)}
+                                onchange={(event) => commitFieldValue(field, (event.currentTarget as HTMLTextAreaElement).value, handlers)}
                             ></textarea>
                         {:else}
                             {#if sliderCapable}
@@ -133,7 +141,7 @@
                                     value={formatNumberFieldValue(field, readFieldValue(field, state))}
                                     disabled={isFieldDisabled(field, state)}
                                     aria-label={`${field.label} slider`}
-                                    on:input={(event) => commitFieldValue(field, (event.currentTarget as HTMLInputElement).value, handlers)}
+                                    oninput={(event) => commitFieldValue(field, (event.currentTarget as HTMLInputElement).value, handlers)}
                                 >
                             {/if}
                             <input
@@ -145,7 +153,7 @@
                                 max={field.max}
                                 value={formatNumberFieldValue(field, readFieldValue(field, state))}
                                 disabled={isFieldDisabled(field, state)}
-                                on:change={(event) => {
+                                onchange={(event) => {
                                     const input = event.currentTarget as HTMLInputElement;
                                     const attemptedValue = input.value;
                                     const normalizedValue = normalizeNumberFieldValue(field, attemptedValue);
@@ -194,7 +202,7 @@
                     class="action-button"
                     type="button"
                     disabled={Boolean(action.disabledWhenPending && state.actionPending)}
-                    on:click={() => triggerInspectorAction(action, handlers)}
+                    onclick={() => triggerInspectorAction(action, handlers)}
                 >
                     {action.label}
                 </button>

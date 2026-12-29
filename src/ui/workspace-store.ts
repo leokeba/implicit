@@ -9,6 +9,10 @@ export const MAX_INSPECTOR_WIDTH = 520;
 export const DEFAULT_EDITOR_WIDTH = 440;
 export const MIN_EDITOR_WIDTH = 320;
 export const MAX_EDITOR_WIDTH = 760;
+/** The side panel's share of the height where it sits under the viewport (narrow layout). */
+export const DEFAULT_STACK_PERCENT = 52;
+export const MIN_STACK_PERCENT = 25;
+export const MAX_STACK_PERCENT = 80;
 
 /**
  * Below the wide breakpoint there is room for one side panel only; it shows
@@ -23,6 +27,7 @@ interface WorkspacePreferences {
     activeTab: ControlTabId;
     inspectorCollapsed: boolean;
     inspectorWidth: number;
+    stackPercent: number;
     overlayVisible: boolean;
     editorVisible: boolean;
     editorWidth: number;
@@ -45,6 +50,10 @@ function clampEditorWidth(width: number): number {
     return Math.min(MAX_EDITOR_WIDTH, Math.max(MIN_EDITOR_WIDTH, Math.round(width)));
 }
 
+function clampStackPercent(percent: number): number {
+    return Math.min(MAX_STACK_PERCENT, Math.max(MIN_STACK_PERCENT, percent));
+}
+
 function readTabId(value: unknown): ControlTabId | null {
     return INSPECTOR_TABS.find((tab) => tab.id === value)?.id ?? null;
 }
@@ -54,6 +63,7 @@ function getDefaultPreferences(): WorkspacePreferences {
         activeTab: 'scene',
         inspectorCollapsed: false,
         inspectorWidth: DEFAULT_INSPECTOR_WIDTH,
+        stackPercent: DEFAULT_STACK_PERCENT,
         overlayVisible: true,
         editorVisible: true,
         editorWidth: DEFAULT_EDITOR_WIDTH,
@@ -79,6 +89,7 @@ function readStoredPreferences(): WorkspacePreferences {
             activeTab: readTabId(parsed.activeTab) ?? defaults.activeTab,
             inspectorCollapsed: parsed.inspectorCollapsed ?? defaults.inspectorCollapsed,
             inspectorWidth: clampInspectorWidth(parsed.inspectorWidth ?? DEFAULT_INSPECTOR_WIDTH),
+            stackPercent: clampStackPercent(parsed.stackPercent ?? DEFAULT_STACK_PERCENT),
             overlayVisible: parsed.overlayVisible ?? defaults.overlayVisible,
             editorVisible: typeof parsed.editorVisible === 'boolean' ? parsed.editorVisible : defaults.editorVisible,
             editorWidth: clampEditorWidth(parsed.editorWidth ?? DEFAULT_EDITOR_WIDTH),
@@ -99,6 +110,7 @@ function persistPreferences(state: WorkspaceState): void {
         activeTab: state.activeTab,
         inspectorCollapsed: state.inspectorCollapsed,
         inspectorWidth: state.inspectorWidth,
+        stackPercent: state.stackPercent,
         overlayVisible: state.overlayVisible,
         editorVisible: state.editorVisible,
         editorWidth: state.editorWidth,
@@ -166,6 +178,16 @@ export function createWorkspaceStore(initialLabels: Pick<WorkspaceState, 'active
             mutate((state) => ({
                 ...state,
                 inspectorWidth: DEFAULT_INSPECTOR_WIDTH,
+            }));
+        },
+        setStackPercent(percent: number): void {
+            if (!Number.isFinite(percent)) {
+                return;
+            }
+
+            mutate((state) => ({
+                ...state,
+                stackPercent: clampStackPercent(percent),
             }));
         },
         setInspectorResizing(isInspectorResizing: boolean): void {

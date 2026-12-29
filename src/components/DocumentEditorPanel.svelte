@@ -9,42 +9,74 @@
 
     import Icon from './Icon.svelte';
 
-    export let panelLabel: string;
-    export let documentMode: 'scene' | 'postprocess';
-    export let storageLabel: string;
-    export let dirty: boolean;
-    export let dirtyLabel = 'Unsaved';
-    export let savePending: boolean;
-    export let statusText: string;
-    export let documentName: string | null;
-    export let documentFileName: string | null;
-    export let source: string | null;
-    export let createLabel: string;
-    export let saveLabel: string;
-    export let language: 'glsl' | 'javascript' | 'typescript';
-    export let fileOptions: Array<{ value: string; label: string }> = [];
-    export let activeFileOption: string | null = null;
-    export let onSelectFileOption: ((value: string) => void) | null = null;
-    export let addFileLabel: string | null = null;
-    export let onAddFile: (() => void | Promise<void>) | null = null;
-    export let onChangeSource: (value: string) => void;
-    export let onCreate: () => void | Promise<void>;
-    export let onSave: () => void | Promise<void>;
-    export let onRevert: () => void;
-    export let onSwitchDocument: () => void | Promise<void>;
-    /** Switches the column to a shape program's node graph; null hides the Code | Graph switch. */
-    export let onShowGraph: (() => void) | null = null;
-    /** Null where the surrounding panel owns closing (the shared side panel). */
-    export let onClose: (() => void) | null = null;
-    /** Selects and scrolls to a span of `documentFileName`; a new nonce repeats it. */
-    export let reveal: { fileName: string; start: number; end: number; nonce: number } | null = null;
-    /** A line under the header about the open document, with one action (a scene that overrides a bundled one). */
-    export let notice: { text: string; title: string; actionLabel: string; onAction: () => void | Promise<void> } | null = null;
+    interface Props {
+        panelLabel: string;
+        documentMode: 'scene' | 'postprocess';
+        storageLabel: string;
+        dirty: boolean;
+        dirtyLabel?: string;
+        savePending: boolean;
+        statusText: string;
+        documentName: string | null;
+        documentFileName: string | null;
+        source: string | null;
+        createLabel: string;
+        saveLabel: string;
+        language: 'glsl' | 'javascript' | 'typescript';
+        fileOptions?: Array<{ value: string; label: string }>;
+        activeFileOption?: string | null;
+        onSelectFileOption?: ((value: string) => void) | null;
+        addFileLabel?: string | null;
+        onAddFile?: (() => void | Promise<void>) | null;
+        onChangeSource: (value: string) => void;
+        onCreate: () => void | Promise<void>;
+        onSave: () => void | Promise<void>;
+        onRevert: () => void;
+        onSwitchDocument: () => void | Promise<void>;
+        /** Switches the column to a shape program's node graph; null hides the Code | Graph switch. */
+        onShowGraph?: (() => void) | null;
+        /** Null where the surrounding panel owns closing (the shared side panel). */
+        onClose?: (() => void) | null;
+        /** Selects and scrolls to a span of `documentFileName`; a new nonce repeats it. */
+        reveal?: { fileName: string; start: number; end: number; nonce: number } | null;
+        /** A line under the header about the open document, with one action (a scene that overrides a bundled one). */
+        notice?: { text: string; title: string; actionLabel: string; onAction: () => void | Promise<void> } | null;
+    }
 
-    let view: EditorView | null = null;
+    let {
+        panelLabel,
+        documentMode,
+        storageLabel,
+        dirty,
+        dirtyLabel = 'Unsaved',
+        savePending,
+        statusText,
+        documentName,
+        documentFileName,
+        source,
+        createLabel,
+        saveLabel,
+        language,
+        fileOptions = [],
+        activeFileOption = null,
+        onSelectFileOption = null,
+        addFileLabel = null,
+        onAddFile = null,
+        onChangeSource,
+        onCreate,
+        onSave,
+        onRevert,
+        onSwitchDocument,
+        onShowGraph = null,
+        onClose = null,
+        reveal = null,
+        notice = null,
+    }: Props = $props();
+
+    let view = $state.raw<EditorView | null>(null);
     let revealedNonce = 0;
 
-    $: applyReveal(view, reveal, documentFileName);
+    $effect(() => applyReveal(view, reveal, documentFileName));
 
     function applyReveal(editor: EditorView | null, request: typeof reveal, fileName: string | null): void {
         if (!editor || !request || request.nonce === revealedNonce || request.fileName !== fileName) {
@@ -116,7 +148,7 @@
         { dark: false }
     );
 
-    let editorTheme = oneDark;
+    let editorTheme = $state.raw(oneDark);
     let themeMediaQuery: MediaQueryList | null = null;
     let handleThemeChange: ((event: MediaQueryListEvent) => void) | null = null;
 
@@ -155,9 +187,9 @@
         }
     });
 
-    $: languageExtension = language === 'glsl'
+    const languageExtension = $derived(language === 'glsl'
         ? cpp()
-        : javascript({ typescript: language === 'typescript' });
+        : javascript({ typescript: language === 'typescript' }));
 </script>
 
 <section class="scene-editor-shell" aria-label={panelLabel}>
@@ -165,12 +197,12 @@
         {#if onShowGraph}
             <div class="segmented" role="group" aria-label="Editor view">
                 <button type="button" aria-pressed="true">Code</button>
-                <button type="button" aria-pressed="false" on:click={onShowGraph}>Graph</button>
+                <button type="button" aria-pressed="false" onclick={onShowGraph}>Graph</button>
             </div>
         {/if}
         <div class="segmented" role="group" aria-label="Document type">
-            <button type="button" aria-pressed={documentMode === 'scene'} on:click={() => documentMode !== 'scene' && onSwitchDocument()}>Scene</button>
-            <button type="button" aria-pressed={documentMode === 'postprocess'} on:click={() => documentMode !== 'postprocess' && onSwitchDocument()}>Scripts</button>
+            <button type="button" aria-pressed={documentMode === 'scene'} onclick={() => documentMode !== 'scene' && onSwitchDocument()}>Scene</button>
+            <button type="button" aria-pressed={documentMode === 'postprocess'} onclick={() => documentMode !== 'postprocess' && onSwitchDocument()}>Scripts</button>
         </div>
 
         <div class="scene-editor-file">
@@ -182,7 +214,7 @@
                     aria-label="Active editor file"
                     title={documentName ?? undefined}
                     value={activeFileOption ?? ''}
-                    on:change={(event) => onSelectFileOption?.((event.currentTarget as HTMLSelectElement).value)}
+                    onchange={(event) => onSelectFileOption?.((event.currentTarget as HTMLSelectElement).value)}
                 >
                     {#each fileOptions as option}
                         <option value={option.value}>{option.label}</option>
@@ -198,21 +230,21 @@
 
         <div class="scene-editor-actions">
             {#if addFileLabel && onAddFile}
-                <button class="icon-button" type="button" aria-label={addFileLabel} title={addFileLabel} on:click={onAddFile}>
+                <button class="icon-button" type="button" aria-label={addFileLabel} title={addFileLabel} onclick={onAddFile}>
                     <Icon name="file-plus" />
                 </button>
             {/if}
-            <button class="icon-button" type="button" aria-label={createLabel} title={createLabel} on:click={onCreate}>
+            <button class="icon-button" type="button" aria-label={createLabel} title={createLabel} onclick={onCreate}>
                 <Icon name={documentMode === 'scene' ? 'folder-plus' : 'file-plus'} />
             </button>
-            <button class="icon-button" type="button" aria-label="Revert unsaved changes" title="Revert unsaved changes" disabled={!dirty || savePending || !source} on:click={onRevert}>
+            <button class="icon-button" type="button" aria-label="Revert unsaved changes" title="Revert unsaved changes" disabled={!dirty || savePending || !source} onclick={onRevert}>
                 <Icon name="revert" />
             </button>
-            <button class="chrome-button chrome-button-primary" type="button" title={`${saveLabel} (⌘S)`} disabled={!dirty || savePending || !source} on:click={onSave}>
+            <button class="chrome-button chrome-button-primary" type="button" title={`${saveLabel} (⌘S)`} disabled={!dirty || savePending || !source} onclick={onSave}>
                 {savePending ? 'Saving…' : 'Save'}
             </button>
             {#if onClose}
-                <button class="icon-button" type="button" aria-label="Hide editor" title="Hide editor" on:click={onClose}>
+                <button class="icon-button" type="button" aria-label="Hide editor" title="Hide editor" onclick={onClose}>
                     <Icon name="close" />
                 </button>
             {/if}
@@ -222,13 +254,13 @@
     {#if notice}
         <div class="scene-editor-notice">
             <span class="scene-editor-notice-text" title={notice.title}>{notice.text}</span>
-            <button class="chrome-button chrome-button-ghost" type="button" on:click={notice.onAction}>{notice.actionLabel}</button>
+            <button class="chrome-button chrome-button-ghost" type="button" onclick={notice.onAction}>{notice.actionLabel}</button>
         </div>
     {/if}
 
     {#if source !== null}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="scene-editor-body" on:keydown|capture={flushBeforeSave}>
+        <div class="scene-editor-body" onkeydowncapture={flushBeforeSave}>
             <CodeMirror
                 class="scene-editor-codemirror"
                 value={source}

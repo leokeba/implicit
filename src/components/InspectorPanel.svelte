@@ -10,17 +10,28 @@
         type InspectorSchemaState,
     } from '../ui/inspector-schema';
 
-    export let activeTab: ControlTabId;
-    export let state: InspectorSchemaState;
-    export let handlers: InspectorSchemaHandlers;
-    export let onSelectTab: (tabId: ControlTabId) => void | Promise<void>;
-    /** The feature list of a shape-program scene; null hides the Shape tab. */
-    export let shapeState: ShapePanelState | null = null;
-    export let shapeHandlers: ShapePanelHandlers | null = null;
+    interface Props {
+        activeTab: ControlTabId;
+        state: InspectorSchemaState;
+        handlers: InspectorSchemaHandlers;
+        onSelectTab: (tabId: ControlTabId) => void | Promise<void>;
+        /** The feature list of a shape-program scene; null hides the Shape tab. */
+        shapeState?: ShapePanelState | null;
+        shapeHandlers?: ShapePanelHandlers | null;
+    }
 
-    $: tabs = INSPECTOR_TABS.filter((tab) => tab.id !== 'shape' || shapeState !== null);
-    $: shownTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : 'scene';
-    $: activeSchema = buildInspectorTabSchema(shownTab, state);
+    let {
+        activeTab,
+        state,
+        handlers,
+        onSelectTab,
+        shapeState = null,
+        shapeHandlers = null,
+    }: Props = $props();
+
+    const tabs = $derived(INSPECTOR_TABS.filter((tab) => tab.id !== 'shape' || shapeState !== null));
+    const shownTab = $derived(tabs.some((tab) => tab.id === activeTab) ? activeTab : 'scene');
+    const activeSchema = $derived(buildInspectorTabSchema(shownTab, state));
 
     function handleTabKeydown(event: KeyboardEvent): void {
         const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
@@ -52,7 +63,7 @@
 <aside id="controls" aria-label="Inspector">
     <div class="controls-shell">
         <!-- svelte-ignore a11y_interactive_supports_focus -->
-        <div class="tab-bar" role="tablist" aria-label="Inspector sections" on:keydown={handleTabKeydown}>
+        <div class="tab-bar" role="tablist" aria-label="Inspector sections" onkeydown={handleTabKeydown}>
             {#each tabs as tab}
                 <button
                     class:is-active={shownTab === tab.id}
@@ -63,7 +74,7 @@
                     aria-selected={shownTab === tab.id}
                     aria-controls="inspector-tabpanel"
                     tabindex={shownTab === tab.id ? 0 : -1}
-                    on:click={() => onSelectTab(tab.id)}
+                    onclick={() => onSelectTab(tab.id)}
                 >
                     {tab.label}
                 </button>

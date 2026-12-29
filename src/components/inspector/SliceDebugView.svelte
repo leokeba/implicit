@@ -1,11 +1,15 @@
 <script lang="ts">
-    import { afterUpdate, onMount } from 'svelte';
-
     import type { SliceDebugSnapshot } from '../../core/slicer';
 
-    export let snapshot: SliceDebugSnapshot;
+    interface Props {
+        snapshot: SliceDebugSnapshot;
+    }
 
-    let canvasEl: HTMLCanvasElement | null = null;
+    let {
+        snapshot,
+    }: Props = $props();
+
+    let canvasEl = $state<HTMLCanvasElement | null>(null);
 
     function drawSnapshot(): void {
         const canvas = canvasEl;
@@ -108,8 +112,7 @@
         return Math.min(1, Math.max(0, value));
     }
 
-    onMount(drawSnapshot);
-    afterUpdate(drawSnapshot);
+    $effect(drawSnapshot);
 </script>
 
 <section class="slice-debug" aria-label="Slice debug visualization">

@@ -3,40 +3,52 @@
     import type { ToolpathChannelSummary } from '../core/toolpath-preview/types';
     import type { ToolpathPreviewView } from '../studio/types';
 
-    export let view: ToolpathPreviewView | null = null;
-    export let onSelectChannel: (key: string) => void;
-    export let onLayerRange: (minLayer: number, maxLayer: number) => void;
-    export let onToggleTravels: (visible: boolean) => void;
-    export let onToggleAutoScale: (autoScale: boolean) => void;
-    /** Start folded where the legend would cover most of a small viewport. */
-    export let startCollapsed = false;
+    interface Props {
+        view?: ToolpathPreviewView | null;
+        onSelectChannel: (key: string) => void;
+        onLayerRange: (minLayer: number, maxLayer: number) => void;
+        onToggleTravels: (visible: boolean) => void;
+        onToggleAutoScale: (autoScale: boolean) => void;
+        /** Start folded where the legend would cover most of a small viewport. */
+        startCollapsed?: boolean;
+    }
 
-    let collapsed = startCollapsed;
-    let layerFrom = 0;
-    let layerTo = 0;
-    let showTravels = true;
-    let syncedSignature = '';
+    let {
+        view = null,
+        onSelectChannel,
+        onLayerRange,
+        onToggleTravels,
+        onToggleAutoScale,
+        startCollapsed = false,
+    }: Props = $props();
 
-    $: lastLayer = Math.max(0, (view?.layerCount ?? 1) - 1);
+    // Only where it starts; the reader folds it from then on.
+    // svelte-ignore state_referenced_locally
+    let collapsed = $state(startCollapsed);
+    let layerFrom = $state(0);
+    let layerTo = $state(0);
+    let showTravels = $state(true);
+
+    const lastLayer = $derived(Math.max(0, (view?.layerCount ?? 1) - 1));
 
     // A new slice resets the scrubber: layer indices from the previous
     // toolpath mean nothing against a different layer count.
-    $: signature = view ? `${view.layerCount}:${view.segmentCount}` : '';
-    $: if (signature !== syncedSignature) {
-        syncedSignature = signature;
+    const signature = $derived(view ? `${view.layerCount}:${view.segmentCount}` : '');
+    $effect.pre(() => {
+        void signature;
         layerFrom = 0;
         layerTo = lastLayer;
-    }
+    });
 
-    $: activeChannel = view?.channels.find((channel) => channel.key === view?.activeChannelKey) ?? null;
-    $: isCategorical = activeChannel?.kind === 'categorical';
-    $: gradient = activeChannel && !isCategorical ? buildLegendGradient(activeChannel) : '';
+    const activeChannel = $derived(view?.channels.find((channel) => channel.key === view?.activeChannelKey) ?? null);
+    const isCategorical = $derived(activeChannel?.kind === 'categorical');
+    const gradient = $derived(activeChannel && !isCategorical ? buildLegendGradient(activeChannel) : '');
     // The legend labels the domain in use, not the channel's whole-toolpath
     // range: with auto-scaling on, those differ as soon as layers are hidden.
-    $: domainMin = view?.domainMin ?? 0;
-    $: domainMax = view?.domainMax ?? 1;
-    $: midpoint = activeChannel?.neutral ?? (domainMin + domainMax) / 2;
-    $: rangeIsFull = layerFrom === 0 && layerTo === lastLayer;
+    const domainMin = $derived(view?.domainMin ?? 0);
+    const domainMax = $derived(view?.domainMax ?? 1);
+    const midpoint = $derived(activeChannel?.neutral ?? (domainMin + domainMax) / 2);
+    const rangeIsFull = $derived(layerFrom === 0 && layerTo === lastLayer);
 
     function formatValue(channel: ToolpathChannelSummary, value: number): string {
         const text = value.toFixed(channel.decimals);
@@ -81,7 +93,7 @@
             class="toolpath-controls-header"
             type="button"
             aria-expanded={!collapsed}
-            on:click={() => (collapsed = !collapsed)}
+            onclick={() => (collapsed = !collapsed)}
         >
             <span class="toolpath-controls-title">Toolpath</span>
             <span class="toolpath-controls-meta">
@@ -100,7 +112,7 @@
                         <select
                             class="toolpath-select"
                             value={view.activeChannelKey ?? ''}
-                            on:change={selectChannel}
+                            onchange={selectChannel}
                         >
                             {#each view.channels as channel (channel.key)}
                                 <option value={channel.key}>{channel.label}</option>
@@ -140,7 +152,7 @@
                         <span class="toolpath-field-label">
                             Layers {layerFrom}–{layerTo}
                             {#if !rangeIsFull}
-                                <button class="toolpath-inline-reset" type="button" on:click={showAllLayers}>
+                                <button class="toolpath-inline-reset" type="button" onclick={showAllLayers}>
                                     show all
                                 </button>
                             {/if}
@@ -152,7 +164,7 @@
                             max={lastLayer}
                             value={layerFrom}
                             aria-label="First visible layer"
-                            on:input={setLayerFrom}
+                            oninput={setLayerFrom}
                         />
                         <input
                             class="toolpath-range"
@@ -161,7 +173,7 @@
                             max={lastLayer}
                             value={layerTo}
                             aria-label="Last visible layer"
-                            on:input={setLayerTo}
+                            oninput={setLayerTo}
                         />
                     </div>
 
@@ -170,7 +182,7 @@
                             <input
                                 type="checkbox"
                                 checked={view.autoScaleDomain}
-                                on:change={toggleAutoScale}
+                                onchange={toggleAutoScale}
                             />
                             Scale ramp to visible layers
                         </label>
@@ -178,7 +190,7 @@
 
                     {#if view.travelSegmentCount > 0}
                         <label class="toolpath-check">
-                            <input type="checkbox" checked={showTravels} on:change={toggleTravels} />
+                            <input type="checkbox" checked={showTravels} onchange={toggleTravels} />
                             Show travels ({view.travelSegmentCount.toLocaleString()})
                         </label>
                     {/if}

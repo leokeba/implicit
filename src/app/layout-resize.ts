@@ -1,10 +1,11 @@
 import { get, type Readable } from 'svelte/store';
-import type { WorkspaceState } from '../ui/workspace-store';
+import { DEFAULT_STACK_PERCENT, type WorkspaceState } from '../ui/workspace-store';
 
 interface WorkspaceLayoutStore extends Readable<WorkspaceState> {
     setInspectorWidth(width: number): void;
     resetInspectorWidth(): void;
     setInspectorResizing(active: boolean): void;
+    setStackPercent(percent: number): void;
     setEditorWidth(width: number): void;
     resetEditorWidth(): void;
     setEditorResizing(active: boolean): void;
@@ -12,172 +13,126 @@ interface WorkspaceLayoutStore extends Readable<WorkspaceState> {
 
 export interface LayoutResizeOptions {
     workspace: WorkspaceLayoutStore;
-    /** False when the layout stacks the side panel under the viewport (nothing to drag). */
-    canResizeDock: () => boolean;
     /** Live viewport resize while dragging. */
     resizeViewport: () => void;
     /** Final viewport resize after the layout settles. */
     resizeViewportAfterLayout: () => void;
 }
 
+/** The handlers of one divider: drag, arrow keys (Home resets), double click. */
+export interface ResizeHandle {
+    start(event: PointerEvent): void;
+    keydown(event: KeyboardEvent): void;
+    reset(): void;
+}
+
 export interface LayoutResizeController {
-    startInspectorResize(event: PointerEvent): void;
-    startEditorResize(event: PointerEvent): void;
-    handleDockKeydown(event: KeyboardEvent): void;
-    handleEditorResizeKeydown(event: KeyboardEvent): void;
-    resetInspectorWidth(): void;
+    /** Between the editor column and the viewport. */
+    editor: ResizeHandle;
+    /** Between the viewport and the side panel beside it. */
+    dock: ResizeHandle;
+    /** Between the viewport and the side panel under it (narrow layout). */
+    stack: ResizeHandle;
     /** Removes any in-flight drag listeners; call on component teardown. */
     cleanup(): void;
 }
 
+const KEY_STEP_PX = 16;
+
+interface HandleSpec {
+    axis: 'x' | 'y';
+    /** The size a drag starts from; `apply` gets how far the pointer moved since. */
+    read: () => number;
+    apply: (start: number, deltaPx: number, handle: HTMLElement) => void;
+    reset: () => void;
+    setActive: (active: boolean) => void;
+}
+
 /**
- * Pointer and keyboard resizing for the inspector dock and the editor panel.
- * Owns the transient window listeners of an active drag so the component
- * only wires events to handlers.
+ * Pointer and keyboard resizing of the panels around the viewport. Owns the
+ * transient window listeners of an active drag so the component only wires
+ * events to handlers.
  */
 export function createLayoutResizeController(options: LayoutResizeOptions): LayoutResizeController {
-    const { workspace, canResizeDock, resizeViewport, resizeViewportAfterLayout } = options;
-    let inspectorResizeCleanup: (() => void) | null = null;
-    let editorResizeCleanup: (() => void) | null = null;
+    const { workspace, resizeViewport, resizeViewportAfterLayout } = options;
+    let endDrag: (() => void) | null = null;
 
-    function cleanupInspectorResize(): void {
-        if (inspectorResizeCleanup) {
-            inspectorResizeCleanup();
-            inspectorResizeCleanup = null;
-        }
-        workspace.setInspectorResizing(false);
-    }
-
-    function cleanupEditorResize(): void {
-        if (editorResizeCleanup) {
-            editorResizeCleanup();
-            editorResizeCleanup = null;
-        }
-        workspace.setEditorResizing(false);
-    }
-
-    function resetInspectorWidth(): void {
-        workspace.resetInspectorWidth();
-        resizeViewportAfterLayout();
-    }
-
-    function startInspectorResize(event: PointerEvent): void {
-        const state = get(workspace);
-        if (state.inspectorCollapsed || !canResizeDock()) {
-            return;
-        }
-
-        event.preventDefault();
-        cleanupInspectorResize();
-
-        const startX = event.clientX;
-        const startWidth = state.inspectorWidth;
-        workspace.setInspectorResizing(true);
-
-        const handlePointerMove = (moveEvent: PointerEvent) => {
-            const delta = startX - moveEvent.clientX;
-            workspace.setInspectorWidth(startWidth + delta);
-            resizeViewport();
-        };
-
-        const handlePointerUp = () => {
-            cleanupInspectorResize();
+    function createHandle(spec: HandleSpec): ResizeHandle {
+        const position = (event: PointerEvent): number => (spec.axis === 'x' ? event.clientX : event.clientY);
+        const reset = (): void => {
+            spec.reset();
             resizeViewportAfterLayout();
         };
+        return {
+            start(event) {
+                event.preventDefault();
+                endDrag?.();
 
-        window.addEventListener('pointermove', handlePointerMove);
-        window.addEventListener('pointerup', handlePointerUp, { once: true });
-        window.addEventListener('pointercancel', handlePointerUp, { once: true });
-
-        inspectorResizeCleanup = () => {
-            window.removeEventListener('pointermove', handlePointerMove);
-            window.removeEventListener('pointerup', handlePointerUp);
-            window.removeEventListener('pointercancel', handlePointerUp);
+                const handle = event.currentTarget as HTMLElement;
+                const from = position(event);
+                const start = spec.read();
+                const handleMove = (moveEvent: PointerEvent): void => {
+                    spec.apply(start, position(moveEvent) - from, handle);
+                    resizeViewport();
+                };
+                const handleUp = (): void => {
+                    endDrag?.();
+                    resizeViewportAfterLayout();
+                };
+                window.addEventListener('pointermove', handleMove);
+                window.addEventListener('pointerup', handleUp);
+                window.addEventListener('pointercancel', handleUp);
+                spec.setActive(true);
+                endDrag = () => {
+                    endDrag = null;
+                    window.removeEventListener('pointermove', handleMove);
+                    window.removeEventListener('pointerup', handleUp);
+                    window.removeEventListener('pointercancel', handleUp);
+                    spec.setActive(false);
+                };
+            },
+            keydown(event) {
+                const [back, forward] = spec.axis === 'x' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+                if (event.key === back || event.key === forward) {
+                    event.preventDefault();
+                    spec.apply(spec.read(), event.key === forward ? KEY_STEP_PX : -KEY_STEP_PX, event.currentTarget as HTMLElement);
+                    resizeViewportAfterLayout();
+                } else if (event.key === 'Home') {
+                    event.preventDefault();
+                    reset();
+                }
+            },
+            reset,
         };
-    }
-
-    function startEditorResize(event: PointerEvent): void {
-        event.preventDefault();
-        cleanupEditorResize();
-        workspace.setEditorResizing(true);
-
-        const startX = event.clientX;
-        const startWidth = get(workspace).editorWidth;
-        const handlePointerMove = (moveEvent: PointerEvent) => {
-            workspace.setEditorWidth(startWidth + moveEvent.clientX - startX);
-            resizeViewport();
-        };
-
-        const handlePointerUp = () => {
-            cleanupEditorResize();
-            resizeViewportAfterLayout();
-        };
-
-        window.addEventListener('pointermove', handlePointerMove);
-        window.addEventListener('pointerup', handlePointerUp, { once: true });
-        window.addEventListener('pointercancel', handlePointerUp, { once: true });
-
-        editorResizeCleanup = () => {
-            window.removeEventListener('pointermove', handlePointerMove);
-            window.removeEventListener('pointerup', handlePointerUp);
-            window.removeEventListener('pointercancel', handlePointerUp);
-        };
-    }
-
-    function nudgeInspectorWidth(delta: number): void {
-        const state = get(workspace);
-        if (state.inspectorCollapsed) {
-            return;
-        }
-
-        workspace.setInspectorWidth(state.inspectorWidth + delta);
-        resizeViewportAfterLayout();
-    }
-
-    function handleDockKeydown(event: KeyboardEvent): void {
-        if (event.key === 'ArrowLeft') {
-            event.preventDefault();
-            nudgeInspectorWidth(16);
-            return;
-        }
-
-        if (event.key === 'ArrowRight') {
-            event.preventDefault();
-            nudgeInspectorWidth(-16);
-            return;
-        }
-
-        if (event.key === 'Home') {
-            event.preventDefault();
-            resetInspectorWidth();
-        }
-    }
-
-    function handleEditorResizeKeydown(event: KeyboardEvent): void {
-        if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-            event.preventDefault();
-            const delta = event.key === 'ArrowRight' ? 16 : -16;
-            workspace.setEditorWidth(get(workspace).editorWidth + delta);
-            resizeViewportAfterLayout();
-            return;
-        }
-
-        if (event.key === 'Home') {
-            event.preventDefault();
-            workspace.resetEditorWidth();
-            resizeViewportAfterLayout();
-        }
     }
 
     return {
-        startInspectorResize,
-        startEditorResize,
-        handleDockKeydown,
-        handleEditorResizeKeydown,
-        resetInspectorWidth,
-        cleanup: () => {
-            cleanupInspectorResize();
-            cleanupEditorResize();
-        },
+        editor: createHandle({
+            axis: 'x',
+            read: () => get(workspace).editorWidth,
+            apply: (start, delta) => workspace.setEditorWidth(start + delta),
+            reset: () => workspace.resetEditorWidth(),
+            setActive: (active) => workspace.setEditorResizing(active),
+        }),
+        dock: createHandle({
+            axis: 'x',
+            read: () => get(workspace).inspectorWidth,
+            apply: (start, delta) => workspace.setInspectorWidth(start - delta),
+            reset: () => workspace.resetInspectorWidth(),
+            setActive: (active) => workspace.setInspectorResizing(active),
+        }),
+        stack: createHandle({
+            axis: 'y',
+            read: () => get(workspace).stackPercent,
+            apply: (start, delta, handle) => {
+                const height = handle.parentElement?.clientHeight ?? 0;
+                if (height > 0) {
+                    workspace.setStackPercent(start - (delta / height) * 100);
+                }
+            },
+            reset: () => workspace.setStackPercent(DEFAULT_STACK_PERCENT),
+            setActive: (active) => workspace.setInspectorResizing(active),
+        }),
+        cleanup: () => endDrag?.(),
     };
 }
