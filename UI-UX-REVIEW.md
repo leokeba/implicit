@@ -30,4 +30,4 @@
 - **`SliceDebugView`** (2026-12-27) uses the theme's colours.
 - **Narrow split** (2026-12-29): the divider above the panel drags (touch, or arrow keys; Home or a double click resets) and its place is remembered.
 - **Printer and material** (2026-12-29) are one top-bar button, "Bambu Lab P1S · ABS", that opens both selects.
-- **Shaded view** (2026-12-29): it was flat on a real GPU too. The light was fixed in the scene, behind the model from the default camera; it now turns with the camera, in the Modifier Values view as well.
+- **Shaded view** (2026-12-29): it was flat on a real GPU too. The light was fixed in the scene, behind the model from the default camera; it now turns with the camera, in the Modifier Values view as well, and the sun button in the viewport toolbar holds it where it is.

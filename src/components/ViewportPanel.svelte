@@ -13,6 +13,9 @@
         /** Off while another workbench draws its own picture over the model's. */
         showViewModes: boolean;
         onCommitViewMode: (viewMode: number) => void;
+        /** Held in the scene, rather than turning with the camera. */
+        lightFixed: boolean;
+        onToggleLight: () => void;
         inspectorCollapsed: boolean;
         editorVisible: boolean;
         viewerFullscreen: boolean;
@@ -39,6 +42,8 @@
         viewMode,
         showViewModes,
         onCommitViewMode,
+        lightFixed,
+        onToggleLight,
         inspectorCollapsed,
         editorVisible,
         viewerFullscreen,
@@ -78,6 +83,18 @@
                             <option value={option.value}>{option.label}</option>
                         {/each}
                     </select>
+                    {#if viewMode === 0 || viewMode === 3}
+                        <button
+                            class="icon-button"
+                            type="button"
+                            aria-label="Hold the light in place"
+                            title={lightFixed ? 'The light is held in place. Click to let it turn with the camera' : 'The light turns with the camera. Click to hold it where it is'}
+                            aria-pressed={lightFixed}
+                            onclick={onToggleLight}
+                        >
+                            <Icon name="light" />
+                        </button>
+                    {/if}
                 {/if}
                 <button class="icon-button" type="button" aria-label="Reset view (F)" title="Reset view (F)" onclick={onResetView}>
                     <Icon name="reset-view" />

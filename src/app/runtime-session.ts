@@ -1,4 +1,4 @@
-import type { AnimationParams, RaymarchParams, ViewportParams } from '../core/renderer';
+import type { AnimationParams, LightDirection, RaymarchParams, ViewportParams } from '../core/renderer';
 import type { SceneOverrides } from '../studio/types';
 
 const APP_RUNTIME_STORAGE_KEY = 'implicit.runtimeState.v2';
@@ -11,6 +11,7 @@ const APP_RUNTIME_STORAGE_KEY = 'implicit.runtimeState.v2';
 export interface AppRuntimeSnapshot {
     sceneId?: string;
     viewMode?: number;
+    fixedLight?: LightDirection | null;
     raymarchParams?: Partial<RaymarchParams>;
     viewportParams?: Partial<ViewportParams>;
     animationParams?: Partial<AnimationParams>;

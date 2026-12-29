@@ -387,7 +387,7 @@ function cross3(a: CameraVec3, b: CameraVec3): CameraVec3 {
     };
 }
 
-function normalize3(v: CameraVec3): CameraVec3 {
+export function normalize3(v: CameraVec3): CameraVec3 {
     const len = Math.hypot(v.x, v.y, v.z);
     if (len < 1e-8) {
         return { x: 1.0, y: 0.0, z: 0.0 };

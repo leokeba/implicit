@@ -4,7 +4,7 @@ import type { ShapeFeatureList } from '../core/shape/features';
 import type { CurveInterpolation, CurvePoint } from '../core/curves';
 import type { FilamentProfile } from '../core/filament-profiles';
 import type { PrinterModel } from '../core/printer-models';
-import type { AnimationParams, RaymarchParams, ViewportParams } from '../core/renderer';
+import type { AnimationParams, LightDirection, RaymarchParams, ViewportParams } from '../core/renderer';
 import type { SceneControlDefinition, SceneOption } from '../core/shader-pipeline';
 import type { VaseSlicerSettings } from '../core/slicer';
 import type { ToolpathChannelSummary } from '../core/toolpath-preview/types';
@@ -128,6 +128,8 @@ export interface SceneCurveView {
 
 export interface StudioSnapshot {
     viewMode: number;
+    /** Where the viewport's light is held; null while it turns with the camera. */
+    fixedLight: LightDirection | null;
     sceneId: string;
     sceneOptions: SceneOption[];
     raymarchParams: RaymarchParams;

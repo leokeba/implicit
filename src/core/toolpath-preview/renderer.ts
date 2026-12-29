@@ -341,8 +341,9 @@ export class ToolpathRenderer {
         gl.uniform1f(this.uniforms.uShadeStrength, this.style.shadeStrength);
 
         // Key light rides with the camera so the toolpath is never lit from
-        // behind while orbiting.
-        const light = normalize3(
+        // behind while orbiting, unless the viewport holds the light in place.
+        const held = camera.fixedLight;
+        const light = held ? [held.x, held.y, held.z] : normalize3(
             camera.right.x * 0.4 + camera.up.x * 0.75 - camera.forward.x,
             camera.right.y * 0.4 + camera.up.y * 0.75 - camera.forward.y,
             camera.right.z * 0.4 + camera.up.z * 0.75 - camera.forward.z,

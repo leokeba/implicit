@@ -11,11 +11,12 @@ import { bindSceneControls, buildSceneControlValueMap } from './control-options'
 import { abandonProgram, createProgram, finishProgram, isProgramReady, startProgram } from './gl/program';
 import { packStepBands, stepBandRange, type StepBands } from './gl/step-bands';
 import { UniformBinder } from './gl/uniforms';
-import { CameraController, type CameraHome } from './renderer/camera-controller';
+import { CameraController, normalize3, type CameraHome } from './renderer/camera-controller';
 import { ThemeClearColorSync } from './renderer/theme-clear-color';
 import type {
     AnimationParams,
     CameraState,
+    LightDirection,
     RaymarchParams,
     SceneSlicerUniformState,
     ViewportParams,
@@ -23,6 +24,7 @@ import type {
 export type {
     AnimationParams,
     CameraState,
+    LightDirection,
     RaymarchParams,
     SceneSlicerUniformState,
     ViewportParams,
@@ -73,6 +75,7 @@ class Renderer {
     private reducedMotionQuery: MediaQueryList | null;
     private handleReducedMotionChange: (() => void) | null;
     private viewMode: number;
+    private fixedLight: LightDirection | null = null;
     private slicerUniformState: SceneSlicerUniformState;
     private raymarchParams: RaymarchParams;
     /** A shape program's distance bound, which sets the step scale when known. */
@@ -431,6 +434,8 @@ class Renderer {
         uniforms.set1f('uLineWidth', this.slicerUniformState.lineWidth);
         uniforms.set1f('uFirstLayerLineWidth', this.slicerUniformState.firstLayerLineWidth);
         uniforms.set1f('uUiLightTheme', this.theme.uiLightTheme());
+        const light = this.fixedLight ?? this.cameraLight();
+        uniforms.set3f('uLightDir', light.x, light.y, light.z);
 
         bindSceneControls(this.sceneControlDefinitions, this.sceneControlValues, {
             float: (name, value) => uniforms.set1f(name, value),
@@ -450,6 +455,31 @@ class Renderer {
 
         this.viewMode = 0;
         this.needsRender = true;
+    }
+
+    /** The light that turns with the camera: over the viewer's right shoulder. */
+    private cameraLight(): LightDirection {
+        const { right, up, forward } = this.camera.getBasis();
+        return normalize3({
+            x: 0.55 * right.x + 0.75 * up.x - 0.65 * forward.x,
+            y: 0.55 * right.y + 0.75 * up.y - 0.65 * forward.y,
+            z: 0.55 * right.z + 0.75 * up.z - 0.65 * forward.z,
+        });
+    }
+
+    /** Where the light is held in the scene; null while it turns with the camera. */
+    public getFixedLight(): LightDirection | null {
+        return this.fixedLight ? { ...this.fixedLight } : null;
+    }
+
+    public setFixedLight(direction: LightDirection | null): void {
+        this.fixedLight = direction ? normalize3(direction) : null;
+        this.needsRender = true;
+    }
+
+    /** Holds the light where it is now. */
+    public fixLight(): void {
+        this.setFixedLight(this.cameraLight());
     }
 
     public getViewMode(): number {
@@ -559,6 +589,7 @@ class Renderer {
             forward: basis.forward,
             right: basis.right,
             up: basis.up,
+            fixedLight: this.fixedLight,
             focalLength: this.raymarchParams.focalLength,
             viewportWidth: this.canvas.width,
             viewportHeight: this.canvas.height,

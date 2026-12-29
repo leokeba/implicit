@@ -81,8 +81,6 @@ vec3 shadeGlass(vec3 hitPos, vec3 normal, vec3 rayDir) {
     return color;
 }
 
-// lightDir turns with the camera: a light fixed in the scene leaves half of all
-// viewpoints looking at the unlit side.
 vec3 shadeByMode(int viewMode, vec3 hitPos, vec3 normal, vec3 rayDir, vec3 lightDir) {
     if (viewMode == 1) {
         return normal * 0.5 + 0.5;

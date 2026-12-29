@@ -6,7 +6,7 @@ import {
     type ResolvedPipelineStep,
 } from './core/postprocess-registry';
 import Renderer from './core/renderer';
-import type { AnimationParams, RaymarchParams, ViewportParams } from './core/renderer';
+import type { AnimationParams, LightDirection, RaymarchParams, ViewportParams } from './core/renderer';
 import { hashString } from './core/script-host';
 import { measureDistanceBound, measureSceneBound, measureSceneParity, type MeasuredBound, type ParityOptions, type ParityReport, type SceneBoundCheck } from './core/shape/parity';
 import type { ShapeBound } from './core/shape/bounds';
@@ -197,6 +197,7 @@ export class StudioController {
     public getSnapshot(): StudioSnapshot {
         return {
             viewMode: this.renderer.getViewMode(),
+            fixedLight: this.renderer.getFixedLight(),
             sceneId: getActiveSceneId(),
             sceneOptions: [...this.sceneOptions],
             raymarchParams: this.renderer.getRaymarchParams(),
@@ -435,6 +436,22 @@ export class StudioController {
 
     public updateViewportParams(next: Partial<ViewportParams>): void {
         this.renderer.updateViewportParams(next);
+        this.publishState();
+    }
+
+    /** Holds the viewport's light where it is, or lets it turn with the camera again. */
+    public toggleFixedLight(): string {
+        if (this.renderer.getFixedLight()) {
+            this.renderer.setFixedLight(null);
+        } else {
+            this.renderer.fixLight();
+        }
+        this.publishState();
+        return this.renderer.getFixedLight() ? 'Light held in place.' : 'Light turns with the camera.';
+    }
+
+    public restoreFixedLight(direction: LightDirection | null): void {
+        this.renderer.setFixedLight(direction);
         this.publishState();
     }
 

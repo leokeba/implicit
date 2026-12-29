@@ -155,6 +155,7 @@
         return {
             sceneId: state.sceneId,
             viewMode: state.viewMode,
+            fixedLight: state.fixedLight,
             raymarchParams: state.raymarchParams,
             viewportParams: state.viewportParams,
             animationParams: state.animationParams,
@@ -183,6 +184,10 @@
         }
         if (typeof runtimeSnapshot.viewMode === 'number') {
             studio.setViewMode(runtimeSnapshot.viewMode);
+        }
+        const light = runtimeSnapshot.fixedLight;
+        if (light && [light.x, light.y, light.z].every(Number.isFinite)) {
+            studio.restoreFixedLight(light);
         }
         if (runtimeSnapshot.raymarchParams && typeof runtimeSnapshot.raymarchParams === 'object') {
             studio.updateRaymarchParams(runtimeSnapshot.raymarchParams);
@@ -717,6 +722,8 @@
             {viewMode}
             showViewModes={workbench !== 'sun'}
             onCommitViewMode={commitViewMode}
+            lightFixed={$studioState.fixedLight !== null}
+            onToggleLight={() => status.setWorkspaceStatus(studio.toggleFixedLight())}
             inspectorCollapsed={$workspace.inspectorCollapsed}
             editorVisible={$workspace.editorVisible}
             {viewerFullscreen}

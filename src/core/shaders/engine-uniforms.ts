@@ -55,6 +55,7 @@ export const RENDERER_ENGINE_UNIFORMS: EngineUniform[] = [
     u('float', 'uNormalEpsilon'),
     u('int', 'uRefineSteps'),
     u('float', 'uUiLightTheme'),
+    u('vec3', 'uLightDir'),
 ];
 
 export const SLICER_ENGINE_UNIFORMS: EngineUniform[] = [
