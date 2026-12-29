@@ -524,6 +524,39 @@ export function segment(options: { from: Vec3; to: Vec3; radius: Num }): Shape {
     return shapeNode('segment', [options]);
 }
 
+/** A tapered rod between two points: a sphere of `fromRadius` around one, of `toRadius` around the other, and what lies between. */
+export function roundCone(options: { from: Vec3; to: Vec3; fromRadius: Num; toRadius: Num }): Shape {
+    const object = checkObject(options, 'roundCone(...)');
+    checkVec3(object.from, 'roundCone: from');
+    checkVec3(object.to, 'roundCone: to');
+    checkNum(object.fromRadius, 'roundCone: fromRadius');
+    checkNum(object.toRadius, 'roundCone: toRadius');
+    return shapeNode('roundCone', [options]);
+}
+
+/** The twelve edges of a box, ±halfSize outside, as square bars `thickness` to each side of their middles. */
+export function boxFrame(options: { halfSize: Vec3; thickness: Num }): Shape {
+    const object = checkObject(options, 'boxFrame(...)');
+    checkVec3(object.halfSize, 'boxFrame: halfSize');
+    checkNum(object.thickness, 'boxFrame: thickness');
+    return shapeNode('boxFrame', [options]);
+}
+
+/** A regular octahedron, its six corners on the axes at `radius`. */
+export function octahedron(options: { radius: Num }): Shape {
+    const object = checkObject(options, 'octahedron(...)');
+    checkNum(object.radius, 'octahedron: radius');
+    return shapeNode('octahedron', [options]);
+}
+
+/** A pyramid over y = ±halfHeight, on a square base ±halfWidth along x and z. */
+export function pyramid(options: { halfHeight: Num; halfWidth: Num }): Shape {
+    const object = checkObject(options, 'pyramid(...)');
+    checkNum(object.halfHeight, 'pyramid: halfHeight');
+    checkNum(object.halfWidth, 'pyramid: halfWidth');
+    return shapeNode('pyramid', [options]);
+}
+
 /**
  * Part of a torus: a tube bent around the y axis over `angle` degrees (up
  * to 360), centred on +x, with round ends. `thickness` is the tube's radius.

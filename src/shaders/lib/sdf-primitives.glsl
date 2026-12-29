@@ -711,18 +711,26 @@ float sdCappedCone(vec3 p, float h, float r1, float r2) {
     return s * sqrt(min(dot(ca, ca), dot(cb, cb)));
 }
 
-float sdRoundCone(vec3 p, float r1, float r2, float h) {
-    vec2 q = vec2(length(p.xz), p.y);
-    float b = (r1 - r2) / h;
-    float a = sqrt(1.0 - b * b);
-    float k = dot(q, vec2(-b, a));
+// The hull of a sphere of radius r1 at a and one of r2 at b; the larger alone when it holds the other.
+float sdRoundCone(vec3 p, vec3 a, vec3 b, float r1, float r2) {
+    vec3 ba = b - a;
+    float h = length(ba);
+    if (h <= abs(r1 - r2)) {
+        return r1 > r2 ? length(p - a) - r1 : length(p - b) - r2;
+    }
+    vec3 axis = ba / h;
+    float y = dot(p - a, axis);
+    vec2 q = vec2(length(p - a - axis * y), y);
+    float slope = (r1 - r2) / h;
+    vec2 n = vec2(sqrt(1.0 - slope * slope), slope);
+    float k = dot(q, vec2(-n.y, n.x));
     if (k < 0.0) {
         return length(q) - r1;
     }
-    if (k > a * h) {
+    if (k > n.x * h) {
         return length(q - vec2(0.0, h)) - r2;
     }
-    return dot(q, vec2(a, b)) - r1;
+    return dot(q, n) - r1;
 }
 
 float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
@@ -792,24 +800,22 @@ float sdOctahedron(vec3 p, float s) {
     return length(vec3(q.x, q.y - s + k, q.z - k));
 }
 
-float sdPyramid(vec3 p, float h) {
-    float m2 = h * h + 0.25;
-
+// A square base, +-w wide at y = -h, and its tip at y = h: the nearer of the
+// base and the side facing the point, which folding x and z makes the +x one.
+float sdPyramid(vec3 p, float h, float w) {
     p.xz = abs(p.xz);
     p.xz = (p.z > p.x) ? p.zx : p.xz;
-    p.xz -= 0.5;
-
-    vec3 q = vec3(p.z, h * p.y - 0.5 * p.x, h * p.x + 0.5 * p.y);
-
-    float s = max(-q.x, 0.0);
-    float t = clamp((q.y - 0.5 * p.z) / (m2 + 0.25), 0.0, 1.0);
-
-    float a = m2 * (q.x + s) * (q.x + s) + q.y * q.y;
-    float b = m2 * (q.x + 0.5 * t) * (q.x + 0.5 * t) + (q.y - m2 * t) * (q.y - m2 * t);
-
-    float d2 = (min(q.y, -q.x * m2 - q.y * 0.5) > 0.0) ? 0.0 : min(a, b);
-
-    return sqrt((d2 + q.z * q.z) / m2) * sign(max(q.z, -p.y));
+    vec3 base = vec3(max(p.x - w, 0.0), p.y + h, max(p.z - w, 0.0));
+    float slant = length(vec2(w, 2.0 * h));
+    vec2 down = vec2(w, -2.0 * h) / slant;
+    vec2 q = vec2(dot(vec2(p.x, p.y - h), down), p.z);
+    float above = dot(vec2(p.x, p.y - h), vec2(-down.y, down.x));
+    vec2 edge = vec2(slant, w);
+    vec2 toEdge = q - edge * clamp(dot(q, edge) / dot2(edge), 0.0, 1.0);
+    vec2 toFoot = vec2(q.x - slant, max(q.y - w, 0.0));
+    float inPlane = (q.x <= slant && q.y * slant <= w * q.x) ? 0.0 : min(dot2(toEdge), dot2(toFoot));
+    float d = sqrt(min(dot2(base), inPlane + above * above));
+    return (above < 0.0 && p.y > -h) ? -d : d;
 }
 
 float sdEllipsoid(vec3 p, vec3 r) {

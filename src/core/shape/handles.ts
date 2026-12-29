@@ -346,6 +346,17 @@ class HandleContext {
                 }
                 return;
             }
+            case 'octahedron':
+                push('radius', at('0.radius'), 'radius', options(0).radius, ORIGIN, X, 0);
+                return;
+            case 'pyramid': {
+                const halfHeight = this.constant(options(0).halfHeight);
+                push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, ORIGIN, Y, 0);
+                if (halfHeight !== null) {
+                    push('radius', at('0.halfWidth'), 'halfWidth', options(0).halfWidth, scale(Y, -halfHeight), X, 0);
+                }
+                return;
+            }
             case 'cylinder':
             case 'roundCylinder':
             case 'radial':
@@ -369,8 +380,8 @@ class HandleContext {
                 return;
             }
             case 'segment':
+            case 'roundCone':
             case 'bezierTube': {
-                const width = node.op === 'segment' ? 'radius' : 'thickness';
                 const points = ['from', 'control', 'to'].filter((name) => options(0)[name] !== undefined);
                 for (const name of points) {
                     const point = this.vec3(options(0)[name]);
@@ -379,12 +390,17 @@ class HandleContext {
                         [X, Y, Z].forEach((axis, index) => push('axis', at(`0.${name}.${index}`), `${name}.${AXIS_NAMES[index]}`, components[index], point, axis, null, AXIS_NAMES[index] as 'x' | 'y' | 'z'));
                     }
                 }
-                // The width's dot, square to the curve where it starts.
-                const from = this.vec3(options(0).from);
-                const next = this.vec3(options(0)[points[1]]);
-                if (from && next) {
-                    push('radius', at(`0.${width}`), width, options(0)[width], from, squareTo(add(next, scale(from, -1))), 0);
-                }
+                // A dot per width, square to the curve at its end.
+                const ends = [options(0).from, options(0).to].map((point) => this.vec3(point));
+                const next = [options(0)[points[1]], options(0)[points[points.length - 2]]].map((point) => this.vec3(point));
+                const widths = node.op === 'roundCone' ? ['fromRadius', 'toRadius'] : [node.op === 'segment' ? 'radius' : 'thickness'];
+                widths.forEach((width, index) => {
+                    const end = ends[index];
+                    const towards = next[index];
+                    if (end && towards) {
+                        push('radius', at(`0.${width}`), width, options(0)[width], end, squareTo(add(towards, scale(end, -1))), 0);
+                    }
+                });
                 return;
             }
             case 'plane':
@@ -406,6 +422,7 @@ class HandleContext {
                 }
                 return;
             }
+            case 'boxFrame':
             case 'box': {
                 const halfSize = options(0).halfSize;
                 if (Array.isArray(halfSize)) {

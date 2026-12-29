@@ -70,7 +70,7 @@ A field reads the position of the shape that uses it, after every domain operati
 
 **Core (general CSG, for fixtures, enclosures and parts):**
 
-- **Primitives:** `sphere`, `box`, `roundBox`, `cylinder`, `roundCylinder`, `capsule`, `torus`, `cone`, `plane`, `segment`, `arcTube`, `bezierTube`
+- **Primitives:** `sphere`, `box`, `roundBox`, `cylinder`, `roundCylinder`, `capsule`, `torus`, `cone`, `roundCone`, `octahedron`, `pyramid`, `boxFrame`, `plane`, `segment`, `arcTube`, `bezierTube`
 - **2D:** `circle`, `ellipse`, `rect`, `trapezoid`, `regularPolygon`, `star`, `ring`, `arc`, `polygon`, `polar({ radius, harmonics })`; `extrude(section, { halfHeight })`, `revolve(section, { angle? })`
 - **2D operations:** `flat.translate`, `flat.rotate`, `flat.offset`, `flat.shell`, `flat.union`, `flat.subtract`, `flat.intersect`
 - **Booleans:** `union`, `intersect`, `subtract`, plus smooth variants taking `k`
@@ -463,6 +463,13 @@ Exit, as measured: a GPU parity check of `smoothUnion(rotate(box), repeatPolar(t
 - **`mirrorAcross(shape, { normal, offset? })`** keeps the side the normal points to and shows it on the other side too, as `mirror` does across an axis. Exact when the shape stays on its side.
 - **`repeatGrid(shape, { spacing, count })`** is `repeatLinear` along x, y and z at once: the nearest copy and the next one over on each axis, so two, four or eight reads of the shape for one, two or three axes with more than one copy.
 - **Checked** on the parity grid. Partly revolved rects against extruded pie and ring sectors (60° to 300°) differ by those polygons' own chord error (at most 3.2e-4). A mirrored rod against the pair written out, grids against nested `repeatLinear` and against twelve copies written out: within 4.8e-7. Nine field-driven and twisted cases measure below their analytic bounds; an angle that varies with height has a loose one (5.3 for a measured 2.2).
+
+### Round cone, box frame, octahedron, pyramid (done 2026-12-29)
+
+- **`roundCone({ from, to, fromRadius, toRadius })`** is a tapered rod; when one end's sphere holds the other's, only the larger shows. **`octahedron({ radius })`** has its corners on the axes. **`pyramid({ halfHeight, halfWidth })`** stands on a square base. **`boxFrame({ halfSize, thickness })`** is the twelve edges of a box as square bars.
+- **Exact** inside and out, except inside a frame's corners, where bars meet (a union, so the distance falls short there).
+- **`sdPyramid` and `sdRoundCone`** in the GLSL library were rewritten: the first ignored the base for points inside, the second broke down when one sphere held the other.
+- **Checked** on the parity grid against GLSL scenes that measure another way: the distance to the solid's triangles for octahedron and pyramids (flat and tall ones too), a golden-section search along the axis for the round cone, twelve boxes for the frame. All within 9.5e-7. Nine field-driven and twisted cases measure below their analytic bounds.
 
 ### Phase S6: analytic distance bounds (done 2026-12-15)
 

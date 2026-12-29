@@ -604,13 +604,25 @@ class ShapeCompiler {
                 return `(dot(${p}, ${normal}) - ${this.optionalNum(options(0).offset, '0.0', frame, body, site, '0.offset')})`;
             }
             case 'segment':
+            case 'roundCone':
             case 'bezierTube': {
-                const names = node.op === 'segment' ? ['from', 'to'] : ['from', 'control', 'to'];
+                const names = node.op === 'bezierTube' ? ['from', 'control', 'to'] : ['from', 'to'];
                 const points = names.map((name) => this.vec3(options(0)[name], frame, body, site, `0.${name}`)).join(', ');
-                return node.op === 'segment'
-                    ? `sdCapsule(${p}, ${points}, ${n(options(0).radius, '0.radius')})`
-                    : `sdBezierTube(${p}, ${points}, ${n(options(0).thickness, '0.thickness')})`;
+                switch (node.op) {
+                    case 'segment':
+                        return `sdCapsule(${p}, ${points}, ${n(options(0).radius, '0.radius')})`;
+                    case 'roundCone':
+                        return `sdRoundCone(${p}, ${points}, ${n(options(0).fromRadius, '0.fromRadius')}, ${n(options(0).toRadius, '0.toRadius')})`;
+                    default:
+                        return `sdBezierTube(${p}, ${points}, ${n(options(0).thickness, '0.thickness')})`;
+                }
             }
+            case 'boxFrame':
+                return `sdBoxFrame(${p}, ${this.vec3(options(0).halfSize, frame, body, site, '0.halfSize')}, ${n(options(0).thickness, '0.thickness')})`;
+            case 'octahedron':
+                return `sdOctahedron(${p}, ${n(options(0).radius, '0.radius')})`;
+            case 'pyramid':
+                return `sdPyramid(${p}, ${n(options(0).halfHeight, '0.halfHeight')}, ${n(options(0).halfWidth, '0.halfWidth')})`;
             case 'arcTube': {
                 // The distance to the arc in its plane and the height above it, at right angles.
                 const half = body.local('float', `0.5 * ${DEGREES} * clamp(${n(options(0).angle, '0.angle')}, 0.0, 360.0)`);
