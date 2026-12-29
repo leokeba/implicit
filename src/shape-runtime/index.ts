@@ -490,6 +490,56 @@ export function capsule(options: { radius: Num; halfHeight: Num }): Shape {
     return shapeNode('capsule', [options]);
 }
 
+/**
+ * Everything on one side of a plane: the side `normal` points away from
+ * (any length), the plane `offset` along it from the origin. It has no
+ * end, so cut with it: subtract keeps the side the normal points to,
+ * intersect the other.
+ */
+export function plane(options: { normal: Vec3; offset?: Num }): Shape {
+    const object = checkObject(options, 'plane(...)');
+    checkVec3(object.normal, 'plane: normal');
+    if ((object.normal as unknown[]).every((component) => component === 0)) {
+        throw new Error('plane: normal must not be [0, 0, 0].');
+    }
+    checkOptionalNum(object.offset, 'plane: offset');
+    return shapeNode('plane', [options]);
+}
+
+/** A rod of `radius` between two points, its round ends centred on them. */
+export function segment(options: { from: Vec3; to: Vec3; radius: Num }): Shape {
+    const object = checkObject(options, 'segment(...)');
+    checkVec3(object.from, 'segment: from');
+    checkVec3(object.to, 'segment: to');
+    checkNum(object.radius, 'segment: radius');
+    return shapeNode('segment', [options]);
+}
+
+/**
+ * Part of a torus: a tube bent around the y axis over `angle` degrees (up
+ * to 360), centred on +x, with round ends. `thickness` is the tube's radius.
+ */
+export function arcTube(options: { radius: Num; thickness: Num; angle: Num }): Shape {
+    const object = checkObject(options, 'arcTube(...)');
+    checkNum(object.radius, 'arcTube: radius');
+    checkNum(object.thickness, 'arcTube: thickness');
+    checkNum(object.angle, 'arcTube: angle');
+    return shapeNode('arcTube', [options]);
+}
+
+/**
+ * A tube along a quadratic Bézier curve: it leaves `from` towards `control`
+ * and arrives at `to` from it, with round ends. `thickness` is the tube's radius.
+ */
+export function bezierTube(options: { from: Vec3; control: Vec3; to: Vec3; thickness: Num }): Shape {
+    const object = checkObject(options, 'bezierTube(...)');
+    checkVec3(object.from, 'bezierTube: from');
+    checkVec3(object.control, 'bezierTube: control');
+    checkVec3(object.to, 'bezierTube: to');
+    checkNum(object.thickness, 'bezierTube: thickness');
+    return shapeNode('bezierTube', [options]);
+}
+
 /** Moves a shape by `offset`; its fields read the moved frame. */
 export function translate(shape: Shape, offset: Vec3): Shape {
     checkShape(shape, 'translate: shape');

@@ -598,6 +598,24 @@ class ShapeCompiler {
                 const reach = body.local('float', `max(${n(options(0).halfHeight, '0.halfHeight')} - ${radius}, 0.0)`);
                 return `sdVerticalCapsule(${p} + vec3(0.0, ${reach}, 0.0), 2.0 * ${reach}, ${radius})`;
             }
+            case 'plane': {
+                const normal = `normalize(${this.vec3(options(0).normal, frame, body, site, '0.normal')})`;
+                return `(dot(${p}, ${normal}) - ${this.optionalNum(options(0).offset, '0.0', frame, body, site, '0.offset')})`;
+            }
+            case 'segment':
+            case 'bezierTube': {
+                const names = node.op === 'segment' ? ['from', 'to'] : ['from', 'control', 'to'];
+                const points = names.map((name) => this.vec3(options(0)[name], frame, body, site, `0.${name}`)).join(', ');
+                return node.op === 'segment'
+                    ? `sdCapsule(${p}, ${points}, ${n(options(0).radius, '0.radius')})`
+                    : `sdBezierTube(${p}, ${points}, ${n(options(0).thickness, '0.thickness')})`;
+            }
+            case 'arcTube': {
+                // The distance to the arc in its plane and the height above it, at right angles.
+                const half = body.local('float', `0.5 * ${DEGREES} * clamp(${n(options(0).angle, '0.angle')}, 0.0, 360.0)`);
+                const inPlane = `sdArc(${p}.zx, vec2(sin(${half}), cos(${half})), ${n(options(0).radius, '0.radius')}, 0.0)`;
+                return `(length(vec2(${inPlane}, ${p}.y)) - ${n(options(0).thickness, '0.thickness')})`;
+            }
             case 'radial': {
                 const radius = n(options(0).radius, '0.radius');
                 const halfHeight = n(options(0).halfHeight, '0.halfHeight');

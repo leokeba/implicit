@@ -358,11 +358,38 @@ class HandleContext {
                 push('radius', at('0.radius'), 'radius', options(0).radius, ORIGIN, X, 0);
                 push('height', at('0.halfHeight'), 'halfHeight', options(0).halfHeight, ORIGIN, Y, 0);
                 return;
+            case 'arcTube':
             case 'torus': {
                 const radius = this.constant(options(0).radius);
                 push('radius', at('0.radius'), 'radius', options(0).radius, ORIGIN, X, 0);
                 if (radius !== null) {
                     push('radius', at('0.thickness'), 'thickness', options(0).thickness, scale(X, radius), Y, 0);
+                }
+                return;
+            }
+            case 'segment':
+            case 'bezierTube': {
+                const width = node.op === 'segment' ? 'radius' : 'thickness';
+                const points = ['from', 'control', 'to'].filter((name) => options(0)[name] !== undefined);
+                for (const name of points) {
+                    const point = this.vec3(options(0)[name]);
+                    if (point) {
+                        const components = options(0)[name] as unknown[];
+                        [X, Y, Z].forEach((axis, index) => push('axis', at(`0.${name}.${index}`), `${name}.${AXIS_NAMES[index]}`, components[index], point, axis, null, AXIS_NAMES[index] as 'x' | 'y' | 'z'));
+                    }
+                }
+                // The width's dot, square to the curve where it starts.
+                const from = this.vec3(options(0).from);
+                const next = this.vec3(options(0)[points[1]]);
+                if (from && next) {
+                    push('radius', at(`0.${width}`), width, options(0)[width], from, squareTo(add(next, scale(from, -1))), 0);
+                }
+                return;
+            }
+            case 'plane': {
+                const normal = this.vec3(options(0).normal);
+                if (normal && options(0).offset !== undefined) {
+                    push('height', at('0.offset'), 'offset', options(0).offset, ORIGIN, normalize(normal), null);
                 }
                 return;
             }
@@ -627,6 +654,11 @@ function apply(frame: Frame, point: Vec3): Vec3 {
 /** A frame direction in the scene, one frame unit long. */
 function direction(frame: Frame, v: Vec3): Vec3 {
     return scale(rotate(frame.r, v), frame.s);
+}
+
+/** A unit vector at right angles to `v`: horizontal, or x when `v` is vertical. */
+function squareTo(v: Vec3): Vec3 {
+    return Math.hypot(v[0], v[2]) < 1e-9 ? X : normalize([-v[2], 0, v[0]]);
 }
 
 function normalize(v: Vec3): Vec3 {

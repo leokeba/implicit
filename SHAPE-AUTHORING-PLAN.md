@@ -70,7 +70,7 @@ A field reads the position of the shape that uses it, after every domain operati
 
 **Core (general CSG, for fixtures, enclosures and parts):**
 
-- **Primitives:** `sphere`, `box`, `roundBox`, `cylinder`, `roundCylinder`, `capsule`, `torus`, `cone`, `plane`
+- **Primitives:** `sphere`, `box`, `roundBox`, `cylinder`, `roundCylinder`, `capsule`, `torus`, `cone`, `plane`, `segment`, `arcTube`, `bezierTube`
 - **2D:** `circle`, `ellipse`, `rect`, `trapezoid`, `regularPolygon`, `star`, `ring`, `arc`, `polygon`, `polar({ radius, harmonics })`; `extrude(section, { halfHeight })`, `revolve(section)`
 - **2D operations:** `flat.translate`, `flat.rotate`, `flat.offset`, `flat.shell`, `flat.union`, `flat.subtract`, `flat.intersect`
 - **Booleans:** `union`, `intersect`, `subtract`, plus smooth variants taking `k`
@@ -449,6 +449,14 @@ Exit, as measured: a GPU parity check of `smoothUnion(rotate(box), repeatPolar(t
 - **Checked** on the parity grid. Stars, regular polygons, trapezoids and a moved and turned star against `polygon`, a revolved circle against `sphere`, an offset rect against a rounded one: within 4.8e-7. Arcs and ellipses against polygons of 60 to 180 sides differ by those polygons' own chord error (at most 2.1e-4). Unions, cuts and intersections of sections equal those of the solids. All 16 field-driven, twisted and swept cases measure below their analytic bounds.
 - **Editor:** sections get the same menus as shapes (wrap an argument, wrap in place). An edit that needs a builder whose name a step already has is refused, with the reason.
 
+### Plane, segment and tubes (done 2026-12-29)
+
+- **`plane({ normal, offset? })`** is everything on the side the normal points away from, without end: a cutter for `subtract` and `intersect`. **`segment({ from, to, radius })`** is a rod between two points. **`arcTube({ radius, thickness, angle })`** is part of a torus, centred on +x. **`bezierTube({ from, control, to, thickness })`** follows a quadratic curve. The rod and tubes have round ends, and a constant thickness.
+- **Exact:** all four, except inside a tube that bends more tightly than its own thickness, where the distance falls short.
+- **The nearest point of the Bézier curve** comes from ten Newton steps from each end. The distance along the curve has at most two minima, and the steps from an end cannot pass the first; the closed form divides by zero when the curve is straight and evenly run. Against a brute-force search in 32-bit arithmetic the largest error is 3.1e-7, over straight, folded-back, hairpin and single-point curves too.
+- **Checked** on the parity grid: a tilted plane against a face of a large box, a segment against a turned `capsule`, a full arc against `torus`, a straight Bézier tube against `segment`, within 7.2e-7. Bent ones against 40 to 60 segments differ by those segments' own chord error (at most 4.6e-4). Nine field-driven and twisted cases measure below their analytic bounds.
+- **Handles:** an arrow per coordinate at each end and at the control point, a dot for the width, and a dot for a plane's offset along its normal.
+
 ### Phase S6: analytic distance bounds (done 2026-12-15)
 
 - **`src/core/shape/bounds.ts`** evaluates L at the current values, in the configuration ladder (`resolveSceneConfiguration` returns it as `shapeBound`, with the derived slots it filled in). Each field carries a value range and gradient parts along ρ, y and θ (per radian) and a Cartesian part (world fields, noise); `|∇f| ≤ √(gr² + gy² + (ga/ρ)²) + gc`. The rules are in the file, one per node. Some cases have no bound, each with its reason:
@@ -655,7 +663,7 @@ The largest programs now have 25 to 28 named steps (`noise_tower_parts`, `shape_
   - A `study.ts` imports `implicit/shape` and passes a shape to `shapeBody()`; the geometry library on the core side compiles it, so optics still sees only GLSL and the import rule holds.
   - The bound comes from `evaluateShapeBound` over the body's box; the validation bodies that are primitives now use it.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
-- **More vocabulary, one design at a time:** still missing from the core layer are `plane` and `bend`. `offset(shape, { distance })` and `elongate(shape, { x, y, z })` came on 2026-12-29; both keep their shape's bound. `repeatLinear(shape, axis, { spacing, count })` came with the Sun workbench (2026-12-27): the nearest copy and the next one over, as `repeatPolar` does, so it keeps its shape's bound.
+- **More vocabulary, one design at a time:** still missing from the core layer is `bend`, which is not an exact distance. `offset(shape, { distance })` and `elongate(shape, { x, y, z })` came on 2026-12-29; both keep their shape's bound. `repeatLinear(shape, axis, { spacing, count })` came with the Sun workbench (2026-12-27): the nearest copy and the next one over, as `repeatPolar` does, so it keeps its shape's bound.
 - **A tighter twist bound** (done 2026-12-20). `bounds.ts` keeps a second bound per shape: its angular slope |∂d/∂θ| about the frame's y axis. That is 0 for a solid of revolution (bar its parameters' angular slopes), the surface's reach from the axis for an exact distance (a box, or a constant move or turn of a primitive), passed through frames that turn with the axis, and combined like L. A twist's stretch is the largest |(g_xz, g_y + k·∂d/∂θ)| with ∂d/∂θ at most both ρ|g_xz| and that slope, so a shape near the axis twists cheaply: a twisted 0.6 × 0.3 bar at 90° per unit, in a radius-1 box, went from 2.60 to 1.52 (measured 1.16); a capsule 0.6 off the axis from 2.60 to 2.48 (measured 1.59). `ribbed_lantern`'s ribs sit at the wall, where a twist really is as steep as ρ says, so it keeps 1.40 (measured 1.19). `noise_fold` scales by a field, so it has no analytic bound to tighten.
 
 ## Risks

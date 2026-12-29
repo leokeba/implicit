@@ -130,6 +130,50 @@ export const BUILDERS: BuilderSpec[] = [
         params: [options([num('radius', '0.2'), num('halfHeight', '0.5')])],
     },
     {
+        name: 'segment',
+        importName: 'segment',
+        kind: 'shape',
+        description: 'A rod between two points, with round ends.',
+        params: [options([
+            { name: 'from', type: 'vec3', template: '[-0.4, 0, 0]' },
+            { name: 'to', type: 'vec3', template: '[0.4, 0, 0]' },
+            num('radius', '0.05'),
+        ])],
+    },
+    {
+        name: 'arcTube',
+        importName: 'arcTube',
+        kind: 'shape',
+        description: 'Part of a torus: a tube around the y axis over angle degrees, centred on +x, with round ends.',
+        params: [options([
+            num('radius', '0.5'),
+            num('thickness', '0.05'),
+            num('angle', '180'),
+        ])],
+    },
+    {
+        name: 'bezierTube',
+        importName: 'bezierTube',
+        kind: 'shape',
+        description: 'A tube along a quadratic Bézier curve, with round ends.',
+        params: [options([
+            { name: 'from', type: 'vec3', template: '[-0.5, 0, 0]' },
+            { name: 'control', type: 'vec3', template: '[0, 0.6, 0]' },
+            { name: 'to', type: 'vec3', template: '[0.5, 0, 0]' },
+            num('thickness', '0.05'),
+        ])],
+    },
+    {
+        name: 'plane',
+        importName: 'plane',
+        kind: 'shape',
+        description: 'Everything on the side of a plane its normal points away from, without end: cut with it.',
+        params: [options([
+            { name: 'normal', type: 'vec3', template: '[0, 1, 0]' },
+            num('offset', '0', true),
+        ])],
+    },
+    {
         name: 'sweep',
         importName: 'sweep',
         kind: 'shape',
@@ -703,6 +747,10 @@ export const PALETTE: Array<{ group: string; entries: PaletteEntry[] }> = [
             builderEntry('torus', 'hoop'),
             builderEntry('cone', 'cone'),
             builderEntry('capsule', 'pill'),
+            builderEntry('segment', 'rod'),
+            builderEntry('arcTube', 'handle'),
+            builderEntry('bezierTube', 'spout'),
+            builderEntry('plane', 'cut'),
         ],
     },
     {

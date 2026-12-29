@@ -235,6 +235,21 @@ class BoundPass {
                 return primitive([[options(0).halfHeight, '0.halfHeight', 1], [options(0).bottomRadius, '0.bottomRadius', 1], [options(0).topRadius, '0.topRadius', 1]]);
             case 'capsule':
                 return primitive([[options(0).radius, '0.radius', 2], [options(0).halfHeight, '0.halfHeight', 1]]);
+            case 'plane': {
+                this.planeNormal(node, context);
+                return options(0).offset === undefined ? 1 : primitive([[options(0).offset, '0.offset', 1]]);
+            }
+            case 'segment':
+            case 'bezierTube': {
+                // A point of the curve is a weighted mean of its control points, so it moves no more than one of them.
+                const moves = this.curvePoints(node, context).map((point) => Math.hypot(...point.map((value) => this.magnitude(value, null, node))));
+                const width = node.op === 'segment' ? 'radius' : 'thickness';
+                return primitive([[options(0)[width], `0.${width}`, 1]]) + Math.max(...moves);
+            }
+            case 'arcTube': {
+                const ends = 0.5 * (Math.PI / 180) * maxAbs(field(options(0).radius, '0.radius'));
+                return primitive([[options(0).radius, '0.radius', 1], [options(0).thickness, '0.thickness', 1], [options(0).angle, '0.angle', ends]]);
+            }
             case 'radial':
                 return this.radial(node, context);
             case 'sweep':
@@ -445,6 +460,27 @@ class BoundPass {
                 return revolution([[options(0).halfHeight, '0.halfHeight', 1], [options(0).bottomRadius, '0.bottomRadius', 1], [options(0).topRadius, '0.topRadius', 1]]);
             case 'capsule':
                 return revolution([[options(0).radius, '0.radius', 2], [options(0).halfHeight, '0.halfHeight', 1]]);
+            case 'plane': {
+                const [x, , z] = this.planeNormal(node, context);
+                return Math.hypot(x, z) * maxRho(context.box) + (options(0).offset === undefined ? 0 : turning(options(0).offset, '0.offset'));
+            }
+            case 'segment':
+            case 'bezierTube': {
+                // ∇d points from the curve's nearest point, which bounds its moment about the axis.
+                const points = this.curvePoints(node, context);
+                const width = node.op === 'segment' ? 'radius' : 'thickness';
+                if (!points.every((point) => point.every(isConstant))) {
+                    break;
+                }
+                return Math.max(...points.map((point) => Math.hypot(maxAbs(point[0]), maxAbs(point[2])))) + turning(options(0)[width], `0.${width}`);
+            }
+            case 'arcTube': {
+                const radius = field(options(0).radius, '0.radius');
+                if (!isConstant(radius) || !isConstant(field(options(0).angle, '0.angle'))) {
+                    break;
+                }
+                return maxAbs(radius) + turning(options(0).thickness, '0.thickness');
+            }
             case 'radial':
                 // max(ρ − r, |y| − h): −∂r/∂θ, or −∂h/∂θ. Inside the eased radius the
                 // angular part is ρ/rMin of the radius's, so no larger.
@@ -598,8 +634,17 @@ class BoundPass {
                 const size = named('radius', 'halfHeight');
                 return size ? Math.hypot(size[0], size[1]) : null;
             }
+            case 'segment':
+            case 'bezierTube': {
+                const points = this.curvePoints(node, context);
+                const width = named(node.op === 'segment' ? 'radius' : 'thickness');
+                return width && points.every((point) => point.every(isConstant))
+                    ? Math.max(...points.map((point) => Math.hypot(...point.map(maxAbs)))) + width[0]
+                    : null;
+            }
+            case 'arcTube':
             case 'torus': {
-                const size = named('radius', 'thickness');
+                const size = node.op === 'arcTube' && !named('angle') ? null : named('radius', 'thickness');
                 return size ? size[0] + size[1] : null;
             }
             case 'capsule': {
@@ -635,6 +680,24 @@ class BoundPass {
             default:
                 return null;
         }
+    }
+
+    /** A plane's unit normal, which must be the same everywhere. */
+    private planeNormal(node: ShapeNode, context: Context): number[] {
+        const normal = ((node.args[0] as Record<string, unknown>).normal as unknown[]).map((value, index) => this.field(value, node, `0.normal.${index}`, context));
+        const length = Math.hypot(...normal.map((value) => value.lo));
+        if (!normal.every(isConstant) || length === 0) {
+            throw this.noBound(node, 'a normal that varies in space or is zero');
+        }
+        return normal.map((value) => value.lo / length);
+    }
+
+    /** The control points of a `segment` or `bezierTube`. */
+    private curvePoints(node: ShapeNode, context: Context): FieldBound[][] {
+        const options = node.args[0] as Record<string, unknown>;
+        return ['from', 'control', 'to'].filter((name) => options[name] !== undefined).map((name) => (
+            (options[name] as unknown[]).map((value, index) => this.field(value, node, `0.${name}.${index}`, context))
+        ));
     }
 
     private child(value: unknown, context: Context): number {

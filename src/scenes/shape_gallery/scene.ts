@@ -1,7 +1,7 @@
 import { defineScene } from 'implicit/scene';
 import {
-    arc, box, capsule, circle, cone, cylinder, elongate, ellipse, extrude, flat, intersect, mirror, offset, polygon, rect, regularPolygon, repeatPolar, revolve, ring, rotate, roundCylinder,
-    roundIntersect, roundSubtract, roundUnion, scale, shell, smoothIntersect, smoothSubtract, smoothUnion, sphere, star, subtract, torus, translate, trapezoid, union,
+    arc, arcTube, bezierTube, box, capsule, circle, cone, cylinder, elongate, ellipse, extrude, flat, intersect, mirror, offset, plane, polygon, rect, regularPolygon, repeatPolar, revolve, ring,
+    rotate, roundCylinder, roundIntersect, roundSubtract, roundUnion, scale, segment, shell, smoothIntersect, smoothSubtract, smoothUnion, sphere, star, subtract, torus, translate, trapezoid, union,
 } from 'implicit/shape';
 
 // Every primitive and operator of implicit/shape, side by side: a
@@ -91,14 +91,20 @@ const cutouts = translate(rotate(extrude(plates, { halfHeight: 0.04 }), { x: -90
 // An ellipse turned around the axis is an exact spheroid.
 const egg = translate(revolve(ellipse({ halfSize: [0.11, 0.17] })), [0.8, 1.3, 0]);
 
+// Under the rest: a rod between two points, tubes along an arc and a Bézier curve, and a ball cut by a plane.
+const rod = segment({ from: [-1.35, -1.45, 0.1], to: [-1, -1.25, -0.1], radius: 0.05 });
+const handle = translate(rotate(arcTube({ radius: 0.17, thickness: 0.035, angle: 180 }), { x: 90, z: 90 }), [-0.45, -1.42, 0]);
+const spout = bezierTube({ from: [0.1, -1.47, 0], control: [0.35, -1, 0.1], to: [0.6, -1.4, 0], thickness: 0.04 });
+const bowl = translate(intersect(ball, plane({ normal: [0.4, 1, 0.3], offset: 0.03 })), [1.1, -1.38, 0]);
+
 const gallery = union(
     primitives, joined, filleted, carved, rounded, shared, softShared, hollow, tilted, grown, twins, crown,
-    roundJoined, roundCarved, roundShared, squashed, swollen, link, sign, plate, goblet, signs, cutouts, egg,
+    roundJoined, roundCarved, roundShared, squashed, swollen, link, sign, plate, goblet, signs, cutouts, egg, rod, handle, spout, bowl,
 );
 
 export default defineScene({
     title: 'Shape Gallery',
     shape: gallery,
     // The box the viewport draws, around every row.
-    slicer: { minY: -1.2, maxY: 1.55, maxRadius: 1.8 },
+    slicer: { minY: -1.6, maxY: 1.55, maxRadius: 1.8 },
 });

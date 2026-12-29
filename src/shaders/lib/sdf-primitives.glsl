@@ -728,8 +728,30 @@ float sdRoundCone(vec3 p, float r1, float r2, float h) {
 float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
     vec3 pa = p - a;
     vec3 ba = b - a;
-    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-12), 0.0, 1.0);
     return length(pa - ba * h) - r;
+}
+
+// A tube of radius r along the quadratic Bezier curve a, b (control), c. The
+// distance along it has at most two minima; Newton's steps from each end
+// approach the first one met without passing it, and ten of them reach float
+// precision. Unlike the closed form, a straight curve is no special case.
+float sdBezierTube(vec3 p, vec3 a, vec3 b, vec3 c, float r) {
+    vec3 u = b - a;
+    vec3 v = a - 2.0 * b + c;
+    vec3 d = a - p;
+    float k0 = dot(d, u);
+    float k1 = 2.0 * dot(u, u) + dot(d, v);
+    float k2 = 3.0 * dot(u, v);
+    float k3 = dot(v, v);
+    vec2 t = vec2(0.0, 1.0);
+    for (int i = 0; i < 10; i++) {
+        vec2 slope = k1 + t * (2.0 * k2 + 3.0 * k3 * t);
+        t = clamp(t - (k0 + t * (k1 + t * (k2 + t * k3))) / max(slope, 1e-9), 0.0, 1.0);
+    }
+    vec3 q0 = d + t.x * (2.0 * u + t.x * v);
+    vec3 q1 = d + t.y * (2.0 * u + t.y * v);
+    return sqrt(min(dot2(q0), dot2(q1))) - r;
 }
 
 float sdVerticalCapsule(vec3 p, float h, float r) {
