@@ -26,7 +26,7 @@ import { UniformBinder } from '../../core/gl/uniforms';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import type { TallyAccumulator } from '../sensors/accumulator';
 import type { AtlasLayout } from '../sensors/atlas';
-import type { CameraReadout, HeatAreas } from '../sensors/readout';
+import type { CameraReadout, SurfaceAreas } from '../sensors/readout';
 import { SHOULDER_KNEE, SHOULDER_WHITE } from '../sensors/camera-image';
 import { spectralBins, spectralScale, type SpectralValue } from '../spectra/materials';
 import { BAND_BINS, bandShape, bandWavelength, cieX, cieY, cieZ, type SpectralBand } from '../spectra/spectra';
@@ -60,7 +60,9 @@ const CELL_PASS_WIDTH = 512;
 const SURFACE_CELL_WIDTH = 1024;
 /** The shell's half-width ε, in cells. */
 const SHELL_EPS_CELLS = 0.2;
-/** Cell passes a body's area is averaged over; their scatter gives a heat sensor's areas their own error. */
+/** uOptBodyGlowSide and uOptCellSide per face. */
+const GLOW_SIDES = { outside: 1, inside: -1 } as const;
+/** Cell passes a body's area is averaged over; their scatter gives a body sensor's areas their own error. */
 const AREA_PASSES = 16;
 
 /**
@@ -285,8 +287,8 @@ export class LightTracer {
     /** Per body, its grid of local bounds, or null where its own bound holds everywhere. */
     private localGrids: Array<LocalGrid | null> = [];
     private surfaceCells = new Map<number, SurfaceCells>();
-    /** Per heat sensor id, the surface area behind each of its bins. */
-    public heatAreas: Map<string, HeatAreas> = new Map();
+    /** Per heat or glow sensor id, the surface area behind each of its bins. */
+    public surfaceAreas: Map<string, SurfaceAreas> = new Map();
     /** Why an emissive body cannot emit, or null. */
     public surfaceError: string | null = null;
     private hasMap = false;
@@ -880,6 +882,7 @@ export class LightTracer {
         let farField = -1;
         let camera = -1;
         const heatSensors = new Map<string, number>();
+        const glowSensors = new Map<string, { index: number; side: number }>();
         world.sensors.forEach((sensor, index) => {
             const bins = uniforms.location(`uOptSensorBins[${index}]`);
             if (bins !== null) {
@@ -891,6 +894,10 @@ export class LightTracer {
             }
             if (sensor.kind === 'heat') {
                 heatSensors.set(sensor.body, index);
+                return;
+            }
+            if (sensor.kind === 'glow') {
+                glowSensors.set(sensor.body, { index, side: GLOW_SIDES[sensor.side] });
                 return;
             }
             if (sensor.kind === 'camera') {
@@ -962,6 +969,8 @@ export class LightTracer {
                 materialBase += 1;
             }
             uniforms.set1i(at('uOptBodySensor'), heatSensors.get(body.id) ?? -1);
+            uniforms.set1i(at('uOptBodyGlow'), glowSensors.get(body.id)?.index ?? -1);
+            uniforms.set1i(at('uOptBodyGlowSide'), glowSensors.get(body.id)?.side ?? 1);
             uniforms.set1f(at('uOptStepScale'), 1 / Math.max(1, body.lipschitz));
             const grid = this.localGrids[index] ?? null;
             uniforms.set4f(at('uOptLocalGridA'), grid?.origin[0] ?? 0, grid?.origin[1] ?? 0, grid?.origin[2] ?? 0, grid?.cell ?? 1);
@@ -998,7 +1007,7 @@ export class LightTracer {
      * Finds, once per world and program, the cells of a grid over each
      * emissive body's box that the shell around its surface reaches into
      * (they go into the cell list the launches draw from), and the surface
-     * area in each bin of every heat sensor.
+     * area in each bin of every heat and glow sensor.
      */
     private prepareSurfaces(frame: TraceFrame, uniforms: UniformBinder): void {
         if (this.surfaceFor?.world === frame.world && this.surfaceFor.programKey === this.traceKey) {
@@ -1006,10 +1015,10 @@ export class LightTracer {
         }
         this.surfaceFor = { world: frame.world, programKey: this.traceKey };
         this.surfaceCells = new Map();
-        this.heatAreas = new Map();
+        this.surfaceAreas = new Map();
         this.surfaceError = null;
         const { emitters, sensors } = frame.world;
-        if (!this.traceProgram || !(emitters.some((emitter) => emitter.kind === 'surface') || sensors.some((sensor) => sensor.kind === 'heat'))) {
+        if (!this.traceProgram || !(emitters.some((emitter) => emitter.kind === 'surface') || sensors.some((sensor) => sensor.kind === 'heat' || sensor.kind === 'glow'))) {
             return;
         }
         const gl = this.gl;
@@ -1034,24 +1043,30 @@ export class LightTracer {
                 this.surfaceError = `Emissive body '${emitter.body}' is not in the world.`;
                 return;
             }
-            const { grid, passes: [marks] } = this.measureCells(uniforms, frame.bodies[body], body, 1, false);
+            const { grid, passes: [marks] } = this.measureCells(uniforms, frame.bodies[body], body, 1, false, 0);
             const active = [...marks.keys()].filter((cell) => marks[cell] >= 0);
             if (active.length === 0) {
                 this.surfaceError = `Emissive body '${emitter.body}' has no surface inside its bounds.`;
                 return;
             }
             // The wide shell finds points fast, but overfills a wall thinner than itself: the area is measured apart.
-            const { passes: areas } = this.measureCells(uniforms, frame.bodies[body], body, AREA_PASSES, true);
+            const { passes: areas } = this.measureCells(uniforms, frame.bodies[body], body, AREA_PASSES, true, 0);
             const areaMm2 = areas.reduce((total, cells) => total + cells.reduce((sum, area) => sum + Math.max(0, area), 0), 0) / AREA_PASSES;
             this.surfaceCells.set(index, { body, ...grid, start, count: active.length, areaMm2 });
             lists.push(active);
             start += active.length;
         });
         for (const sensor of sensors) {
-            const body = sensor.kind === 'heat' ? frame.bodies.findIndex((candidate) => candidate.id === sensor.body) : -1;
-            if (sensor.kind === 'heat' && body >= 0) {
-                const { grid, passes } = this.measureCells(uniforms, frame.bodies[body], body, AREA_PASSES, true);
-                this.heatAreas.set(sensor.id, binSurfaceArea(grid, passes, frame.bodies[body], sensor.bins));
+            if (sensor.kind !== 'heat' && sensor.kind !== 'glow') {
+                continue;
+            }
+            const index = frame.bodies.findIndex((candidate) => candidate.id === sensor.body);
+            const body = frame.bodies[index];
+            if (body) {
+                // Heat takes a wall's two faces as one; a glow sensor watches one of them.
+                const { grid, passes } = this.measureCells(uniforms, body, index, AREA_PASSES, true, sensor.kind === 'glow' ? GLOW_SIDES[sensor.side] : 0);
+                const faces = sensor.kind === 'heat' && body.form !== BODY_FORM_SOLID ? 2 : 1;
+                this.surfaceAreas.set(sensor.id, binSurfaceArea(grid, passes, body, sensor.bins, faces));
             }
         }
         uniforms.set1i('uOptCellPass', 0);
@@ -1074,9 +1089,10 @@ export class LightTracer {
      * bound: per pass, each cell's surface area in mm², or -1 where the shell
      * cannot reach. Passes differ in their random points only. With `exact`
      * the shell stops short of the middle of the body's wall or floor: there
-     * one face's shell would run into the other's and hold too little.
+     * one face's shell would run into the other's and hold too little. `side`
+     * measures that face alone (uOptCellSide; 0: every face).
      */
-    private measureCells(uniforms: UniformBinder, body: TraceBody, index: number, passes: number, exact: boolean): { grid: CellGrid; passes: Float32Array[] } {
+    private measureCells(uniforms: UniformBinder, body: TraceBody, index: number, passes: number, exact: boolean, side: number): { grid: CellGrid; passes: Float32Array[] } {
         const gl = this.gl;
         const { min, max } = body.localBounds;
         const extent = [0, 1, 2].map((axis) => Math.max(1e-6, max[axis] - min[axis]));
@@ -1092,6 +1108,7 @@ export class LightTracer {
         const cells = dims[0] * dims[1] * dims[2];
         const rows = Math.ceil(cells / CELL_PASS_WIDTH);
         uniforms.set1i('uOptCellBody', index);
+        uniforms.set1i('uOptCellSide', side);
         uniforms.set3f('uOptCellOrigin', min[0], min[1], min[2]);
         uniforms.set1f('uOptCellSize', size);
         uniforms.set3f('uOptCellDims', dims[0], dims[1], dims[2]);
@@ -1699,13 +1716,12 @@ const SPLAT_EVENTS_UNIT = 4;
  * with each one's cumulative share of the in-band flux, the photon's choice.
  */
 /**
- * Shares the cells' areas out over a heat sensor's bins: a cell's by how far
+ * Shares the cells' areas out over a body sensor's bins: a cell's by how far
  * it reaches into each row, and by where a lattice of its points lies around
- * the axis. A wall's two faces count as one.
+ * the axis. `faces`: how many measured faces count as one.
  */
-function binSurfaceArea(grid: CellGrid, passes: Float32Array[], body: TraceBody, [around, up]: [number, number]): HeatAreas {
+function binSurfaceArea(grid: CellGrid, passes: Float32Array[], body: TraceBody, [around, up]: [number, number], faces: number): SurfaceAreas {
     const { min, max } = body.localBounds;
-    const faces = body.form === BODY_FORM_SOLID ? 1 : 2;
     const [centreX, centreZ] = [(min[0] + max[0]) / 2, (min[2] + max[2]) / 2];
     const rowHeight = (max[1] - min[1]) / up;
     const [nx, ny, nz] = grid.dims;

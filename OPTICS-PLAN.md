@@ -1,8 +1,8 @@
 # Optics Plan (Emergent)
 
-## Status (2026-12-24)
+## Status (2026-12-29)
 
-**Phase 1 (bar its lux-meter check), Phase 3 and Phase 4 are built; Phase 2 waits for prints and measurements.** The Light workbench traces committed studies (`studies/<id>/study.ts`) over the open scene, pinned scenes, study shape programs, study GLSL and a room around them: up to sixteen emitters (filaments straight, coiled and bent, spheres, discs, LED dies and grids, emissive bodies), surface materials per region (absorber, Lambert, mirror, glossy, dielectric, thin translucent walls), grey or as curves over wavelength, media inside bodies and in the air, and plane, slice, far-field and camera sensors (the camera with a second pass that sees through mirrors and glass, diffuse surfaces included, and a white-balanced picture whose highlights roll off), run by a wavefront tracer. Studies declare checks, results, variants and sweeps; the validation suite (V1–V27) runs them all. Section 5 lists each milestone; *Next* at its end says what comes now.
+**Phase 1 (bar its lux-meter check), Phase 3 and Phase 4 are built; Phase 2 waits for prints and measurements.** The Light workbench traces committed studies (`studies/<id>/study.ts`) over the open scene, pinned scenes, study shape programs, study GLSL and a room around them: up to sixteen emitters (filaments straight, coiled and bent, spheres, discs, LED dies and grids, emissive bodies), surface materials per region (absorber, Lambert, mirror, glossy, dielectric, thin translucent walls), grey or as curves over wavelength, media inside bodies and in the air, and plane, slice, far-field, body (heat and glow) and camera sensors (the camera with a second pass that sees through mirrors and glass, diffuse surfaces included, and a white-balanced picture whose highlights roll off), run by a wavefront tracer. Studies declare checks, results, variants and sweeps; the validation suite (V1–V33) runs them all. Section 5 lists each milestone; *Next* at its end says what comes now.
 
 **Where it started.** This plan adds **Emergent**, a light-simulation mode, to Implicit. Emergent places light sources around implicit geometry and measures what light does: illuminance maps, intensity distributions, flux through openings. Its purpose is prototyping light fixtures and optical objects.
 
@@ -274,7 +274,8 @@ Every photon leaves the emitter carrying weight 1 (or `p_cos / p_mix` under port
 | --- | --- | --- |
 | `plane` (rect or disc, absorbing) | `u × v` grid, area `A` | `E = (Φ/N) Σw / A` [W/m²], `Ev = 683 (Φ/N) Σ wV(λ) / A` [lx] |
 | `farField` (photons escaping the world bounds) | photometric C-γ grid, uniform in γ (0° straight down) × C (C0 along +X, C90 along +Z), as in luminaire datasheets | `I = (Φ/N) Σw / ΔΩ` [W/sr], `Iv` [cd], with `ΔΩ = ΔC (cos γ₀ − cos γ₁)` |
-| `bodySurface` (Phase 2) | cylindrical (angle, height) over a body; natural for vases | incident / transmitted flux density on the wall |
+| `heat` (`bodyHeat()`, done) | (angle, height) around a body's vertical axis | power absorbed on and inside it per surface, `(Φ/N) Σw / A` [W/m²] |
+| `glow` (`bodyGlow()`, done) | the same, over one face of it | mean luminance of the light leaving the face diffusely, `683 (Φ/N) Σ wȳ s / (π A)` [cd/m²], s the share leaving by that face |
 | `camera` (done) | pixels of a pinhole camera | mean luminance over the pixel's solid angle, `L = 683 (Φ/N) Σ wȳ I / (d² Ω)` [cd/m²], with CIE XYZ for colour |
 | `slice` (transparent, done) | grid on a plane photons pass through | `fluence`: fluence rate `φ = (Φ/N) Σ w/|cos θ| / A` (cross-sections); `irradiance`: `E` from the front side only |
 
@@ -752,8 +753,12 @@ The geometry most of Leo's designs actually have: thin translucent vase-mode wal
   1. print the scene `swatch_tube` with the same filament and line width, and cut it into four flat panels
   2. measure with a lux meter the lamp alone, then under one to four stacked panels, then with one panel held 100 mm away
   3. the study `filament-swatch` shows the fit (*Measured filaments* below; tooling done, the measuring still to do)
-- `bodySurface` sensor: the glow pattern on a shade wall, in cylindrical coordinates.
-- Bulb models as study helpers: a filament on supports inside an optional glass envelope. The envelope is treated as fully transmitting until dielectrics exist.
+- **Glow map** (done 2026-12-29): `bodyGlow({ body, side })` maps how bright a body's outer or inner face looks, in cd/m², around its vertical axis × up its height.
+  - **What counts:** the light leaving that face diffusely (reflected, let through, or an emissive body's own), as the mean luminance `M / π`. Light going straight through the wall is what lies behind it, not its glow.
+  - **Estimator:** each hit adds the share that will leave by the watched face, whichever way the photon then goes, so nothing waits for a chance event. It takes one event output, shared by all glow sensors, and is compiled in only for worlds that have one (`OPT_GLOW`).
+  - **Area:** the cell pass of `bodyHeat()`, counting only the watched face.
+  - **Errors:** a photon can add to a face several times; a sum's error is `√ΣY²`, too small where light bounces many times.
+- **Bulbs** (done 2026-12-29): `bulb({ center, base, envelope, power })` returns the bodies and the emitter of a filament bulb: a wire on two supports, a screw base, and a glass globe that refracts (a `thinSheet()` for a frosted or opal one, null for none). The example study `bulb-shade` puts it in a printed shade and compares the four globes on the shade's glow map.
 
 Exit: a printed `lamp_shade` with a filament bulb. Simulated floor and wall illuminance matches lux-meter readings at 8–12 marked points within about 20 %, and the gap is understood when it doesn't.
 
@@ -791,7 +796,7 @@ A review after Phase 4 left four limits: glass and mirrors are dark to the camer
 
 On demand or later:
 
-- **Bodies inside a dielectric:** inside, march min(−f_self, f_others) and keep the outer medium (two levels). A bulb's envelope around a filament already works, since filaments are emitters.
+- **Bodies inside a dielectric:** inside, march min(−f_self, f_others) and keep the outer medium (two levels). `bulb()` does without it: its filament is an emitter, and its supports stand in the air inside the glass.
 - **Spectral materials** (done, *Four wavelengths a photon* above).
 - **Measured LED spectra:** an emitter's spectrum from a `spectral()` table, in place of the parametric white LED.
 - **A finer irradiance grid around the fixture** (done, *One irradiance grid per body* above).
@@ -851,6 +856,8 @@ Validation studies live in `src/studies/validation-*/`. Each declares its analyt
 | V29 | Three half-clear printed panels stacked under a distant lamp; slices just under them and 100 mm below | `(T (1 − d))³` straight, and the rest of a layer three beads thick glowing as a square, by quadrature |
 | V30 | A grey-body sphere in a tube clear to the visible and absorbing the infrared, thermal band | absorbed power by Planck's law, W/m² by the inverse square law |
 | V31 | A source with a measured (triangular) spectrum in a globe absorbing more towards the red | absorbed power from the triangle's centroid, W/m² over the sphere's area |
+| V32 | A small source in an open tube reflecting nothing, T partly diffuse; glow of the outer face | `T d` of the light landing on the wall, over π and the outer face's area, by the inverse square law |
+| V33 | A black ball glowing in a closed opal globe; glow of the ball and of the globe's inner face | `Φ / (π A)`; `ρ Φ / (1 − ρ (1 − (r/R)²)) / (π A)` |
 
 Beyond the suite:
 

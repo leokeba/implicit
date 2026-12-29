@@ -55,6 +55,7 @@ const int OPT_EVENT_MEDIUM = 6;
 const int OPT_EVENT_CROSSING = 7;
 const int OPT_EVENT_CAMERA = 8;
 const int OPT_EVENT_GRID = 9;
+const int OPT_EVENT_GLOW = 10;   // light leaving a body's face, in its glow sensor
 const uint OPT_NO_EVENT = 0xffffffffu;
 
 const float OPT_PI = 3.14159265358979;
@@ -212,6 +213,11 @@ uniform float uOptGlossExponent[OPT_MAX_MATERIALS];   // glossy: e of the cos^e 
 uniform vec2 uOptTransmission[OPT_MAX_MATERIALS];     // thin sheet: transmittance, and the share of it leaving diffusely
 uniform float uOptStepScale[OPT_BODY_COUNT];       // 1 / Lipschitz bound
 uniform int uOptBodySensor[OPT_BODY_COUNT];        // the heat sensor counting what the body absorbs, -1 for none
+#ifdef OPT_GLOW
+uniform int uOptBodyGlow[OPT_BODY_COUNT];          // the glow sensor counting the light that leaves the body, -1 for none
+uniform int uOptBodyGlowSide[OPT_BODY_COUNT];      // the face it watches: 1 outside, -1 inside
+uniform int uOptCellSide;                          // the cell pass measures that face alone; 0: every face
+#endif
 #ifdef OPT_LOCAL_BOUNDS
 // A body's grid of local bounds (see optLocalInvBound): xyz its origin (local
 // mm), w the cell size; xyz the cells per axis, w its first entry in
@@ -1382,20 +1388,37 @@ vec3 optBodyNormal(int i, vec3 p) {
     return normalize(optBodyWorldDirection(i, optBodyLocalGradient(i, optBodyLocal(i, p))));
 }
 
-// Ends the photon absorbed at p by body i, on its surface or inside it: in
-// the bin of its heat sensor, if it has one (around the vertical axis of the
-// body's box, and up it).
-void optEndAbsorbed(int i, vec3 p, int kind) {
-    vec2 uv = vec2(0.0);
-    if (uOptBodySensor[i] >= 0) {
-        vec3 lo = uOptBodyMin[i];
-        vec3 hi = uOptBodyMax[i];
-        vec3 q = optBodyLocal(i, p);
-        vec2 across = q.xz - 0.5 * (lo.xz + hi.xz);
-        uv = vec2(dot(across, across) > 0.0 ? fract(atan(across.y, across.x) / (2.0 * OPT_PI)) : 0.0, (q.y - lo.y) / (hi.y - lo.y));
-    }
-    optEnd(uv, kind, uOptBodySensor[i]);
+// Where p lies around the vertical axis of body i's box, and up it: the bins
+// of the body's own sensors.
+vec2 optBodyUv(int i, vec3 p) {
+    vec3 lo = uOptBodyMin[i];
+    vec3 hi = uOptBodyMax[i];
+    vec3 q = optBodyLocal(i, p);
+    vec2 across = q.xz - 0.5 * (lo.xz + hi.xz);
+    return vec2(dot(across, across) > 0.0 ? fract(atan(across.y, across.x) / (2.0 * OPT_PI)) : 0.0, (q.y - lo.y) / (hi.y - lo.y));
 }
+
+// Ends the photon absorbed at p by body i, on its surface or inside it: in
+// the bin of its heat sensor, if it has one.
+void optEndAbsorbed(int i, vec3 p, int kind) {
+    optEnd(uOptBodySensor[i] >= 0 ? optBodyUv(i, p) : vec2(0.0), kind, uOptBodySensor[i]);
+}
+
+#ifdef OPT_GLOW
+// Which face of body i the local point q lies on: 1 the outside (a solid's
+// only one), -1 the inside of a wall or sheet, or the top of a printed floor.
+int optBodySide(int i, vec3 q) {
+    if (uOptBodyForm[i] == 0 || optModuleField(i, q / uOptBodyScale[i]) > 0.0) {
+        return 1;
+    }
+    return uOptBodyForm[i] == 1 && q.y < uOptBodyMin[i].y + 0.5 * uOptFloorThickness[i] ? 1 : -1;
+}
+
+// Light leaving body i diffusely at p, into its glow sensor.
+void optPushGlow(int i, vec3 p, vec4 weights) {
+    optPushEvent(optBodyUv(i, p), OPT_EVENT_GLOW, uOptBodyGlow[i], weights);
+}
+#endif
 
 // --- Dielectric bodies -------------------------------------------------------------
 
@@ -1629,7 +1652,11 @@ float optCellShellShare(int index) {
         vec3 lattice = vec3(float(s % 4), float((s / 4) % 4), float(s / 16));
         vec3 q = cellMin + (lattice + vec3(optRandom(), optRandom(), optRandom())) / 4.0 * uOptCellSize;
         float f = optBodyLocalField(uOptCellBody, q);
-        inside += abs(f) < uOptCellEps * length(optBodyLocalGradient(uOptCellBody, q)) ? 1.0 : 0.0;
+        bool within = abs(f) < uOptCellEps * length(optBodyLocalGradient(uOptCellBody, q));
+#ifdef OPT_GLOW
+        within = within && (uOptCellSide == 0 || optBodySide(uOptCellBody, q) == uOptCellSide);
+#endif
+        inside += within ? 1.0 : 0.0;
     }
     return inside / 64.0;
 }
@@ -2482,6 +2509,15 @@ void main() {
             optEnd(vec2(0.0), OPT_EVENT_LOST, -1);
             return;
         }
+#ifdef OPT_GLOW
+        // A glowing body's own light leaves it evenly; a portal only biases its direction.
+        if (optEmitterKind(source) == 5) {
+            int glowing = int(uOptEmitterN[source].z + 0.5);
+            if (uOptBodyGlow[glowing] >= 0 && optBodySide(glowing, optBodyLocal(glowing, ro)) == uOptBodyGlowSide[glowing]) {
+                optPushGlow(glowing, ro, vec4(1.0));
+            }
+        }
+#endif
         rd = optEmitDirection(ro, normal);
         convexSource = optEmitterKind(source) >= 3 ? -1 : source;
         first = 0;
@@ -2582,12 +2618,18 @@ void main() {
             }
         }
         // A body hit, or a collision in hazy air, may also send a camera event,
-        // and a body hit an irradiance grid event. A collision on the
+        // and a body hit an irradiance grid event and a glow event. A collision on the
         // photon's first segment does not: the camera pass sees the light
         // scattered straight from the emitters (next-event estimation).
         int cameraEvent = uOptCameraSensor >= 0 && optMedium < 0 && (tBody < tLimit || (hasMedium && bounce > 0)) ? 1 : 0;
         int gridEvent = uOptIrrOn == 1 && optMedium < 0 && tBody < tLimit ? 1 : 0;
-        if (optPending + crossings + cameraEvent + gridEvent + 1 > uOptEventsUsed) {
+        int glowEvent = 0;
+#ifdef OPT_GLOW
+        if (optMedium < 0 && tBody < tLimit && uOptBodyGlow[body] >= 0) {
+            glowEvent = 1;
+        }
+#endif
+        if (optPending + crossings + cameraEvent + gridEvent + glowEvent + 1 > uOptEventsUsed) {
             optSaveState(ro, rd, bounce);
             return;
         }
@@ -2680,6 +2722,17 @@ void main() {
                 vec4 transmittance;
                 optSurfaceSpectra(slot, reflectance, transmittance);
                 vec2 transmission = uOptTransmission[slot];
+#ifdef OPT_GLOW
+                // The watched face's share, whichever way the photon goes on:
+                // what the near face reflects, or the far one lets out diffusely.
+                if (glowEvent == 1) {
+                    if (optBodySide(body, optBodyLocal(body, p)) == uOptBodyGlowSide[body]) {
+                        optPushGlow(body, p, optWeights * reflectance);
+                    } else if (through) {
+                        optPushGlow(body, exit, optWeights * transmittance * transmission.y);
+                    }
+                }
+#endif
                 float total = max(dot(optWeights, vec4(1.0)), 1e-30);
                 float meanReflectance = dot(optWeights, reflectance) / total;
                 float meanTransmittance = dot(optWeights, transmittance) / total;
@@ -2728,6 +2781,11 @@ void main() {
                 vec4 reflectance;
                 vec4 transmittance;
                 optSurfaceSpectra(slot, reflectance, transmittance);
+#ifdef OPT_GLOW
+                if (glowEvent == 1 && material == 1 && optBodySide(body, optBodyLocal(body, p)) == uOptBodyGlowSide[body]) {
+                    optPushGlow(body, p, optWeights * reflectance);
+                }
+#endif
                 survives = optDecide(reflectance);
             }
             if (!survives) {

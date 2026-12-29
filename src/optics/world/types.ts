@@ -292,7 +292,7 @@ export function glossExponent(spreadDeg: number): number {
     return Math.log(0.5) / Math.log(Math.cos((spreadDeg * Math.PI) / 180));
 }
 
-export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec | CameraSensorSpec | HeatSensorSpec;
+export type SensorSpec = PlaneSensorSpec | FarFieldSensorSpec | CameraSensorSpec | HeatSensorSpec | GlowSensorSpec;
 
 /** Sensors one world can hold, of every kind (OPT_MAX_SENSORS in the shaders). */
 export const MAX_SENSORS = 8;
@@ -309,6 +309,22 @@ export interface HeatSensorSpec {
     kind: 'heat';
     id: string;
     body: string;
+    /** Around × up. */
+    bins: [number, number];
+}
+
+/**
+ * How bright a body's surface looks: the light leaving one of its faces
+ * diffusely (reflected, let through, or its own), as the mean luminance over
+ * all directions, cd/m². Light going straight through a wall shows what is
+ * behind it and is not counted. Binned as HeatSensorSpec is.
+ */
+export interface GlowSensorSpec {
+    kind: 'glow';
+    id: string;
+    body: string;
+    /** The face of a wall or sheet it watches; a solid has only an outside. */
+    side: 'outside' | 'inside';
     /** Around × up. */
     bins: [number, number];
 }
@@ -401,9 +417,9 @@ export interface PortalSpec {
     share: number;
 }
 
-/** Atlas width × height of a sensor's bins: u × v for planes, around × up for a body's heat, C × γ for the far field, pixels for a camera. */
+/** Atlas width × height of a sensor's bins: u × v for planes, around × up for a body's heat or glow, C × γ for the far field, pixels for a camera. */
 export function sensorBinGrid(sensor: SensorSpec): [number, number] {
-    if (sensor.kind === 'plane' || sensor.kind === 'heat') {
+    if (sensor.kind === 'plane' || sensor.kind === 'heat' || sensor.kind === 'glow') {
         return [sensor.bins[0], sensor.bins[1]];
     }
     if (sensor.kind === 'camera') {
@@ -446,9 +462,9 @@ export function irradianceGridNeeded(world: Pick<LightWorld, 'bodies' | 'sensors
     return specular && surfaces.some(isDiffuseSurface);
 }
 
-/** Event outputs one trace pass needs: one per slice, two with a camera, one for the irradiance grids, one terminal. */
+/** Event outputs one trace pass needs: one per slice, two with a camera, one for the irradiance grids, one for glow sensors, one terminal. */
 export function eventOutputsNeeded(world: Pick<LightWorld, 'bodies' | 'sensors' | 'liveView'>): number {
     const slices = world.sensors.filter((sensor) => sensor.kind === 'plane' && sensor.mode !== 'absorb').length;
     const cameras = world.sensors.filter((sensor) => sensor.kind === 'camera').length;
-    return slices + 2 * cameras + (irradianceGridNeeded(world) ? 1 : 0) + 1;
+    return slices + 2 * cameras + (irradianceGridNeeded(world) ? 1 : 0) + (world.sensors.some((sensor) => sensor.kind === 'glow') ? 1 : 0) + 1;
 }

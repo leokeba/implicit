@@ -64,12 +64,15 @@
     const farReadout = $derived(selectedReadout?.kind === 'farField' ? selectedReadout : null);
     const cameraView = $derived(selectedReadout?.kind === 'camera' ? selectedReadout : null);
     const heat = $derived(selectedReadout?.kind === 'heat' ? selectedReadout : null);
+    const glow = $derived(selectedReadout?.kind === 'glow' ? selectedReadout : null);
+    // A map wrapped around a body rather than laid on a plane.
+    const wrapped = $derived(heat ?? glow);
     const map = $derived(sensorMap(selectedReadout));
-    const formatMapValue = $derived(heat ? formatHeat : formatLux);
+    const formatMapValue = $derived(heat ? formatHeat : glow ? formatNits : formatLux);
     const planeSpec = $derived(selectedSensor?.kind === 'plane' ? selectedSensor : null);
     // What a plane's bins hold: illuminance, or for a fluence slice the fluence rate (also lm/m²).
     const quantity = $derived(planeSpec?.mode === 'fluence' ? 'Fluence rate' : 'Illuminance');
-    const mapTitle = $derived(heat ? `Heat absorbed by ${heat.body}` : planeSpec?.mode === 'fluence'
+    const mapTitle = $derived(heat ? `Heat absorbed by ${heat.body}` : glow ? `Glow of ${glow.body}, ${glow.side}` : planeSpec?.mode === 'fluence'
         ? 'Slice fluence rate'
         : planeSpec?.mode === 'irradiance' ? 'Slice illuminance (front)' : 'Receiver illuminance');
     const axisLabels = $derived({
@@ -284,7 +287,7 @@
         }
         context.imageSmoothingEnabled = false;
         context.drawImage(source, 0, 0, canvas.width, canvas.height);
-        const name = `light-${view.studyId ?? 'study'}-${selectedReadout.id}-${view.scale}-max${map.scale.toPrecision(3)}${heat ? 'wm2' : 'lx'}.png`;
+        const name = `light-${view.studyId ?? 'study'}-${selectedReadout.id}-${view.scale}-max${map.scale.toPrecision(3)}${heat ? 'wm2' : glow ? 'cdm2' : 'lx'}.png`;
         canvas.toBlob((blob) => {
             if (blob) {
                 downloadBlob(name, blob);
@@ -655,8 +658,8 @@
                             <line x1={profileLine.from[0]} y1={-profileLine.from[1]} x2={profileLine.to[0]} y2={-profileLine.to[1]} />
                         </svg>
                     {/if}
-                    <span class="light-axis light-axis-u">{heat ? 'around, from +X to +Z' : `u ${axisLabels.u}`} →</span>
-                    <span class="light-axis light-axis-v">{heat ? 'height' : `v ${axisLabels.v}`} ↑</span>
+                    <span class="light-axis light-axis-u">{wrapped ? 'around, from +X to +Z' : `u ${axisLabels.u}`} →</span>
+                    <span class="light-axis light-axis-v">{wrapped ? 'height' : `v ${axisLabels.v}`} ↑</span>
                 </div>
                 <div class="light-legend">
                     <span class="light-legend-bar" style={`background: ${rampGradient()}`}></span>
@@ -670,10 +673,10 @@
                     </div>
                 </div>
                 <p class="group-caption light-hover">
-                    {#if hover && heat}
-                        {((hover.u * 360) / heat.binsU).toFixed(0)}–{(((hover.u + 1) * 360) / heat.binsU).toFixed(0)}° around, {((hover.v * 100) / heat.binsV).toFixed(0)}–{(((hover.v + 1) * 100) / heat.binsV).toFixed(0)} % up: {formatHeat(hover.value)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
-                    {:else if heat}
-                        Point at the map to read a bin. Bins: {heat.binsU} around × {heat.binsV} up.
+                    {#if hover && wrapped}
+                        {((hover.u * 360) / wrapped.binsU).toFixed(0)}–{(((hover.u + 1) * 360) / wrapped.binsU).toFixed(0)}° around, {((hover.v * 100) / wrapped.binsV).toFixed(0)}–{(((hover.v + 1) * 100) / wrapped.binsV).toFixed(0)} % up: {formatMapValue(hover.value)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
+                    {:else if wrapped}
+                        Point at the map to read a bin. Bins: {wrapped.binsU} around × {wrapped.binsV} up.
                     {:else if hover && readout}
                         u {hoverPositionMm(hover.u, readout.binsU, 0)} mm, v {hoverPositionMm(hover.v, readout.binsV, 1)} mm: {formatLux(hover.value)}{Number.isFinite(hover.error) ? ` ± ${(hover.error * 100).toFixed(1)} %` : ''}
                     {:else}
@@ -683,6 +686,11 @@
                 {#if heat}
                     <p class="group-caption">
                         Power absorbed per m² of surface (a wall counts once, not once per face), on it and inside it. {view.band === 'thermal' ? 'Light and infrared, 360 nm to 50 µm' : 'Visible light only: the study traces 360–830 nm'}. Heat carried by warm air is not in it.
+                    </p>
+                {/if}
+                {#if glow}
+                    <p class="group-caption">
+                        How bright the face looks, all around: the light leaving it diffusely, as the mean luminance over all directions. Light passing straight through the wall is not in it.
                     </p>
                 {/if}
                 {#if planeSpec && planeSpec.mode !== 'absorb'}
@@ -725,6 +733,24 @@
                 <article class="summary-chip">
                     <span class="summary-chip-label">Surface</span>
                     <strong class="summary-chip-value">{(heat.areaM2 * 1e4).toPrecision(3)} cm²</strong>
+                </article>
+            {/if}
+            {#if glow}
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Mean</span>
+                    <strong class="summary-chip-value">{formatNits(glow.meanLuminance)}</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Peak</span>
+                    <strong class="summary-chip-value">{formatNits(glow.maxLuminance)}</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Leaving it</span>
+                    <strong class="summary-chip-value">{glow.lumens.toPrecision(3)} lm</strong>
+                </article>
+                <article class="summary-chip">
+                    <span class="summary-chip-label">Surface</span>
+                    <strong class="summary-chip-value">{(glow.areaM2 * 1e4).toPrecision(3)} cm²</strong>
                 </article>
             {/if}
             {#if readout}

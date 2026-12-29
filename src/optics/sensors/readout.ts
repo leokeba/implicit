@@ -10,7 +10,7 @@
 import { chromaticity, correlatedColourTemperature, LUMENS_PER_WATT_AT_PEAK } from '../spectra/spectra';
 import { CAMERA_SLOT, CROSSING_SLOT, EVENT_KINDS, type EventKindKey } from '../tracer/events';
 import type { EmissionSummary } from '../world/emission';
-import { MAX_SENSOR_BINS, type CameraSensorSpec, type FarFieldSensorSpec, type HeatSensorSpec, type LightWorld, type PlaneMode, type PlaneSensorSpec } from '../world/types';
+import { MAX_SENSOR_BINS, type CameraSensorSpec, type FarFieldSensorSpec, type GlowSensorSpec, type HeatSensorSpec, type LightWorld, type PlaneMode, type PlaneSensorSpec } from '../world/types';
 import type { TallyAccumulator } from './accumulator';
 import type { AtlasSlot } from './atlas';
 
@@ -44,10 +44,10 @@ export interface WorldReadout {
     sensors: SensorReadout[];
 }
 
-export type SensorReadout = PlaneReadout | FarFieldReadout | CameraReadout | HeatReadout;
+export type SensorReadout = PlaneReadout | FarFieldReadout | CameraReadout | HeatReadout | GlowReadout;
 
-/** A body's surface behind each bin of its heat sensor, a wall's two faces counted as one. */
-export interface HeatAreas {
+/** A body's surface behind each bin of its sensor: for heat a wall's two faces counted as one, for glow the watched face. */
+export interface SurfaceAreas {
     areaMm2: Float64Array;
     /** Relative standard error of each, from measuring them at random points. */
     relativeError: Float64Array;
@@ -76,8 +76,37 @@ export interface HeatReadout {
     scaleWattsPerM2: number;
 }
 
-/** Bins with less surface than this share of the mean bin's show no power density: a sliver of a wall's edge would top the map. */
-const HEAT_MIN_AREA = 0.1;
+/** How bright one face of a body looks: the light leaving it diffusely. */
+export interface GlowReadout {
+    kind: 'glow';
+    id: string;
+    body: string;
+    side: 'outside' | 'inside';
+    /** Around the body's vertical axis (from local +X towards +Z) × up its height. */
+    binsU: number;
+    binsV: number;
+    /** Mean luminance over all directions, cd/m²; row-major, up rows of around bins. 0 where a bin holds next to no surface. */
+    luminance: Float64Array;
+    /**
+     * Relative standard error of each bin (Infinity when empty). A photon that
+     * comes back to the face adds to it again; the errors here and below take
+     * those as separate photons, so where light bounces many times (a closed
+     * shade reflecting well over half of it) they come out too small.
+     */
+    relativeError: Float64Array;
+    /** Light leaving the whole face, with its standard error. */
+    lumens: number;
+    lumensSigma: number;
+    areaM2: number;
+    meanLuminance: number;
+    meanLuminanceSigma: number;
+    maxLuminance: number;
+    /** The 99th percentile of the lit bins: the top of the map's colour scale. */
+    scaleLuminance: number;
+}
+
+/** Bins with less surface than this share of the mean bin's show no density: a sliver of a wall's edge would top the map. */
+const BODY_BIN_MIN_AREA = 0.1;
 
 /** What a camera saw: each pixel's mean luminance and colour over its solid angle. */
 export interface CameraReadout {
@@ -111,13 +140,16 @@ export interface SensorMap {
     max: number;
 }
 
-/** A plane's illuminance or a body's absorbed power as a map; null for the far field and cameras. */
+/** A plane's illuminance, or a body's absorbed power or glow, as a map; null for the far field and cameras. */
 export function sensorMap(readout: SensorReadout | null): SensorMap | null {
     if (readout?.kind === 'plane') {
         return { values: readout.lux, relativeError: readout.relativeError, binsU: readout.binsU, binsV: readout.binsV, scale: readout.scaleLux, max: readout.maxLux };
     }
     if (readout?.kind === 'heat') {
         return { values: readout.wattsPerM2, relativeError: readout.relativeError, binsU: readout.binsU, binsV: readout.binsV, scale: readout.scaleWattsPerM2, max: readout.maxWattsPerM2 };
+    }
+    if (readout?.kind === 'glow') {
+        return { values: readout.luminance, relativeError: readout.relativeError, binsU: readout.binsU, binsV: readout.binsV, scale: readout.scaleLuminance, max: readout.maxLuminance };
     }
     return null;
 }
@@ -178,7 +210,7 @@ export interface FarFieldReadout extends SensorTotals {
     photons: number;
 }
 
-export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emission: EmissionSummary, heatAreas: ReadonlyMap<string, HeatAreas>): WorldReadout {
+export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emission: EmissionSummary, surfaceAreas: ReadonlyMap<string, SurfaceAreas>): WorldReadout {
     const { photons } = accumulator;
     const lumensPerY = photons > 0 ? (LUMENS_PER_WATT_AT_PEAK * emission.inBandW) / photons : 0;
 
@@ -217,7 +249,10 @@ export function readWorld(accumulator: TallyAccumulator, world: LightWorld, emis
                 return readPlane(accumulator, slot, sensor, emission);
             }
             if (sensor.kind === 'heat') {
-                return readHeat(accumulator, slot, sensor, emission, heatAreas.get(sensor.id) ?? null);
+                return readHeat(accumulator, slot, sensor, emission, surfaceAreas.get(sensor.id) ?? null);
+            }
+            if (sensor.kind === 'glow') {
+                return readGlow(accumulator, slot, sensor, emission, surfaceAreas.get(sensor.id) ?? null);
             }
             return sensor.kind === 'camera'
                 ? readCamera(accumulator, slot, sensor, emission)
@@ -323,43 +358,85 @@ function readPlane(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: Plane
     };
 }
 
-function readHeat(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: HeatSensorSpec, emission: EmissionSummary, areas: HeatAreas | null): HeatReadout {
-    const { photons } = accumulator;
+/**
+ * A body sensor's bins per m² of surface: `channel` of the tally (1: Y, 3:
+ * weight) times `perUnit`. `photons` for the errors: Infinity where a photon
+ * can add to the sensor more than once, which makes a sum's error √ΣY².
+ */
+function readBodySurface(accumulator: TallyAccumulator, slot: AtlasSlot, channel: 1 | 3, perUnit: number, photons: number, areas: SurfaceAreas | null) {
     const { tally, squared } = sliceSlot(accumulator, slot);
-    const wattsPerPhoton = photons > 0 ? emission.inBandW / photons : 0;
-    const wattsPerM2 = new Float64Array(squared.length);
+    const density = new Float64Array(squared.length);
     const relativeError = new Float64Array(squared.length).fill(Infinity);
     const areaMm2 = areas ? areas.areaMm2.reduce((total, area) => total + area, 0) : 0;
-    const least = (HEAT_MIN_AREA * areaMm2) / squared.length;
+    const least = (BODY_BIN_MIN_AREA * areaMm2) / squared.length;
     let sum = 0;
     let sumSquared = 0;
     let most = 0;
     for (let bin = 0; bin < squared.length; bin++) {
-        const weight = tally[bin * 4 + 3];
-        sum += weight;
+        const value = tally[bin * 4 + channel];
+        sum += value;
         sumSquared += squared[bin];
-        if (areas && weight > 0 && areas.areaMm2[bin] > least) {
-            wattsPerM2[bin] = (weight * wattsPerPhoton) / (areas.areaMm2[bin] * 1e-6);
-            relativeError[bin] = Math.hypot(standardError(weight, squared[bin], photons) / weight, areas.relativeError[bin]);
-            most = Math.max(most, wattsPerM2[bin]);
+        if (areas && value > 0 && areas.areaMm2[bin] > least) {
+            density[bin] = (value * perUnit) / (areas.areaMm2[bin] * 1e-6);
+            relativeError[bin] = Math.hypot(standardError(value, squared[bin], photons) / value, areas.relativeError[bin]);
+            most = Math.max(most, density[bin]);
         }
     }
-    const watts = sum * wattsPerPhoton;
+    const areaM2 = areaMm2 * 1e-6;
+    return {
+        density,
+        relativeError,
+        max: most,
+        scale: litPercentile(density, 0.99, most),
+        mean: areaM2 > 0 ? (sum * perUnit) / areaM2 : 0,
+        total: sum * perUnit,
+        totalSigma: standardError(sum, sumSquared, photons) * perUnit,
+        areaM2,
+        areaSigmaM2: areas ? Math.hypot(...areas.areaMm2.map((area, bin) => area * areas.relativeError[bin])) * 1e-6 : 0,
+    };
+}
+
+function readHeat(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: HeatSensorSpec, emission: EmissionSummary, areas: SurfaceAreas | null): HeatReadout {
+    const wattsPerPhoton = accumulator.photons > 0 ? emission.inBandW / accumulator.photons : 0;
+    const surface = readBodySurface(accumulator, slot, 3, wattsPerPhoton, accumulator.photons, areas);
     return {
         kind: 'heat',
         id: sensor.id,
         body: sensor.body,
         binsU: slot.width,
         binsV: slot.height,
-        wattsPerM2,
-        relativeError,
-        watts,
-        wattsSigma: standardError(sum, sumSquared, photons) * wattsPerPhoton,
-        areaM2: areaMm2 * 1e-6,
-        areaSigmaM2: areas ? Math.hypot(...areas.areaMm2.map((area, bin) => area * areas.relativeError[bin])) * 1e-6 : 0,
-        meanWattsPerM2: areaMm2 > 0 ? watts / (areaMm2 * 1e-6) : 0,
-        maxWattsPerM2: most,
-        scaleWattsPerM2: litPercentile(wattsPerM2, 0.99, most),
+        wattsPerM2: surface.density,
+        relativeError: surface.relativeError,
+        watts: surface.total,
+        wattsSigma: surface.totalSigma,
+        areaM2: surface.areaM2,
+        areaSigmaM2: surface.areaSigmaM2,
+        meanWattsPerM2: surface.mean,
+        maxWattsPerM2: surface.max,
+        scaleWattsPerM2: surface.scale,
+    };
+}
+
+function readGlow(accumulator: TallyAccumulator, slot: AtlasSlot, sensor: GlowSensorSpec, emission: EmissionSummary, areas: SurfaceAreas | null): GlowReadout {
+    const lumensPerY = accumulator.photons > 0 ? (LUMENS_PER_WATT_AT_PEAK * emission.inBandW) / accumulator.photons : 0;
+    // A face sending out M lm/m² has the mean luminance M / π.
+    const surface = readBodySurface(accumulator, slot, 1, lumensPerY / Math.PI, Infinity, areas);
+    return {
+        kind: 'glow',
+        id: sensor.id,
+        body: sensor.body,
+        side: sensor.side,
+        binsU: slot.width,
+        binsV: slot.height,
+        luminance: surface.density,
+        relativeError: surface.relativeError,
+        lumens: surface.total * Math.PI,
+        lumensSigma: surface.totalSigma * Math.PI,
+        areaM2: surface.areaM2,
+        meanLuminance: surface.mean,
+        meanLuminanceSigma: surface.areaM2 > 0 ? surface.mean * Math.hypot(surface.total > 0 ? surface.totalSigma / surface.total : 0, surface.areaSigmaM2 / surface.areaM2) : 0,
+        maxLuminance: surface.max,
+        scaleLuminance: surface.scale,
     };
 }
 

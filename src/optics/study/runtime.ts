@@ -9,7 +9,7 @@
  * just as well write the objects by hand.
  */
 
-import type { Shape } from '../../shape-runtime';
+import { capsule, cylinder, rotate, shell, smoothUnion, sphere, translate, union, type Shape } from '../../shape-runtime';
 import type { GeometryBounds, Vec3 } from '../geometry/contract';
 import {
     cameraBlock,
@@ -19,6 +19,7 @@ import {
     type CameraReadout,
     type FarFieldBand,
     type FarFieldReadout,
+    type GlowReadout,
     type HeatReadout,
     type PlaneReadout,
     type WorldReadout,
@@ -32,6 +33,7 @@ import {
     cauchyCoefficients,
     eventOutputsNeeded,
     glossExponent,
+    isDiffuseSurface,
     MAX_BODIES,
     MAX_EMITTERS,
     MAX_MATERIALS,
@@ -47,6 +49,7 @@ import {
     type CameraSensorSpec,
     type EmitterSpec,
     type FarFieldSensorSpec,
+    type GlowSensorSpec,
     type HeatSensorSpec,
     type LightWorld,
     type MediumSpec,
@@ -64,7 +67,7 @@ import { clampStudyParam, type StudyParamSpec } from './params';
 import { createStudyMaterials, type StudyMaterials } from './printed-material';
 
 export type { Vec3, GeometryBounds } from '../geometry/contract';
-export type { CameraBlock, CameraReadout, FarFieldBand, FarFieldReadout, HeatReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
+export type { CameraBlock, CameraReadout, FarFieldBand, FarFieldReadout, GlowReadout, HeatReadout, PlaneReadout, SensorReadout, WorldReadout } from '../sensors/readout';
 export type { EmissionSummary } from '../world/emission';
 export type { SpectralCurve, SpectralValue } from '../spectra/materials';
 export { glossExponent };
@@ -78,6 +81,7 @@ export type {
     CameraSensorSpec,
     EmitterSpec,
     FarFieldSensorSpec,
+    GlowSensorSpec,
     HeatSensorSpec,
     LightWorld,
     MediumSpec,
@@ -139,9 +143,9 @@ export interface StudyWorldInput {
     emitters: EmitterSpec[];
     /**
      * Up to six plane() and slice() sensors (at most four slices), at most
-     * one farField() and at most one camera(), and a bodyHeat() for any body,
-     * eight sensors in all, with distinct ids. A camera takes the room of two
-     * slices.
+     * one farField() and at most one camera(), and a bodyHeat() and a
+     * bodyGlow() for any body, eight sensors in all, with distinct ids. A
+     * camera takes the room of two slices, and glow sensors together that of one.
      */
     sensors: SensorSpec[];
     /** The medium filling the world outside the bodies, from medium() (haze); omit for clear air. */
@@ -934,6 +938,102 @@ function splitPower(input: PowerInput, parts: number): PowerInput {
     return input;
 }
 
+/** The bulb's metal, a dull reflector. */
+const BULB_BASE_REFLECTANCE = 0.5;
+
+/**
+ * A filament bulb: a glowing wire across the middle of a glass globe, on two
+ * support wires, with a screw base. Spread its parts into the world:
+ * `bodies: [...lamp.bodies, shade]`, `emitters: lamp.emitters`.
+ *
+ * - `center` is the filament's middle (the globe's too) and `base` where the
+ *   screw base points: 'down' (a table lamp) or 'up' (a pendant).
+ * - `envelope` is the globe's material: clear glass by default, which
+ *   refracts; a thinSheet() for a frosted or opal bulb; null for no globe.
+ * - The filament is one straight wire. A real one is coiled, and a coil
+ *   glows much as a solid rod of its outline does: 24 × 0.5 mm has the
+ *   surface tungsten needs to radiate 36 W at 2700 K. For another power,
+ *   change its size in proportion or its luminance will be off.
+ */
+export function bulb(options: {
+    id?: string;
+    center?: Vec3;
+    base?: 'up' | 'down';
+    diameterMm?: number;
+    envelope?: SurfaceMaterial | null;
+    glassMm?: number;
+    filamentMm?: { length: number; diameter: number };
+    temperatureK?: number;
+    power: PowerInput;
+}): { bodies: BodySpec[]; emitters: EmitterSpec[] } {
+    const id = options.id ?? 'bulb';
+    const center = options.center ?? [0, 0, 0];
+    const radius = (options.diameterMm ?? 60) / 2;
+    const glass = options.glassMm ?? 0.6;
+    const envelope = options.envelope === undefined ? dielectric({ ior: 1.51 }) : options.envelope;
+    const wire = options.filamentMm ?? { length: 24, diameter: 0.5 };
+    requireVec(center, 'bulb center');
+    requireRange(radius, 16, 100, `bulb '${id}' radius (half of diameterMm)`);
+    requireRange(glass, 0.2, 3, `bulb '${id}' glassMm`);
+    requireRange(wire.length, 1, 2 * radius - 8, `bulb '${id}' filamentMm.length`);
+    requireRange(wire.diameter, 0.01, 5, `bulb '${id}' filamentMm.diameter`);
+    // Everything below the globe's middle is drawn at y · side.
+    const side = options.base === 'up' ? -1 : 1;
+    const down = (y: number): number => -side * y;
+    const span = (from: number, to: number, reach: number): GeometryBounds => ({
+        min: [-reach, Math.min(down(from), down(to)), -reach],
+        max: [reach, Math.max(down(from), down(to)), reach],
+    });
+
+    // An E27 base; the neck ends just above it, closed, so no body lies inside the glass.
+    const neckRadius = 12;
+    const neckEnd = radius + 15;
+    const baseLength = 25;
+    const wireRadius = 0.4;
+    const foot = neckEnd - glass - 1.5;
+    const tip = wire.length / 2 + wireRadius + 0.5;
+    const footX = Math.min(5, tip);
+    const lean = Math.atan2(tip - footX, foot);
+    const support = (sign: number): Shape => translate(
+        rotate(capsule({ radius: wireRadius, halfHeight: Math.hypot(tip - footX, foot) / 2 }), { z: (-sign * side * lean * 180) / Math.PI }),
+        [(sign * (tip + footX)) / 2, down(foot / 2), 0],
+    );
+    const base = translate(cylinder({ radius: neckRadius + 1.5, halfHeight: baseLength / 2 }), [0, down(neckEnd + 1 + baseLength / 2), 0]);
+    const place = { translateMm: center };
+    const bodies: BodySpec[] = [shapeBody({
+        id: `${id}-base`,
+        shape: union(base, support(1), support(-1)),
+        boundsMm: span(-2, neckEnd + 2 + baseLength, Math.max(tip + 2, neckRadius + 3)),
+        material: lambert({ reflectance: BULB_BASE_REFLECTANCE }),
+        transform: place,
+    })];
+    if (envelope) {
+        const neck = translate(cylinder({ radius: neckRadius - glass / 2, halfHeight: (neckEnd - glass / 2) / 2 }), [0, down((neckEnd - glass / 2) / 2), 0]);
+        // The middle of the glass; half its thickness lies to each side.
+        const outline = smoothUnion({ blend: 10 }, sphere({ radius: radius - glass / 2 }), neck);
+        const refracts = envelope.kind === 'dielectric';
+        bodies.push(shapeBody({
+            id: `${id}-glass`,
+            shape: refracts ? shell(outline, { thickness: glass / 2 }) : outline,
+            boundsMm: span(-radius - 1, neckEnd + 0.5, radius + 1),
+            ...(refracts ? {} : { shellMm: glass }),
+            material: envelope,
+            transform: place,
+        }));
+    }
+    const half = wire.length / 2;
+    return {
+        bodies,
+        emitters: [filament.straight({
+            from: [center[0] - half, center[1], center[2]],
+            to: [center[0] + half, center[1], center[2]],
+            wireDiameterMm: wire.diameter,
+            temperatureK: options.temperatureK ?? 2700,
+            power: options.power,
+        })],
+    };
+}
+
 /** A small Lambertian sphere: isotropic overall. */
 export function sphereSource(options: { center: Vec3; radiusMm: number; spectrum: SpectrumSpec; power: PowerInput }): EmitterSpec {
     return {
@@ -1083,6 +1183,18 @@ export function bodyHeat(options: { body: string; id?: string; bins?: [number, n
     return { kind: 'heat', id: options.id ?? `${options.body}-heat`, body: options.body, bins: options.bins ?? [24, 24] };
 }
 
+/**
+ * How bright a body's surface looks: the mean luminance (cd/m²) of the light
+ * leaving its outer face diffusely, or its inner one (glowReadout()), around
+ * the vertical axis of its box × up its height, 48 × 48 bins by default.
+ * What a camera sees of the face from one side, all around at once. For
+ * thin sheets, Lambert surfaces and emissive bodies; light going straight
+ * through a wall is what lies behind it, not its glow.
+ */
+export function bodyGlow(options: { body: string; id?: string; side?: 'outside' | 'inside'; bins?: [number, number] }): GlowSensorSpec {
+    return { kind: 'glow', id: options.id ?? `${options.body}-glow`, body: options.body, side: options.side ?? 'outside', bins: options.bins ?? [48, 48] };
+}
+
 // --- Reading results in checks() -----------------------------------------------------
 
 export function planeSensor(world: LightWorld, id: string): PlaneSensorSpec {
@@ -1122,6 +1234,15 @@ export function heatReadout(readout: WorldReadout, body: string): HeatReadout {
     const sensor = readout.sensors.find((candidate): candidate is HeatReadout => candidate.kind === 'heat' && candidate.body === body);
     if (!sensor) {
         throw new Error(`The readout has no heat sensor on body '${body}'.`);
+    }
+    return sensor;
+}
+
+/** What bodyGlow({ body }) measured. */
+export function glowReadout(readout: WorldReadout, body: string): GlowReadout {
+    const sensor = readout.sensors.find((candidate): candidate is GlowReadout => candidate.kind === 'glow' && candidate.body === body);
+    if (!sensor) {
+        throw new Error(`The readout has no glow sensor on body '${body}'.`);
     }
     return sensor;
 }
@@ -1433,8 +1554,14 @@ export function normalizeStudyWorld(input: unknown): LightWorld {
         }
     }
     const sensors = normalizeSensors(world.sensors, bodies);
+    for (const sensor of sensors) {
+        const body = sensor.kind === 'glow' ? bodies.find((candidate) => candidate.id === sensor.body) : null;
+        if (body && !surfaces.some((surface) => surface.body === body.id) && !bodySurfaceMaterials(body.material).some(isDiffuseSurface)) {
+            throw new Error(`bodyGlow(): body '${body.id}' has nothing to glow with: it needs a lambert() or thinSheet() surface that scatters light, or an emissiveBody().`);
+        }
+    }
     if (eventOutputsNeeded({ bodies, sensors, liveView: false }) > MAX_EVENT_OUTPUTS) {
-        throw new Error(`A camera that sees diffuse surfaces through mirrors, glass or clear sheets also needs room for its irradiance grid: with it, a world holds at most ${MAX_SLICES - 3} slices.`);
+        throw new Error(`A camera that sees diffuse surfaces through mirrors, glass or clear sheets also needs room for its irradiance grid: with it, a world holds at most ${MAX_SLICES - 3} slices, or a glow sensor in place of one.`);
     }
     return {
         bodies,
@@ -1817,7 +1944,7 @@ function normalizeSensors(sensors: SensorSpec[] | undefined, bodies: BodySpec[])
         throw new Error(`A world holds at most ${MAX_SENSORS} sensors (got ${sensors.length}).`);
     }
     const ids = new Set<string>();
-    const heated = new Set<string>();
+    const watched = new Set<string>();
     let planes = 0;
     let slices = 0;
     let farFields = 0;
@@ -1845,16 +1972,20 @@ function normalizeSensors(sensors: SensorSpec[] | undefined, bodies: BodySpec[])
             cameras += 1;
             return normalizeCamera(sensor);
         }
-        if (sensor.kind === 'heat') {
+        if (sensor.kind === 'heat' || sensor.kind === 'glow') {
             if (!bodies.some((body) => body.id === sensor.body)) {
-                throw new Error(`bodyHeat(): there is no body '${sensor.body}'.`);
+                throw new Error(`${sensor.kind === 'heat' ? 'bodyHeat' : 'bodyGlow'}(): there is no body '${sensor.body}'.`);
             }
-            if (heated.has(sensor.body)) {
-                throw new Error(`Body '${sensor.body}' has two heat sensors; one is enough.`);
+            const key = `${sensor.kind} ${sensor.body}`;
+            if (watched.has(key)) {
+                throw new Error(`Body '${sensor.body}' has two ${sensor.kind} sensors; it can have one.`);
             }
-            heated.add(sensor.body);
-            requireRange(sensor.bins?.[0], 1, MAX_SENSOR_BINS, `heat sensor '${sensor.id}' bins (around)`);
-            requireRange(sensor.bins?.[1], 1, MAX_SENSOR_BINS, `heat sensor '${sensor.id}' bins (up)`);
+            watched.add(key);
+            if (sensor.kind === 'glow' && sensor.side !== 'outside' && sensor.side !== 'inside') {
+                throw new Error(`bodyGlow(): side must be 'outside' or 'inside', got '${String(sensor.side)}'.`);
+            }
+            requireRange(sensor.bins?.[0], 1, MAX_SENSOR_BINS, `${sensor.kind} sensor '${sensor.id}' bins (around)`);
+            requireRange(sensor.bins?.[1], 1, MAX_SENSOR_BINS, `${sensor.kind} sensor '${sensor.id}' bins (up)`);
             return { ...sensor, bins: [Math.round(sensor.bins[0]), Math.round(sensor.bins[1])] };
         }
         throw new Error(`Unknown sensor kind '${String((sensor as { kind?: unknown }).kind)}'.`);
@@ -1872,7 +2003,7 @@ function normalizeSensors(sensors: SensorSpec[] | undefined, bodies: BodySpec[])
         throw new Error('A world holds at most one camera.');
     }
     if (eventOutputsNeeded({ bodies: [], sensors: normalized, liveView: false }) > MAX_EVENT_OUTPUTS) {
-        throw new Error(`A camera takes the room of two slices: with one, a world holds at most ${MAX_SLICES - 2} slices.`);
+        throw new Error(`A camera takes the room of two slices: with one, a world holds at most ${MAX_SLICES - 2} slices, or a glow sensor in place of one. Without a camera, glow sensors take the room of one slice.`);
     }
     return normalized;
 }

@@ -74,7 +74,9 @@ export function runFigures(source: FigureSource): RecordFigure[] {
             ? []
             : sensor.kind === 'heat'
                 ? [{ label: `Absorbed by ${sensor.body}`, value: sensor.watts, sigma: sensor.wattsSigma, unit: 'W' }]
-                : [{ label: `Flux on ${sensor.id}`, value: sensor.lumens, sigma: sensor.lumensSigma, unit: 'lm' }]),
+                : sensor.kind === 'glow'
+                    ? [{ label: `Glow of ${sensor.body}`, value: sensor.meanLuminance, sigma: sensor.meanLuminanceSigma, unit: 'cd/m²' }]
+                    : [{ label: `Flux on ${sensor.id}`, value: sensor.lumens, sigma: sensor.lumensSigma, unit: 'lm' }]),
         ...readout.events.map((share) => ({
             label: `Share: ${share.label}`,
             value: share.fraction * 100,

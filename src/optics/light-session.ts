@@ -877,7 +877,7 @@ export class LightSession {
         this.resetAccumulation();
     }
 
-    /** The selected plane's or heat sensor's false-colour map as RGBA8 pixels, row-major with v rows of u bins. */
+    /** The selected plane's or body sensor's false-colour map as RGBA8 pixels, row-major with v rows of u bins. */
     public mapPixels(): { pixels: Uint8ClampedArray; width: number; height: number } | null {
         const map = sensorMap(this.selectedReadout());
         return this.pixels && map ? { pixels: this.pixels, width: map.binsU, height: map.binsV } : null;
@@ -894,8 +894,8 @@ export class LightSession {
 
     /**
      * The selected sensor as CSV with a reproducibility header (OPTICS-PLAN.md
-     * section 4.12): a plane's bins in lx, the far field's in cd, or a
-     * camera's pixels in cd/m² with their CIE XYZ.
+     * section 4.12): a plane's bins in lx, the far field's in cd, a body's
+     * heat in W/m² or glow in cd/m², or a camera's pixels in cd/m² with their CIE XYZ.
      */
     public exportCsv(): { name: string; csv: string } | null {
         const world = this.world;
@@ -954,8 +954,9 @@ export class LightSession {
                     ].join(','));
                 }
             }
-        } else if (readout.kind === 'heat') {
-            lines.push('from_deg,to_deg,height_from,height_to,absorbed_w_m2,relative_error');
+        } else if (readout.kind === 'heat' || readout.kind === 'glow') {
+            const values = readout.kind === 'heat' ? readout.wattsPerM2 : readout.luminance;
+            lines.push(`from_deg,to_deg,height_from,height_to,${readout.kind === 'heat' ? 'absorbed_w_m2' : 'luminance_cd_m2'},relative_error`);
             for (let row = 0; row < readout.binsV; row++) {
                 for (let column = 0; column < readout.binsU; column++) {
                     const bin = row * readout.binsU + column;
@@ -964,7 +965,7 @@ export class LightSession {
                         formatNumber(((column + 1) * 360) / readout.binsU),
                         (row / readout.binsV).toFixed(4),
                         ((row + 1) / readout.binsV).toFixed(4),
-                        readout.wattsPerM2[bin].toPrecision(6),
+                        values[bin].toPrecision(6),
                         formatError(readout.relativeError[bin]),
                     ].join(','));
                 }
@@ -1090,16 +1091,17 @@ export class LightSession {
         // A failed compile is retried with whatever source comes next.
         this.compileError = null;
         const localBounds = this.bodies.some((body) => body.lipschitz >= LOCAL_BOUNDS_FROM);
+        const glow = world.sensors.some((sensor) => sensor.kind === 'glow');
         this.tracer.requestTraceProgram(
-            traceProgramKey(programs, this.tracer.eventOutputs, localBounds),
-            composeTraceFragmentSource(programs, this.tracer.eventOutputs, localBounds),
+            traceProgramKey(programs, this.tracer.eventOutputs, localBounds, glow),
+            composeTraceFragmentSource(programs, this.tracer.eventOutputs, localBounds, glow),
             localBounds,
         );
 
         try {
             const needed = eventOutputsNeeded(world);
             if (needed > this.tracer.eventOutputs) {
-                throw new Error(`This world's slices and camera need ${needed} event outputs per trace pass; this GPU offers ${this.tracer.eventOutputs} (each slice takes one, a camera two, its irradiance grid one, and one is always kept).`);
+                throw new Error(`This world's sensors need ${needed} event outputs per trace pass; this GPU offers ${this.tracer.eventOutputs} (each slice takes one, a camera two, its irradiance grid one, glow sensors one, and one is always kept).`);
             }
             this.tracer.setAtlasLayout(layoutAtlas(world.sensors));
         } catch (error) {
@@ -1478,7 +1480,7 @@ export class LightSession {
         if (!world || !accumulator || !emission) {
             return;
         }
-        const readout = readWorld(accumulator, world, emission, this.tracer?.heatAreas ?? new Map());
+        const readout = readWorld(accumulator, world, emission, this.tracer?.surfaceAreas ?? new Map());
         const studied = this.studyReadout(readout);
         this.publish({
             readout,
@@ -1659,7 +1661,7 @@ export class LightSession {
         const wasStudy = sameView(this.tracedCamera, this.studyCamera);
         const slot = accumulator.layout.slots[index];
         if (wasStudy && this.emission && accumulator.cameraPhotons > 0) {
-            const seen = readWorld(accumulator, world, this.emission, this.tracer?.heatAreas ?? new Map()).sensors[index];
+            const seen = readWorld(accumulator, world, this.emission, this.tracer?.surfaceAreas ?? new Map()).sensors[index];
             this.studyCameraReadout = seen.kind === 'camera' ? binCamera(seen, this.pictureScale) : null;
         }
         const taken = accumulator.takeCamera(slot);

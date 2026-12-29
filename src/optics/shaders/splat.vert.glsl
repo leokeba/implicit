@@ -35,7 +35,7 @@ const int OPT_SENSOR_STRIDE = 16;
 const int OPT_LAST_TERMINAL = 6;
 const int OPT_EVENT_GRID = 9;
 const int OPT_IRR_COUNTERS = 64;
-const int OPT_COUNTER_KINDS = 9;
+const int OPT_COUNTER_KINDS = 9;   // grid and glow events come after the counted ones
 
 void optHidePoint() {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0); // clipped away
