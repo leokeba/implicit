@@ -33,9 +33,9 @@
  * and both are a GPU point query away.
  */
 
-import { clamp } from './math';
+import { clamp, dedupeLoop, signedLoopArea } from './math';
 import { getModelHeightMm, heightMmToSdfY, MAX_BOTTOM_LAYERS, type VaseSlicerSettings } from './config';
-import { contourPerimeter, dedupeClosedContour, signedContourArea } from './contours';
+import { contourPerimeter } from './contours';
 import { resampleClosedContour, smoothClosedContourTaubin } from './contour-postprocess';
 import type { GpuFieldSampler } from './field-sampler-gpu';
 import type { SliceContourLayer, SlicePoint } from './types';
@@ -180,7 +180,7 @@ export function marchSurfaceContours(
     // Winding, watched so a front that runs past a pole and turns itself
     // inside out is caught. Perimeter alone cannot say: a vase with a neck
     // narrows and widens again, and marching should follow it.
-    let seedArea = signedContourArea(contour);
+    let seedArea = signedLoopArea(contour, 'z');
     const convergedPerimeter = 2 * Math.PI * options.beadWidth * options.maxBeadAdvance;
     // Planar slicing stops at the slice window or the printer's height,
     // whichever is lower; a march has to be told the same, or a model that
@@ -265,7 +265,7 @@ export function marchSurfaceContours(
         // centre instead of inside the threshold - so it closed rather than
         // failed, and saying so would be a warning about a print that came
         // out right. Wider than that and the front really did run away.
-        if (signedContourArea(next) * seedArea <= 0) {
+        if (signedLoopArea(next, 'z') * seedArea <= 0) {
             if (perimeter > convergedPerimeter * 3) {
                 stopReason = 'the front turned itself inside out, which means it had already closed';
             }
@@ -278,7 +278,7 @@ export function marchSurfaceContours(
             extendUnsupportedBands(unsupportedBands, index + 1, contour.length, stepped.unsupported);
         }
 
-        seedArea = signedContourArea(next);
+        seedArea = signedLoopArea(next, 'z');
         contour = next;
     }
 
@@ -389,7 +389,7 @@ function pushLayer(layers: SliceContourLayer[], contour: SlicePoint[], settings:
 }
 
 function prepareContour(contour: SlicePoint[], options: SurfaceMarchOptions): SlicePoint[] {
-    const deduped = dedupeClosedContour(contour);
+    const deduped = dedupeLoop(contour, 'z');
     if (deduped.length < 3) {
         return deduped;
     }

@@ -17,6 +17,9 @@ export interface VaseSlicerSettings {
     printerModelName: string;
     filamentProfileId: string;
     filamentProfileName: string;
+    /** Material name (e.g. `PLA`), for the G-code header. */
+    filamentType: string;
+    filamentDensityGramsPerCm3: number;
     minY: number;
     maxY: number;
     modelScale: number;
@@ -115,6 +118,8 @@ export function getDefaultVaseSettings(): VaseSlicerSettings {
         printerModelName: 'Generic 220 x 220',
         filamentProfileId: 'pla-generic',
         filamentProfileName: 'Generic PLA',
+        filamentType: 'PLA',
+        filamentDensityGramsPerCm3: 1.24,
         minY: -1,
         maxY: 1,
         modelScale: 50,

@@ -79,6 +79,8 @@ export function applyFilamentProfile(
         ...settings,
         filamentProfileId: profile.id,
         filamentProfileName: profile.name,
+        filamentType: profile.bambuType || profile.name,
+        filamentDensityGramsPerCm3: profile.densityGramsPerCm3,
         filamentDiameter: profile.filamentDiameter,
         nozzleTempC: profile.nozzleTempC,
         bedTempC: profile.bedTempC,

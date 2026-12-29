@@ -2,224 +2,92 @@ import { clamp } from './math';
 import type { VaseSlicerSettings } from './config';
 import type { VaseToolpath } from './types';
 
-export function buildOrcaMetadataHeader(
-    toolpath: VaseToolpath,
-    settings: VaseSlicerSettings,
-    filamentMeta: { type: string; densityGcm3: number; costPerKg: number }
-): string[] {
+/**
+ * The header and config blocks of an OrcaSlicer file, which printers and
+ * their web interfaces read a job's time, layers, material and temperatures
+ * from. Every line states something this print is made with; a setting this
+ * slicer does not have is left out rather than given Orca's default.
+ */
+export function buildOrcaMetadataHeader(toolpath: VaseToolpath, settings: VaseSlicerSettings): string[] {
     const generatedAt = formatLocalTimestamp(new Date());
+    const estimated = estimatePrintTimeSeconds(toolpath);
+    const estimatedPrintText = formatDuration(estimated.total);
     const bedWidth = Math.round(settings.bedWidthMm);
     const bedDepth = Math.round(settings.bedDepthMm);
-    const maxHeight = Math.round(settings.maxPrintHeightMm);
-    const estimatedPrintSeconds = estimatePrintTimeSeconds(toolpath);
-    const estimatedPrintText = formatDuration(estimatedPrintSeconds);
-    const startGcodeCfg = escapeConfigValue(settings.startGcode);
-    const endGcodeCfg = escapeConfigValue(settings.endGcode);
-    const travelSpeedMmPerSec = Math.round(settings.travelSpeedMmPerSec);
-    const printSpeedMmPerSec = Math.round(settings.printSpeedMmPerSec);
-    const firstLayerPrintSpeedMmPerSec = Math.round(settings.firstLayerPrintSpeedMmPerSec);
-    const brimWidthMm = Math.max(0, settings.brimWidthMm);
-    const brimGapMm = Math.max(0, settings.brimGapMm);
-    const brimType = brimWidthMm > 0 ? 'auto_brim' : 'no_brim';
+    const nozzleTemp = settings.nozzleTempC.toFixed(0);
+    const bedTemp = settings.bedTempC.toFixed(0);
+    const fan = settings.fanPercent.toFixed(0);
+    const lineWidth = settings.lineWidth.toFixed(2);
+    const firstLayerLineWidth = settings.firstLayerLineWidth.toFixed(2);
+    const layerHeight = settings.layerHeight.toFixed(2);
+
+    const config: Array<[string, string]> = [
+        ['printer_model', settings.printerModelName],
+        ['printer_settings_id', `${settings.printerModelName} ${formatCompactGcodeNumber(settings.nozzleDiameter)} nozzle`],
+        ['print_settings_id', 'Implicit Vase Mode'],
+        ['printable_area', `0x0,${bedWidth}x0,${bedWidth}x${bedDepth},0x${bedDepth}`],
+        ['printable_height', String(Math.round(settings.maxPrintHeightMm))],
+        ['nozzle_diameter', settings.nozzleDiameter.toFixed(2)],
+        ['machine_start_gcode', escapeConfigValue(settings.startGcode)],
+        ['machine_end_gcode', escapeConfigValue(settings.endGcode)],
+        ['use_relative_e_distances', '1'],
+        ['filament_settings_id', settings.filamentProfileName],
+        ['filament_type', settings.filamentType],
+        ['filament_diameter', settings.filamentDiameter.toFixed(2)],
+        ['filament_density', settings.filamentDensityGramsPerCm3.toFixed(2)],
+        ['filament_flow_ratio', formatCompactGcodeNumber(settings.flowRate)],
+        ['nozzle_temperature', nozzleTemp],
+        ['nozzle_temperature_initial_layer', nozzleTemp],
+        ['first_layer_temperature', nozzleTemp],
+        ['bed_temperature', bedTemp],
+        ['first_layer_bed_temperature', bedTemp],
+        ['hot_plate_temp', bedTemp],
+        ['hot_plate_temp_initial_layer', bedTemp],
+        ['fan_min_speed', fan],
+        ['fan_max_speed', fan],
+        ['close_fan_the_first_x_layers', '1'],
+        ['slow_down_layer_time', formatCompactGcodeNumber(settings.minLayerTimeSec)],
+        ['retraction_length', formatCompactGcodeNumber(settings.retractMm)],
+        ['retraction_speed', formatCompactGcodeNumber(settings.retractSpeedMmPerSec)],
+        ['layer_height', layerHeight],
+        ['initial_layer_print_height', layerHeight],
+        ['line_width', lineWidth],
+        ['outer_wall_line_width', lineWidth],
+        ['initial_layer_line_width', firstLayerLineWidth],
+        ['first_layer_line_width', firstLayerLineWidth],
+        ['print_speed', String(Math.round(settings.printSpeedMmPerSec))],
+        ['outer_wall_speed', String(Math.round(settings.printSpeedMmPerSec))],
+        ['initial_layer_speed', String(Math.round(settings.firstLayerPrintSpeedMmPerSec))],
+        ['travel_speed', String(Math.round(settings.travelSpeedMmPerSec))],
+        ['spiral_mode', '1'],
+        ['wall_loops', '1'],
+        ['top_shell_layers', '0'],
+        ['bottom_shell_layers', String(settings.bottomLayers)],
+        ['sparse_infill_density', '0%'],
+        ['enable_support', '0'],
+        ['brim_type', settings.brimWidthMm > 0 ? 'outer_only' : 'no_brim'],
+        ['brim_width', settings.brimWidthMm.toFixed(2)],
+        ['brim_object_gap', settings.brimGapMm.toFixed(2)],
+    ];
 
     return [
         '; HEADER_BLOCK_START',
         `; generated by OrcaSlicer 2.3.1 on ${generatedAt}`,
         `; model printing time: ${estimatedPrintText}; total estimated time: ${estimatedPrintText}`,
-        `; estimated first layer printing time (normal mode) = ${Math.max(1, Math.round(estimatedPrintSeconds * 0.08))}s`,
+        `; estimated first layer printing time (normal mode) = ${Math.max(1, Math.round(estimated.firstLayer))}s`,
         `; total layer number: ${toolpath.layerCount}`,
         '; model label id: 195',
-        `; filament_density: ${filamentMeta.densityGcm3.toFixed(2)}`,
+        `; filament_density: ${settings.filamentDensityGramsPerCm3.toFixed(2)}`,
         `; filament_diameter: ${settings.filamentDiameter.toFixed(2)}`,
         `; max_z_height: ${toolpath.estimatedHeight.toFixed(2)}`,
         '; HEADER_BLOCK_END',
         '',
         '; CONFIG_BLOCK_START',
-        '; accel_to_decel_enable = 1',
-        '; accel_to_decel_factor = 50%',
-        '; activate_air_filtration = 0',
-        '; activate_chamber_temp_control = 0',
-        '; adaptive_bed_mesh_margin = 0',
-        '; adaptive_pressure_advance = 0',
-        '; adaptive_pressure_advance_bridges = 0',
-        '; adaptive_pressure_advance_overhangs = 0',
-        '; additional_cooling_fan_speed = 70',
-        '; align_infill_direction_to_model = 0',
-        '; auxiliary_fan = 1',
-        '; bbl_use_printhost = 0',
-        '; bed_mesh_max = 99999,99999',
-        '; bed_mesh_min = -99999,-99999',
-        '; bed_mesh_probe_distance = 50,50',
-        `; brim_type = ${brimType}`,
-        `; brim_width = ${brimWidthMm.toFixed(2)}`,
-        `; brim_object_gap = ${brimGapMm.toFixed(2)}`,
-        '; close_fan_the_first_x_layers = 1',
-        '; complete_print_exhaust_fan_speed = 70',
-        '; curr_bed_type = High Temp Plate',
-        '; default_acceleration = 10000',
-        '; default_jerk = 0',
-        '; detect_overhang_wall = 1',
-        '; disable_m73 = 0',
-        '; dont_slow_down_outer_wall = 0',
-        '; draft_shield = disabled',
-        '; during_print_exhaust_fan_speed = 70',
-        '; elefant_foot_compensation = 0.15',
-        '; emit_machine_limits_to_gcode = 1',
-        '; enable_arc_fitting = 1',
-        '; enable_overhang_speed = 1',
-        '; fan_max_speed = 100',
-        '; fan_min_speed = 100',
-        '; fan_speedup_overhangs = 1',
-        '; filament_colour = #26A69A',
-        `; filament_cost = ${filamentMeta.costPerKg.toFixed(0)}`,
-        '; travel_acceleration = 10000',
-        '; first_layer_acceleration = 500',
-        '; bridge_acceleration = 50%',
-        '; gcode_comments = 0',
-        '; gcode_label_objects = 1',
-        '; gcode_flavor = marlin',
-        '; has_scarf_joint_seam = 0',
-        '; host_type = octoprint',
-        '; hot_plate_temp = 55',
-        '; hot_plate_temp_initial_layer = 55',
-        '; infill_direction = 45',
-        '; infill_wall_overlap = 15%',
-        '; initial_layer_infill_speed = 105',
-        `; initial_layer_line_width = ${settings.firstLayerLineWidth.toFixed(2)}`,
-        '; initial_layer_print_height = 0.2',
-        '; initial_layer_travel_speed = 100%',
-        '; inner_wall_acceleration = 10000',
-        '; inner_wall_line_width = 0.45',
-        '; inner_wall_speed = 300',
-        '; layer_change_gcode = ',
-        '; long_retractions_when_cut = 0',
-        '; printer_vendor = Bambu Lab',
-        '; printer_model = Bambu Lab P1S',
-        '; printer_settings_id = Bambu Lab P1S 0.4 nozzle',
-        '; print_settings_id = Implicit Vase Mode',
-        `; filament_settings_id = ${settings.filamentProfileName}`,
-        '; printer_structure = corexy',
-        '; printer_technology = FFF',
-        '; printer_variant = 0.4',
-        '; machine_max_speed_x = 500,200',
-        '; machine_max_speed_y = 500,200',
-        '; machine_max_speed_z = 20,20',
-        '; machine_max_speed_e = 30,30',
-        '; machine_max_acceleration_x = 20000,20000',
-        '; machine_max_acceleration_y = 20000,20000',
-        '; machine_max_acceleration_z = 500,200',
-        '; machine_max_acceleration_e = 5000,5000',
-        '; machine_max_jerk_x = 9,9',
-        '; machine_max_jerk_y = 9,9',
-        '; machine_max_jerk_z = 3,3',
-        '; machine_max_jerk_e = 2.5,2.5',
-        '; machine_load_filament_time = 29',
-        '; machine_max_acceleration_extruding = 20000,20000',
-        '; machine_max_acceleration_retracting = 5000,5000',
-        '; machine_max_acceleration_travel = 9000,9000',
-        '; machine_pause_gcode = M400 U1',
-        `; machine_start_gcode = ${startGcodeCfg}`,
-        `; machine_end_gcode = ${endGcodeCfg}`,
-        '; machine_tool_change_time = 0',
-        '; machine_unload_filament_time = 28',
-        '; max_layer_height = 0.28',
-        '; min_layer_height = 0.08',
-        '; min_bead_width = 85%',
-        '; nozzle_height = 4.2',
-        `; nozzle_diameter = ${settings.nozzleDiameter.toFixed(2)}`,
-        `; filament_diameter = ${settings.filamentDiameter.toFixed(2)}`,
-        '; filament_density = 1.24',
-        `; filament_type = ${filamentMeta.type}`,
-        '; filament_vendor = Generic',
-        '; filament_flow_ratio = 1',
-        '; filament_max_volumetric_speed = 12',
-        '; filament_start_gcode = ',
-        '; filament_end_gcode = ',
-        '; nozzle_temperature_range_high = 240',
-        '; nozzle_temperature_range_low = 190',
-        '; print_flow_ratio = 1',
-        `; nozzle_temperature = ${settings.nozzleTempC.toFixed(0)}`,
-        `; nozzle_temperature_initial_layer = ${settings.nozzleTempC.toFixed(0)}`,
-        `; first_layer_temperature = ${settings.nozzleTempC.toFixed(0)}`,
-        `; bed_temperature = ${settings.bedTempC.toFixed(0)}`,
-        `; first_layer_bed_temperature = ${settings.bedTempC.toFixed(0)}`,
-        `; layer_height = ${settings.layerHeight.toFixed(2)}`,
-        `; line_width = ${settings.lineWidth.toFixed(2)}`,
-        `; first_layer_line_width = ${settings.firstLayerLineWidth.toFixed(2)}`,
-        `; first_layer_bed_temperature = ${settings.bedTempC.toFixed(0)}`,
-        '; overhang_fan_speed = 100',
-        '; overhang_fan_threshold = 50%',
-        '; outer_wall_acceleration = 5000',
-        '; outer_wall_line_width = 0.42',
-        '; outer_wall_speed = 200',
-        '; pressure_advance = 0.02',
-        '; print_compatible_printers = "Bambu Lab P1S 0.4 nozzle"',
-        '; print_order = default',
-        '; print_sequence = by layer',
-        '; printable_height = 250',
-        '; pressure_advance = 0.02',
-        '; reduce_crossing_wall = 0',
-        '; retract_length_toolchange = 2',
-        '; retraction_length = 0.8',
-        '; retraction_speed = 30',
-        '; seam_position = aligned',
-        '; silent_mode = 0',
-        '; single_extruder_multi_material = 1',
-        '; skirt_loops = 0',
-        '; skirt_distance = 2',
-        '; slicing_mode = regular',
-        '; slow_down_for_layer_cooling = 1',
-        '; slow_down_layer_time = 8',
-        '; wall_loops = 1',
-        '; top_shell_layers = 0',
-        '; bottom_shell_layers = 3',
-        '; sparse_infill_density = 0%',
-        '; sparse_infill_pattern = crosshatch',
-        '; sparse_infill_line_width = 0.45',
-        '; sparse_infill_speed = 270',
-        '; support_type = normal(auto)',
-        '; enable_support = 0',
-        '; support_threshold_angle = 30',
-        '; support_top_z_distance = 0.2',
-        '; support_bottom_z_distance = 0.2',
-        '; support_object_xy_distance = 0.35',
-        '; textured_cool_plate_temp = 40',
-        '; textured_cool_plate_temp_initial_layer = 40',
-        '; textured_plate_temp = 55',
-        '; textured_plate_temp_initial_layer = 55',
-        '; timelapse_type = 0',
-        '; top_surface_pattern = monotonicline',
-        '; travel_jerk = 12',
-        '; travel_speed_z = 0',
-        '; wall_direction = auto',
-        '; wall_generator = classic',
-        '; wall_sequence = inner wall/outer wall',
-        '; wipe = 1',
-        '; wipe_distance = 1',
-        '; z_hop = 0.4',
-        '; z_hop_types = Auto Lift',
-        '; z_offset = 0',
-        `; printable_area = 0x0,${bedWidth}x0,${bedWidth}x${bedDepth},0x${bedDepth}`,
-        `; printable_height = ${maxHeight}`,
-        '; spiral_mode = 1',
-        '; spiral_mode_smooth = 0',
-        '; spiral_mode_max_xy_smoothing = 200%',
-        `; print_speed = ${printSpeedMmPerSec}`,
-        `; outer_wall_speed = ${printSpeedMmPerSec}`,
-        `; travel_speed = ${travelSpeedMmPerSec}`,
-        `; initial_layer_speed = ${firstLayerPrintSpeedMmPerSec}`,
-        '; use_relative_e_distances = 1',
-        '; wipe = 1',
-        '; timelapse_type = 0',
-        '; start_end_points = 30x-3,54x245',
+        ...config.map(([key, value]) => `; ${key} = ${value}`),
         '; CONFIG_BLOCK_END',
         '',
-        `; external perimeters extrusion width = ${settings.lineWidth.toFixed(2)}mm`,
-        '; perimeters extrusion width = 0.45mm',
-        '; infill extrusion width = 0.45mm',
-        '; solid infill extrusion width = 0.42mm',
-        '; top infill extrusion width = 0.42mm',
-        `; first layer extrusion width = ${settings.firstLayerLineWidth.toFixed(2)}mm`,
+        `; external perimeters extrusion width = ${lineWidth}mm`,
+        `; first layer extrusion width = ${firstLayerLineWidth}mm`,
         '',
         '; EXECUTABLE_BLOCK_START',
     ];
@@ -257,48 +125,27 @@ export function buildExcludeObjectDefineLine(toolpath: VaseToolpath, settings: V
     return `EXCLUDE_OBJECT_DEFINE NAME=implicit_vase_id_0_copy_0 CENTER=${formatCompactGcodeNumber(centerX)},${formatCompactGcodeNumber(centerY)} POLYGON=[[${formatCompactGcodeNumber(x0)},${formatCompactGcodeNumber(y0)}],[${formatCompactGcodeNumber(x1)},${formatCompactGcodeNumber(y0)}],[${formatCompactGcodeNumber(x1)},${formatCompactGcodeNumber(y1)}],[${formatCompactGcodeNumber(x0)},${formatCompactGcodeNumber(y1)}]]`;
 }
 
-export function inferFilamentMetadata(settings: VaseSlicerSettings): { type: string; densityGcm3: number; costPerKg: number } {
-    const probe = `${settings.filamentProfileId} ${settings.filamentProfileName}`.toUpperCase();
-    if (probe.includes('PETG')) {
-        return { type: 'PETG', densityGcm3: 1.27, costPerKg: 24 };
-    }
-    if (probe.includes('ABS')) {
-        return { type: 'ABS', densityGcm3: 1.04, costPerKg: 22 };
-    }
-    if (probe.includes('ASA')) {
-        return { type: 'ASA', densityGcm3: 1.07, costPerKg: 28 };
-    }
-    if (probe.includes('TPU')) {
-        return { type: 'TPU', densityGcm3: 1.21, costPerKg: 35 };
-    }
-    if (probe.includes('PA') || probe.includes('NYLON')) {
-        return { type: 'PA', densityGcm3: 1.14, costPerKg: 40 };
-    }
-
-    return { type: 'PLA', densityGcm3: 1.24, costPerKg: 20 };
-}
-
 function formatCompactGcodeNumber(value: number): string {
     const rounded = Math.round(value * 1000) / 1000;
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(3).replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1');
 }
 
-function estimatePrintTimeSeconds(toolpath: VaseToolpath): number {
-    if (toolpath.points.length < 2) {
-        return 0;
-    }
-
-    let seconds = 0;
-    for (let i = 1; i < toolpath.points.length; i++) {
-        const a = toolpath.points[i - 1];
-        const b = toolpath.points[i];
+/** Path length over speed plus dwells, without acceleration; the brim and bottom fill are not in the toolpath. */
+function estimatePrintTimeSeconds(toolpath: VaseToolpath): { total: number; firstLayer: number } {
+    const { points } = toolpath;
+    let total = 0;
+    let firstLayer = 0;
+    for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1];
+        const b = points[i];
         const distance = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
-        const speed = Math.max(1e-6, b.speedMmPerSec);
-        seconds += distance / speed;
-        seconds += (b.dwellAfterMs ?? 0) / 1000;
+        const seconds = distance / Math.max(1e-6, b.speedMmPerSec) + (b.dwellAfterMs ?? 0) / 1000;
+        total += seconds;
+        if (b.layer === points[0].layer) {
+            firstLayer += seconds;
+        }
     }
-
-    return Math.max(0, Math.round(seconds));
+    return { total, firstLayer };
 }
 
 function formatDuration(totalSeconds: number): string {

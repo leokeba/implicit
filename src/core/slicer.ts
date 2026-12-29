@@ -9,7 +9,7 @@ import {
 } from './shader-pipeline';
 import { applyToolpathPipeline } from './toolpath-postprocess';
 import type { ResolvedPipelineStep } from './postprocess-registry';
-import { clamp, clampInt, yieldToMainThread } from './slicer/math';
+import { clamp, clampInt, signedLoopArea, yieldToMainThread } from './slicer/math';
 import {
     getDefaultVaseSettings,
     getSliceSampleY,
@@ -39,7 +39,6 @@ import { GpuFieldSampler } from './slicer/field-sampler-gpu';
 import { prepareSliceJob, type SliceBatchPlan, type SliceJob } from './slicer/job-planner';
 import {
     contourPerimeter,
-    signedContourArea,
     buildContourFailureMessage,
     buildSliceDebugSnapshot,
     createSliceLayerWarningStats,
@@ -776,7 +775,7 @@ function describeSolidBaseOverhang(layers: SliceContourLayer[], settings: VaseSl
     let topMm = 0;
     let worstMm = 0;
     for (let index = 1; index < layers.length; index++) {
-        const growth = Math.abs(signedContourArea(layers[index].contour)) - Math.abs(signedContourArea(layers[index - 1].contour));
+        const growth = Math.abs(signedLoopArea(layers[index].contour, 'z')) - Math.abs(signedLoopArea(layers[index - 1].contour, 'z'));
         const reachMm = (growth / contourPerimeter(layers[index].contour)) * settings.modelScale;
         if (reachMm > settings.lineWidth) {
             topMm = sdfYToHeightMm(layers[index].sampleY, settings);

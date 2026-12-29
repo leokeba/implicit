@@ -74,3 +74,38 @@ export async function yieldToMainThread(): Promise<void> {
         setTimeout(() => resolve(), 0);
     });
 }
+
+/** Two consecutive points of a loop closer than this are one point (SDF units or mm; far below any bead). */
+export const COINCIDENT_POINT_DISTANCE = 1e-6;
+
+/** Signed shoelace area of a closed loop in the plane of x and `v`. */
+export function signedLoopArea<V extends 'y' | 'z'>(points: ReadonlyArray<Record<'x' | V, number>>, v: V): number {
+    let area = 0;
+    for (let i = 0; i < points.length; i++) {
+        const a = points[i];
+        const b = points[(i + 1) % points.length];
+        area += (a.x * b[v]) - (b.x * a[v]);
+    }
+    return area * 0.5;
+}
+
+/** The points without repeats of the one before, in the plane of x and `v`. */
+export function dedupePath<V extends 'y' | 'z', P extends Record<'x' | V, number>>(points: readonly P[], v: V): P[] {
+    const out: P[] = [];
+    for (const point of points) {
+        const previous = out[out.length - 1];
+        if (!previous || Math.hypot(point.x - previous.x, point[v] - previous[v]) > COINCIDENT_POINT_DISTANCE) {
+            out.push(point);
+        }
+    }
+    return out;
+}
+
+/** dedupePath for a closed loop: its last point does not repeat the first either. */
+export function dedupeLoop<V extends 'y' | 'z', P extends Record<'x' | V, number>>(points: readonly P[], v: V): P[] {
+    const out = dedupePath(points, v);
+    while (out.length > 1 && Math.hypot(out[0].x - out[out.length - 1].x, out[0][v] - out[out.length - 1][v]) <= COINCIDENT_POINT_DISTANCE) {
+        out.pop();
+    }
+    return out;
+}

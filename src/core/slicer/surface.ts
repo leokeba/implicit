@@ -1,4 +1,4 @@
-import { clamp, lerp } from './math';
+import { clamp, lerp, signedLoopArea } from './math';
 import type { VaseSlicerSettings } from './config';
 import type { SliceContourLayer } from './types';
 
@@ -56,7 +56,7 @@ export function buildToolpathSurface(
     // Winding per layer decides which perpendicular of the tangent points
     // outward. Alignment only shifts contours, so layers normally agree;
     // computing per layer keeps normals right even if one flips.
-    const orientationSigns = contourLayers.map((layer) => (signedAreaXZ(layer.contour) >= 0 ? 1 : -1));
+    const orientationSigns = contourLayers.map((layer) => (signedLoopArea(layer.contour, 'z') >= 0 ? 1 : -1));
 
     const contourPoint = (layerIndex: number, pointIndex: number) => {
         const contour = contourLayers[layerIndex].contour;
@@ -142,14 +142,4 @@ export function buildToolpathSurface(
         maxHeightMm: heights[layerCount - 1],
         at,
     };
-}
-
-function signedAreaXZ(contour: Array<{ x: number; z: number }>): number {
-    let area = 0;
-    for (let index = 0; index < contour.length; index++) {
-        const a = contour[index];
-        const b = contour[(index + 1) % contour.length];
-        area += (a.x * b.z) - (b.x * a.z);
-    }
-    return area * 0.5;
 }

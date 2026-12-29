@@ -1,4 +1,4 @@
-import { clamp, lerp } from './math';
+import { clamp, dedupeLoop, dedupePath, lerp, signedLoopArea } from './math';
 import { sampleYToPrintHeightMm, type VaseSlicerSettings } from './config';
 import type {
     SliceBounds,
@@ -363,14 +363,14 @@ function joinSegmentsIntoContours(segments: SliceSegment[]): { closedContours: S
 
         if (cursorKey === startKey) {
             contour.pop();
-            const cleaned = dedupeClosedContour(contour);
+            const cleaned = dedupeLoop(contour, 'z');
             if (cleaned.length >= 3) {
                 contours.push(cleaned);
             }
             continue;
         }
 
-        const open = dedupeOpenPolyline(contour);
+        const open = dedupePath(contour, 'z');
         if (open.length >= 2) {
             openPolylines.push(open);
         }
@@ -382,45 +382,13 @@ function joinSegmentsIntoContours(segments: SliceSegment[]): { closedContours: S
     };
 }
 
-function dedupeOpenPolyline(points: SlicePoint[]): SlicePoint[] {
-    const cleaned: SlicePoint[] = [];
-    for (const point of points) {
-        const previous = cleaned[cleaned.length - 1];
-        if (!previous || Math.hypot(point.x - previous.x, point.z - previous.z) > 1e-6) {
-            cleaned.push(point);
-        }
-    }
-
-    return cleaned;
-}
-
 function normalizeContour(points: SlicePoint[]): SlicePoint[] {
-    const deduped = dedupeClosedContour(points);
+    const deduped = dedupeLoop(points, 'z');
     if (deduped.length < 3) {
         return deduped;
     }
 
-    return signedContourArea(deduped) < 0 ? deduped.slice().reverse() : deduped;
-}
-
-export function dedupeClosedContour(points: SlicePoint[]): SlicePoint[] {
-    const cleaned: SlicePoint[] = [];
-    for (const point of points) {
-        const previous = cleaned[cleaned.length - 1];
-        if (!previous || Math.hypot(point.x - previous.x, point.z - previous.z) > 1e-6) {
-            cleaned.push(point);
-        }
-    }
-
-    if (cleaned.length > 1) {
-        const first = cleaned[0];
-        const last = cleaned[cleaned.length - 1];
-        if (Math.hypot(first.x - last.x, first.z - last.z) <= 1e-6) {
-            cleaned.pop();
-        }
-    }
-
-    return cleaned;
+    return signedLoopArea(deduped, 'z') < 0 ? deduped.slice().reverse() : deduped;
 }
 
 export function selectPrimaryContour(
@@ -743,7 +711,7 @@ function buildContourCandidate(contour: SlicePoint[]): SliceContourCandidate | n
     }
 
     const perimeter = contourPerimeter(normalized);
-    const area = Math.abs(signedContourArea(normalized));
+    const area = Math.abs(signedLoopArea(normalized, 'z'));
     if (perimeter <= 1e-4 || area <= 1e-8) {
         return null;
     }
@@ -753,16 +721,6 @@ function buildContourCandidate(contour: SlicePoint[]): SliceContourCandidate | n
         area,
         perimeter,
     };
-}
-
-export function signedContourArea(points: SlicePoint[]): number {
-    let area = 0;
-    for (let i = 0; i < points.length; i++) {
-        const current = points[i];
-        const next = points[(i + 1) % points.length];
-        area += (current.x * next.z) - (next.x * current.z);
-    }
-    return area * 0.5;
 }
 
 /** True 3D length: identical to the XZ length for a planar contour. */

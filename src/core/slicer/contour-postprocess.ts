@@ -1,7 +1,7 @@
-import { clampInt, lerp } from './math';
+import { clampInt, dedupeLoop, lerp } from './math';
 import { heightMmToSdfY, type VaseSlicerSettings } from './config';
 import type { SliceContourLayer, SlicePoint } from './types';
-import { contourPerimeter, dedupeClosedContour } from './contours';
+import { contourPerimeter } from './contours';
 
 /**
  * Post-processing of raw extracted contours into printable layers: density
@@ -91,7 +91,7 @@ export function finalizeMarchedContourLayers(
 
     const layers: SliceContourLayer[] = marchedLayers.map((layer) => ({
         sampleY: layer.sampleY,
-        contour: resampleClosedContour(dedupeClosedContour(layer.contour), pointsPerLayer),
+        contour: resampleClosedContour(dedupeLoop(layer.contour, 'z'), pointsPerLayer),
         printHeightMm: layer.printHeightMm,
     }));
 
@@ -114,7 +114,7 @@ export function buildPrintableContour(contour: SlicePoint[], pointsPerLayer: num
 }
 
 export function resampleClosedContour(points: SlicePoint[], count: number): SlicePoint[] {
-    const source = dedupeClosedContour(points);
+    const source = dedupeLoop(points, 'z');
     if (source.length < 3) {
         return source;
     }
@@ -154,7 +154,7 @@ export function resampleClosedContour(points: SlicePoint[], count: number): Slic
 }
 
 export function smoothClosedContourTaubin(points: SlicePoint[], iterations: number): SlicePoint[] {
-    let current = dedupeClosedContour(points);
+    let current = dedupeLoop(points, 'z');
     if (current.length < 4 || iterations <= 0) {
         return current;
     }

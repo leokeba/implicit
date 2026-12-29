@@ -6,7 +6,6 @@ import { buildBottomFillLoopSet, buildBrimLoopSet, collectBottomLayerRings } fro
 import {
     buildExcludeObjectDefineLine,
     buildOrcaMetadataHeader,
-    inferFilamentMetadata,
 } from './gcode-metadata';
 import {
     expandGcodeTemplate,
@@ -30,9 +29,8 @@ export function buildGcode(toolpath: VaseToolpath, settings: VaseSlicerSettings,
     const lines: string[] = [];
     const p0 = toolpath.points[0];
     const configuredFanPwm = percentToPwm(settings.fanPercent);
-    const filamentMeta = inferFilamentMetadata(settings);
 
-    lines.push(...buildOrcaMetadataHeader(toolpath, settings, filamentMeta));
+    lines.push(...buildOrcaMetadataHeader(toolpath, settings));
 
     const excludeObjectDefine = buildExcludeObjectDefineLine(toolpath, settings);
     if (excludeObjectDefine) {
@@ -47,9 +45,8 @@ export function buildGcode(toolpath: VaseToolpath, settings: VaseSlicerSettings,
     lines.push(`; Model scale (mm/SDF-unit): ${settings.modelScale.toFixed(2)}`);
     lines.push(`; Printer: ${settings.printerModelName} (${settings.printerModelId})`);
     lines.push(`; Filament: ${settings.filamentProfileName} (${settings.filamentProfileId})`);
-    lines.push(`; Filament type: ${filamentMeta.type}`);
-    lines.push(`; Filament density (g/cm3): ${filamentMeta.densityGcm3.toFixed(2)}`);
-    lines.push(`; Filament cost (per kg): ${filamentMeta.costPerKg.toFixed(2)}`);
+    lines.push(`; Filament type: ${settings.filamentType}`);
+    lines.push(`; Filament density (g/cm3): ${settings.filamentDensityGramsPerCm3.toFixed(2)}`);
     lines.push(`; Bed size (mm): ${settings.bedWidthMm.toFixed(1)} x ${settings.bedDepthMm.toFixed(1)}`);
     lines.push(`; Max print height (mm): ${settings.maxPrintHeightMm.toFixed(1)}`);
     lines.push(`; Nozzle diameter (mm): ${settings.nozzleDiameter.toFixed(2)}`);

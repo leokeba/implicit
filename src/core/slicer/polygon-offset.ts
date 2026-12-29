@@ -50,6 +50,8 @@
  * by the sum of their radii.
  */
 
+import { dedupeLoop, signedLoopArea } from './math';
+
 export interface Point2 {
     x: number;
     y: number;
@@ -78,11 +80,11 @@ export interface PolygonOffsetOptions {
  * convention (outer loops counter-clockwise), ready for offsetRegion.
  */
 export function offsetOutline(outline: Point2[], distance: number, options: PolygonOffsetOptions = {}): Point2[][] {
-    const source = dedupeClosedLoop(outline);
+    const source = dedupeLoop(outline, 'y');
     if (source.length < 3) {
         return [];
     }
-    const area = signedArea(source);
+    const area = signedLoopArea(source, 'y');
     if (Math.abs(area) < 1e-12) {
         return [];
     }
@@ -91,7 +93,7 @@ export function offsetOutline(outline: Point2[], distance: number, options: Poly
 
 /** Offsets a region given as loops in the region convention (see the module note). */
 export function offsetRegion(region: Point2[][], distance: number, options: PolygonOffsetOptions = {}): Point2[][] {
-    const loops = region.map(dedupeClosedLoop).filter((loop) => loop.length >= 3);
+    const loops = region.map((loop) => dedupeLoop(loop, 'y')).filter((loop) => loop.length >= 3);
     if (loops.length === 0) {
         return [];
     }
@@ -117,7 +119,7 @@ export function offsetRegion(region: Point2[][], distance: number, options: Poly
     const isClear = createClearanceTest(loops, reach * 0.97);
 
     const traced = traceOffsetLoops(curves, isClear)
-        .map((loop) => ({ loop, area: signedArea(loop) }))
+        .map((loop) => ({ loop, area: signedLoopArea(loop, 'y') }))
         .filter(({ loop, area }) => loop.length >= 3 && Math.abs(area) >= Math.max(minArea, 1e-12))
         .sort((a, b) => Math.abs(b.area) - Math.abs(a.area));
 
@@ -128,7 +130,7 @@ export function offsetRegion(region: Point2[][], distance: number, options: Poly
     // as many islands. Anything past that is a loop of overrun material
     // that happened to stay within the validity tolerance - and left in, a
     // spurious hole would grow with every further shrink.
-    const inputIslands = loops.filter((loop) => signedArea(loop) > 0).length;
+    const inputIslands = loops.filter((loop) => signedLoopArea(loop, 'y') > 0).length;
     const inputHoles = loops.length - inputIslands;
     let islandBudget = distance > 0 ? inputIslands : Number.POSITIVE_INFINITY;
     let holeBudget = distance < 0 ? inputHoles : Number.POSITIVE_INFINITY;
@@ -171,16 +173,6 @@ export function decimateClosedLoop(loop: Point2[], minSegment: number): Point2[]
 /** Number of points where a closed loop crosses itself. */
 export function countSelfIntersections(loop: Point2[]): number {
     return loop.length < 4 ? 0 : findCrossings([loop]).length;
-}
-
-export function signedArea(points: Point2[]): number {
-    let area = 0;
-    for (let i = 0; i < points.length; i++) {
-        const a = points[i];
-        const b = points[(i + 1) % points.length];
-        area += (a.x * b.y) - (b.x * a.y);
-    }
-    return area * 0.5;
 }
 
 // ---------------------------------------------------------------------------
@@ -294,7 +286,7 @@ function rawOffset(loop: Point2[], distance: number, arcStep: number): Point2[] 
         }
     }
 
-    return dedupeClosedLoop(out);
+    return dedupeLoop(out, 'y');
 }
 
 function projectionParameter(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
@@ -602,7 +594,7 @@ function traceOffsetLoops(curves: Point2[][], isClear: (x: number, y: number) =>
         // whole loop is what stops a misjudged seed from keeping a loop of
         // overrun material.
         if (closed && clear * 2 > samples) {
-            loops.push(dedupeClosedLoop(loop));
+            loops.push(dedupeLoop(loop, 'y'));
         }
     }
 
@@ -675,18 +667,4 @@ function createClearanceTest(region: Point2[][], threshold: number): (x: number,
         }
         return true;
     };
-}
-
-function dedupeClosedLoop(points: Point2[]): Point2[] {
-    const out: Point2[] = [];
-    for (const point of points) {
-        const previous = out[out.length - 1];
-        if (!previous || Math.hypot(point.x - previous.x, point.y - previous.y) > 1e-6) {
-            out.push(point);
-        }
-    }
-    while (out.length > 1 && Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= 1e-6) {
-        out.pop();
-    }
-    return out;
 }
