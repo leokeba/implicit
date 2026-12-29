@@ -1,7 +1,7 @@
 import { defineScene } from 'implicit/scene';
 import {
-    arc, arcTube, bezierTube, box, capsule, circle, cone, cylinder, elongate, ellipse, extrude, flat, intersect, mirror, offset, plane, polygon, rect, regularPolygon, repeatPolar, revolve, ring,
-    rotate, roundCylinder, roundIntersect, roundSubtract, roundUnion, scale, segment, shell, smoothIntersect, smoothSubtract, smoothUnion, sphere, star, subtract, torus, translate, trapezoid, union,
+    arc, arcTube, bezierTube, box, capsule, circle, cone, cylinder, elongate, ellipse, extrude, flat, intersect, mirror, mirrorAcross, offset, plane, polygon, rect, regularPolygon,
+    repeatGrid, repeatPolar, revolve, ring, rotate, roundCylinder, roundIntersect, roundSubtract, roundUnion, scale, segment, shell, smoothIntersect, smoothSubtract, smoothUnion, sphere, star, subtract, torus, translate, trapezoid, union,
 } from 'implicit/shape';
 
 // Every primitive and operator of implicit/shape, side by side: a
@@ -97,14 +97,21 @@ const handle = translate(rotate(arcTube({ radius: 0.17, thickness: 0.035, angle:
 const spout = bezierTube({ from: [0.1, -1.47, 0], control: [0.35, -1, 0.1], to: [0.6, -1.4, 0], thickness: 0.04 });
 const bowl = translate(intersect(ball, plane({ normal: [0.4, 1, 0.3], offset: 0.03 })), [1.1, -1.38, 0]);
 
-const gallery = union(
+// Lowest: a profile turned part of the way round, a rod mirrored across a slanted plane, and a block of copies.
+const wedge = translate(revolve(profile, { angle: 230 }), [-1.1, -1.85, 0]);
+const chevron = translate(mirrorAcross(segment({ from: [0.02, -0.08, 0], to: [0.25, 0.1, 0], radius: 0.04 }), { normal: [1, 0.4, 0], offset: 0 }), [-0.2, -1.85, 0]);
+const crumb = box({ halfSize: [0.055, 0.055, 0.055], rounding: 0.015 });
+const grid = translate(repeatGrid(crumb, { spacing: [0.19, 0.19, 0.19], count: [3, 2, 2] }), [0.9, -1.85, 0]);
+
+const everything = union(
     primitives, joined, filleted, carved, rounded, shared, softShared, hollow, tilted, grown, twins, crown,
-    roundJoined, roundCarved, roundShared, squashed, swollen, link, sign, plate, goblet, signs, cutouts, egg, rod, handle, spout, bowl,
+    roundJoined, roundCarved, roundShared, squashed, swollen, link, sign, plate, goblet, signs, cutouts, egg, rod, handle, spout, bowl, wedge, chevron, grid,
 );
+const gallery = translate(everything, [0, 0.3, 0]);
 
 export default defineScene({
     title: 'Shape Gallery',
     shape: gallery,
     // The box the viewport draws, around every row.
-    slicer: { minY: -1.6, maxY: 1.55, maxRadius: 1.8 },
+    slicer: { minY: -1.8, maxY: 1.85, maxRadius: 1.8 },
 });

@@ -10,9 +10,10 @@
  * quantity. A quantity that depends on the point (a field of height) has no
  * handle. Handles sit where the step is in the scene: the frame of the first
  * path from the scene's shape down (its `translate`s, `rotate`s and
- * `scale`s) is applied. `mirror` and `repeatPolar` keep the frame, so their
+ * `scale`s) is applied. The mirrors and repeats keep the frame, so their
  * handles sit on the copy the code describes: the positive side, the
- * sector around +x. A `rotate` step gets a ring per angle it sets.
+ * sector around +x, the middle of a row or grid. A `rotate` step gets a
+ * ring per angle it sets.
  *
  * A curve step (`curve.y`) is described for the curve editor: its points,
  * the slots that feed them (for the live preview) and the array to rewrite.
@@ -386,11 +387,14 @@ class HandleContext {
                 }
                 return;
             }
-            case 'plane': {
-                const normal = this.vec3(options(0).normal);
-                if (normal && options(0).offset !== undefined) {
-                    push('height', at('0.offset'), 'offset', options(0).offset, ORIGIN, normalize(normal), null);
+            case 'plane':
+            case 'mirrorAcross': {
+                const index = node.op === 'plane' ? 0 : 1;
+                const normal = this.vec3(options(index).normal);
+                if (normal && options(index).offset !== undefined) {
+                    push('height', at(`${index}.offset`), 'plane offset', options(index).offset, ORIGIN, normalize(normal), null);
                 }
+                children(0);
                 return;
             }
             case 'cone': {
@@ -434,6 +438,7 @@ class HandleContext {
             case 'mirror':
             case 'repeatPolar':
             case 'repeatLinear':
+            case 'repeatGrid':
             case 'union':
             case 'subtract':
             case 'intersect':

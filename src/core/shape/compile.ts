@@ -357,7 +357,8 @@ class ShapeCompiler {
         });
     }
 
-    private ensureFunction(node: ShapeNode): string {
+    /** A shape's own function; `site` says where an unnamed one's numbers are written. */
+    private ensureFunction(node: ShapeNode, site?: Site): string {
         const existing = this.functionNames.get(node);
         if (existing) {
             return existing;
@@ -369,7 +370,7 @@ class ShapeCompiler {
         // A named step's pick index is taken before its children's, so parents read first.
         const self = this.pick && step ? this.pickNodes.push(node) - 1 : null;
         const body = new Body();
-        const value = this.emitInline(node, { p: '_p', w: '_w' }, body, { owner: step ?? name, path: '' });
+        const value = this.emitInline(node, { p: '_p', w: '_w' }, body, step ? { owner: step, path: '' } : site ?? { owner: name, path: '' });
         if (this.pick) {
             const id = this.idOf(body, value);
             body.lines.push(self === null || id === '-1'
@@ -654,8 +655,21 @@ class ShapeCompiler {
                 return `(min(max(${d}.x, ${d}.y), 0.0) + length(max(${d}, 0.0)))`;
             }
             case 'revolve': {
-                const section = body.local('vec2', `vec2(length(${p}.xz), ${p}.y)`, '_q');
-                return this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') }, section);
+                const at = { owner: site.owner, path: joinPath(site.path, '0') };
+                if (options(1).angle === undefined) {
+                    const section = body.local('vec2', `vec2(length(${p}.xz), ${p}.y)`, '_q');
+                    return this.emit(a[0] as ShapeNode, frame, body, at, section);
+                }
+                // Between the ends, the section at the point's own angle, or the nearer end if that
+                // is closer. Past them, the nearest point is on an end: the section in that end's
+                // plane and the distance from it. From 360 on, "past" is never reached.
+                const angle = body.once(n(options(1).angle, '1.angle'));
+                const half = body.local('float', `${angle} >= 360.0 ? 4.0 : 0.5 * ${DEGREES} * max(${angle}, 0.0)`);
+                const rho = body.local('float', `length(${p}.xz)`);
+                const past = body.local('float', `abs(atan(${p}.z, ${p}.x)) - ${half}`);
+                const section = body.local('vec2', `vec2(${past} > 0.0 ? ${rho} * cos(${past}) : ${rho}, ${p}.y)`, '_q');
+                const d = body.once(this.emit(a[0] as ShapeNode, frame, body, at, section));
+                return `(${past} > 0.0 ? length(vec2(${rho} * sin(${past}), max(max(${d}, -${section}.x), 0.0))) : ${half} > 3.5 ? ${d} : max(${d}, -${rho} * sin(min(-${past}, 0.25 * ${TAU}))))`;
             }
             case 'translate': {
                 const moved = body.local('vec3', `${p} - ${this.vec3(a[1], frame, body, site, '1')}`, '_p');
@@ -750,6 +764,12 @@ class ShapeCompiler {
                 body.lines.push(`    ${mirrored}.${axis} = abs(${mirrored}.${axis});`);
                 return this.emit(a[0] as ShapeNode, { p: mirrored, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
             }
+            case 'mirrorAcross': {
+                const normal = body.local('vec3', `normalize(${this.vec3(options(1).normal, frame, body, site, '1.normal')})`);
+                const offset = this.optionalNum(options(1).offset, '0.0', frame, body, site, '1.offset');
+                const mirrored = body.local('vec3', `${p} - 2.0 * min(dot(${p}, ${normal}) - ${offset}, 0.0) * ${normal}`, '_p');
+                return this.emit(a[0] as ShapeNode, { p: mirrored, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+            }
             case 'elongate': {
                 const lengths = options(1);
                 const drawn = body.local('vec3', p, '_p');
@@ -799,6 +819,30 @@ class ShapeCompiler {
                 }
                 const id = body.local('int', `${d2} < ${d1} ? ${this.idOf(body, d2)} : ${this.idOf(body, d1)}`, '_k');
                 return this.tag(body, `min(${d1}, ${d2})`, id);
+            }
+            case 'repeatGrid': {
+                // As repeatLinear, on each axis: the nearest copy and the next one over, so up to
+                // eight. Where an axis has no next one, the copies that differ only there are skipped.
+                const spacing = body.local('vec3', `max(${this.vec3(options(1).spacing, frame, body, site, '1.spacing')}, 1e-6)`);
+                const last = body.local('vec3', `0.5 * (max(floor(${this.vec3(options(1).count, frame, body, site, '1.count')} + 0.5), 1.0) - 1.0)`);
+                const nearest = body.local('vec3', `clamp(floor(${p} / ${spacing} + ${last} + 0.5) - ${last}, -${last}, ${last})`);
+                const next = body.local('vec3', `clamp(${nearest} + 2.0 * step(${nearest} * ${spacing}, ${p}) - 1.0, -${last}, ${last})`);
+                const copy = this.ensureFunction(a[0] as ShapeNode, { owner: site.owner, path: joinPath(site.path, '0') });
+                const distance = body.local('float', '1e20');
+                const id = this.pick ? body.local('int', '-1', '_k') : null;
+                body.lines.push(
+                    '    for (int _i = 0; _i < 8; _i++) {',
+                    '        bvec3 _far = bvec3((_i & 1) != 0, (_i & 2) != 0, (_i & 4) != 0);',
+                    `        vec3 _cell = mix(${nearest}, ${next}, _far);`,
+                    `        if ((_far.x && _cell.x == ${nearest}.x) || (_far.y && _cell.y == ${nearest}.y) || (_far.z && _cell.z == ${nearest}.z)) continue;`,
+                    `        float _copy = ${copy}(${p} - _cell * ${spacing}, ${frame.w});`,
+                    `        if (_copy < ${distance}) {`,
+                    `            ${distance} = _copy;`,
+                    ...(id ? [`            ${id} = _pickStep;`] : []),
+                    '        }',
+                    '    }',
+                );
+                return id ? this.tag(body, distance, id) : distance;
             }
             case 'displace': {
                 const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });

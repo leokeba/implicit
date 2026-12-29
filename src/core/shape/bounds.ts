@@ -236,7 +236,7 @@ class BoundPass {
             case 'capsule':
                 return primitive([[options(0).radius, '0.radius', 2], [options(0).halfHeight, '0.halfHeight', 1]]);
             case 'plane': {
-                this.planeNormal(node, context);
+                this.normal(node, options(0).normal, '0.normal', context);
                 return options(0).offset === undefined ? 1 : primitive([[options(0).offset, '0.offset', 1]]);
             }
             case 'segment':
@@ -264,7 +264,12 @@ class BoundPass {
             case 'revolve': {
                 // (x, y, z) → (ρ, y) moves no point faster than itself.
                 const section = this.section(a[0] as ShapeNode, context);
-                return section.lipschitz + section.parameters;
+                if (this.closedRevolve(node, context)) {
+                    return section.lipschitz + section.parameters;
+                }
+                // Past an end the distance is |(w, d2)|, as an extrude's; opening the angle swings the end's plane about y.
+                const swing = 0.5 * (Math.PI / 180) * this.magnitude(field(options(1).angle, '1.angle'), null, node) * maxRho(context.box);
+                return Math.max(section.lipschitz, 1) * (1 + swing) + section.parameters;
             }
 
             case 'translate': {
@@ -332,6 +337,11 @@ class BoundPass {
                 const axis = a[1] as 'x' | 'y' | 'z';
                 return this.child(a[0], { ...context, box: { ...context.box, [axis]: absInterval(context.box[axis]) } });
             }
+            case 'mirrorAcross': {
+                const normal = this.normal(node, options(1).normal, '1.normal', context);
+                const offset = options(1).offset === undefined ? constant(0) : field(options(1).offset, '1.offset');
+                return (1 + 2 * this.magnitude(offset, null, node)) * this.child(a[0], { ...context, box: mirroredBox(context.box, normal, offset) });
+            }
             case 'elongate': {
                 // Each coordinate moves towards 0 by at most the half-length, no faster than itself.
                 const lengths = this.elongation(node, context);
@@ -352,12 +362,23 @@ class BoundPass {
                 if (!isConstant(spacing) || !isConstant(count)) {
                     throw this.noBound(node, 'a repeat spacing or count that varies in space');
                 }
-                // How far from a copy's middle its nearest two are read: within the row, and past its ends.
                 const axis = a[1] as 'x' | 'y' | 'z';
-                const [low, high] = context.box[axis];
-                const past = Math.max(0, Math.max(-low, high) - (0.5 * (Math.max(1, Math.round(count.lo)) - 1)) * spacing.lo);
-                const reach = Math.max(spacing.lo / 2, past) + spacing.lo;
-                return this.child(a[0], { ...context, box: { ...context.box, [axis]: [-reach, reach] } });
+                return this.child(a[0], { ...context, box: { ...context.box, [axis]: rowInterval(context.box[axis], spacing.lo, count.lo) } });
+            }
+            case 'repeatGrid': {
+                const box = { ...context.box };
+                (['x', 'y', 'z'] as const).forEach((axis, index) => {
+                    const spacing = field((options(1).spacing as unknown[])[index], `1.spacing.${index}`);
+                    const count = field((options(1).count as unknown[])[index], `1.count.${index}`);
+                    if (!isConstant(spacing) || !isConstant(count)) {
+                        throw this.noBound(node, 'a repeat spacing or count that varies in space');
+                    }
+                    // One copy: the coordinate is the point's own.
+                    if (Math.round(count.lo) > 1) {
+                        box[axis] = rowInterval(box[axis], spacing.lo, count.lo);
+                    }
+                });
+                return this.child(a[0], { ...context, box });
             }
 
             case 'union':
@@ -461,7 +482,7 @@ class BoundPass {
             case 'capsule':
                 return revolution([[options(0).radius, '0.radius', 2], [options(0).halfHeight, '0.halfHeight', 1]]);
             case 'plane': {
-                const [x, , z] = this.planeNormal(node, context);
+                const [x, , z] = this.normal(node, options(0).normal, '0.normal', context);
                 return Math.hypot(x, z) * maxRho(context.box) + (options(0).offset === undefined ? 0 : turning(options(0).offset, '0.offset'));
             }
             case 'segment':
@@ -491,6 +512,9 @@ class BoundPass {
                 return section.turning + section.parameters * maxRho(context.box) + turning(options(1).halfHeight, '1.halfHeight');
             }
             case 'revolve':
+                if (!this.closedRevolve(node, context)) {
+                    break;
+                }
                 return this.section(a[0] as ShapeNode, context).parameters * maxRho(context.box);
             case 'box': {
                 // An exact distance: its surface's reach from the axis, the corners' in xz.
@@ -570,6 +594,16 @@ class BoundPass {
                 // A mirror through a plane holding the axis turns θ backwards; one across y keeps it.
                 const axis = a[1] as 'x' | 'y' | 'z';
                 return child(0, { ...context, box: { ...context.box, [axis]: absInterval(context.box[axis]) } });
+            }
+            case 'mirrorAcross': {
+                const offset = options(1).offset === undefined ? constant(0) : field(options(1).offset, '1.offset');
+                const normal = this.normal(node, options(1).normal, '1.normal', context);
+                const across = normal[0] === 0 && normal[2] === 0;
+                const holdsAxis = normal[1] === 0 && offset.lo === 0;
+                if (!isConstant(offset) || !(across || holdsAxis)) {
+                    break;
+                }
+                return child(0, { ...context, box: mirroredBox(context.box, normal, offset) });
             }
             case 'union':
             case 'subtract':
@@ -682,9 +716,15 @@ class BoundPass {
         }
     }
 
+    /** Whether a `revolve` goes all the way round. */
+    private closedRevolve(node: ShapeNode, context: Context): boolean {
+        const angle = (node.args[1] as Record<string, unknown> | undefined)?.angle;
+        return angle === undefined || this.field(angle, node, '1.angle', context).lo >= 360;
+    }
+
     /** A plane's unit normal, which must be the same everywhere. */
-    private planeNormal(node: ShapeNode, context: Context): number[] {
-        const normal = ((node.args[0] as Record<string, unknown>).normal as unknown[]).map((value, index) => this.field(value, node, `0.normal.${index}`, context));
+    private normal(node: ShapeNode, value: unknown, path: string, context: Context): number[] {
+        const normal = (value as unknown[]).map((component, index) => this.field(component, node, `${path}.${index}`, context));
         const length = Math.hypot(...normal.map((value) => value.lo));
         if (!normal.every(isConstant) || length === 0) {
             throw this.noBound(node, 'a normal that varies in space or is zero');
@@ -1297,6 +1337,33 @@ function maxAbs(f: FieldBound): number {
 function multiplyIntervals(a: Interval, b: Interval): Interval {
     const products = [a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1]];
     return [Math.min(...products), Math.max(...products)];
+}
+
+/** Where a row's copies are read, each from its own middle: the nearest two, within the row and past its ends. */
+function rowInterval([low, high]: Interval, spacing: number, count: number): Interval {
+    const past = Math.max(0, Math.max(-low, high) - (0.5 * (Math.max(1, Math.round(count)) - 1)) * spacing);
+    const reach = Math.max(spacing / 2, past) + spacing;
+    return [-reach, reach];
+}
+
+/** A box around `box` and its mirror image in the plane, over every offset in its range. */
+function mirroredBox(box: Box, normal: number[], offset: FieldBound): Box {
+    const result: Box = { x: [...box.x], y: [...box.y], z: [...box.z] };
+    for (const x of box.x) {
+        for (const y of box.y) {
+            for (const z of box.z) {
+                for (const at of [offset.lo, offset.hi]) {
+                    const point = [x, y, z];
+                    const beyond = x * normal[0] + y * normal[1] + z * normal[2] - at;
+                    (['x', 'y', 'z'] as const).forEach((axis, index) => {
+                        const image = point[index] - 2 * Math.min(beyond, 0) * normal[index];
+                        result[axis] = [Math.min(result[axis][0], image), Math.max(result[axis][1], image)];
+                    });
+                }
+            }
+        }
+    }
+    return result;
 }
 
 /** The box of an elongated shape's own points: p − clamp(p, −h, h) per axis, over every h in its range. */

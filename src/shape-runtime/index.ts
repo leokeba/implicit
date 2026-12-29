@@ -118,6 +118,13 @@ function checkVec3(value: unknown, where: string): void {
     value.forEach((component, index) => checkNum(component, `${where}[${index}]`));
 }
 
+function checkNormal(value: unknown, where: string): void {
+    checkVec3(value, where);
+    if ((value as unknown[]).every((component) => component === 0)) {
+        throw new Error(`${where} must not be [0, 0, 0].`);
+    }
+}
+
 function checkVec2(value: unknown, where: string): void {
     if (!Array.isArray(value) || value.length !== 2) {
         throw new Error(`${where} must be [x, y], got ${describe(value)}.`);
@@ -443,11 +450,16 @@ export function extrude(section: Shape2D, options: { halfHeight: Num }): Shape {
 /**
  * A 2D section turned around the y axis: its x is the distance from the
  * axis (only x ≥ 0 shows), its y the height. An exact distance when the
- * section's is and it stays on that side.
+ * section's is and it stays on that side. `angle` turns it only that many
+ * degrees, centred on +x, with flat ends; 360 or more closes it.
  */
-export function revolve(section: Shape2D): Shape {
+export function revolve(section: Shape2D, options?: { angle?: Num }): Shape {
     checkSection(section, 'revolve: the section');
-    return shapeNode('revolve', [section]);
+    if (options === undefined) {
+        return shapeNode('revolve', [section]);
+    }
+    checkOptionalNum(checkObject(options, 'revolve(section, options)').angle, 'revolve: angle');
+    return shapeNode('revolve', [section, options]);
 }
 
 /** A sphere at the origin. */
@@ -498,10 +510,7 @@ export function capsule(options: { radius: Num; halfHeight: Num }): Shape {
  */
 export function plane(options: { normal: Vec3; offset?: Num }): Shape {
     const object = checkObject(options, 'plane(...)');
-    checkVec3(object.normal, 'plane: normal');
-    if ((object.normal as unknown[]).every((component) => component === 0)) {
-        throw new Error('plane: normal must not be [0, 0, 0].');
-    }
+    checkNormal(object.normal, 'plane: normal');
     checkOptionalNum(object.offset, 'plane: offset');
     return shapeNode('plane', [options]);
 }
@@ -692,6 +701,19 @@ export function mirror(shape: Shape, axis: Axis): Shape {
 }
 
 /**
+ * Mirrors a shape across any plane: the side `normal` points to (any
+ * length) is kept and shown on the other side too. The plane lies `offset`
+ * along the normal from the origin.
+ */
+export function mirrorAcross(shape: Shape, options: { normal: Vec3; offset?: Num }): Shape {
+    checkShape(shape, 'mirrorAcross: shape');
+    const object = checkObject(options, 'mirrorAcross(shape, options)');
+    checkNormal(object.normal, 'mirrorAcross: normal');
+    checkOptionalNum(object.offset, 'mirrorAcross: offset');
+    return shapeNode('mirrorAcross', [shape, options]);
+}
+
+/**
  * Repeats a shape `count` times around the y axis: the copy shown is the
  * one in the sector around +x, so move the shape out along x first.
  */
@@ -716,6 +738,20 @@ export function repeatLinear(shape: Shape, axis: Axis, options: { spacing: Num; 
     checkNum(object.spacing, 'repeatLinear: spacing');
     checkNum(object.count, 'repeatLinear: count');
     return shapeNode('repeatLinear', [shape, axis, options]);
+}
+
+/**
+ * A block of copies in rows along x, y and z: `count` of them on each axis,
+ * `spacing` apart, centred on the origin. A copy may reach into its
+ * neighbours' places, but no further. An axis with one copy costs nothing;
+ * each other one doubles the work.
+ */
+export function repeatGrid(shape: Shape, options: { spacing: Vec3; count: Vec3 }): Shape {
+    checkShape(shape, 'repeatGrid: shape');
+    const object = checkObject(options, 'repeatGrid(shape, options)');
+    checkVec3(object.spacing, 'repeatGrid: spacing');
+    checkVec3(object.count, 'repeatGrid: count');
+    return shapeNode('repeatGrid', [shape, options]);
 }
 
 /**

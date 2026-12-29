@@ -71,11 +71,11 @@ A field reads the position of the shape that uses it, after every domain operati
 **Core (general CSG, for fixtures, enclosures and parts):**
 
 - **Primitives:** `sphere`, `box`, `roundBox`, `cylinder`, `roundCylinder`, `capsule`, `torus`, `cone`, `plane`, `segment`, `arcTube`, `bezierTube`
-- **2D:** `circle`, `ellipse`, `rect`, `trapezoid`, `regularPolygon`, `star`, `ring`, `arc`, `polygon`, `polar({ radius, harmonics })`; `extrude(section, { halfHeight })`, `revolve(section)`
+- **2D:** `circle`, `ellipse`, `rect`, `trapezoid`, `regularPolygon`, `star`, `ring`, `arc`, `polygon`, `polar({ radius, harmonics })`; `extrude(section, { halfHeight })`, `revolve(section, { angle? })`
 - **2D operations:** `flat.translate`, `flat.rotate`, `flat.offset`, `flat.shell`, `flat.union`, `flat.subtract`, `flat.intersect`
 - **Booleans:** `union`, `intersect`, `subtract`, plus smooth variants taking `k`
-- **Transforms:** `translate`, `rotate`, `scale` (uniform), `mirror`
-- **Domain operations:** `twist`, `bend`, `repeatPolar`, `repeatLinear`, `elongate({ x, y, z })`
+- **Transforms:** `translate`, `rotate`, `scale` (one factor or per axis), `mirror`, `mirrorAcross`
+- **Domain operations:** `twist`, `bend`, `repeatPolar`, `repeatLinear`, `repeatGrid`, `elongate({ x, y, z })`
 - **Modifiers:** `offset({ distance })` (rounds outer edges), `shell({ thickness })`, `displace(shape, field)`, `clipY({ halfHeight } | { min, max })`
 
 **Vase layer (built from core operations and fields):**
@@ -456,6 +456,13 @@ Exit, as measured: a GPU parity check of `smoothUnion(rotate(box), repeatPolar(t
 - **The nearest point of the Bézier curve** comes from ten Newton steps from each end. The distance along the curve has at most two minima, and the steps from an end cannot pass the first; the closed form divides by zero when the curve is straight and evenly run. Against a brute-force search in 32-bit arithmetic the largest error is 3.1e-7, over straight, folded-back, hairpin and single-point curves too.
 - **Checked** on the parity grid: a tilted plane against a face of a large box, a segment against a turned `capsule`, a full arc against `torus`, a straight Bézier tube against `segment`, within 7.2e-7. Bent ones against 40 to 60 segments differ by those segments' own chord error (at most 4.6e-4). Nine field-driven and twisted cases measure below their analytic bounds.
 - **Handles:** an arrow per coordinate at each end and at the control point, a dot for the width, and a dot for a plane's offset along its normal.
+
+### Partial revolve, mirror across a plane, grid repeat (done 2026-12-29)
+
+- **`revolve(section, { angle })`** turns a section only `angle` degrees, centred on +x, with flat ends; from 360 on it closes. Exact when the section is and stays at x ≥ 0. The section is still read once per point.
+- **`mirrorAcross(shape, { normal, offset? })`** keeps the side the normal points to and shows it on the other side too, as `mirror` does across an axis. Exact when the shape stays on its side.
+- **`repeatGrid(shape, { spacing, count })`** is `repeatLinear` along x, y and z at once: the nearest copy and the next one over on each axis, so two, four or eight reads of the shape for one, two or three axes with more than one copy.
+- **Checked** on the parity grid. Partly revolved rects against extruded pie and ring sectors (60° to 300°) differ by those polygons' own chord error (at most 3.2e-4). A mirrored rod against the pair written out, grids against nested `repeatLinear` and against twelve copies written out: within 4.8e-7. Nine field-driven and twisted cases measure below their analytic bounds; an angle that varies with height has a loose one (5.3 for a measured 2.2).
 
 ### Phase S6: analytic distance bounds (done 2026-12-15)
 
