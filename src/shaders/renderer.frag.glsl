@@ -56,7 +56,8 @@ void main() {
     vec3 color;
     if (t > 0.0) {
         vec3 normal = estimateNormal(hitPos);
-        color = shadeByMode(uViewMode, hitPos, normal, rd);
+        vec3 lightDir = normalize(0.55 * right + 0.75 * up - 0.65 * forward);
+        color = shadeByMode(uViewMode, hitPos, normal, rd, lightDir);
 #ifdef IMPLICIT_PICK
         float mark = pickMark(pickedStep);
         float hovered = mod(mark, 2.0);

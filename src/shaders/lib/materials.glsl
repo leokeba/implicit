@@ -20,21 +20,20 @@ vec3 modifierViewPalette(float t) {
     return color;
 }
 
-vec3 shadeModifierView(vec3 hitPos, vec3 normal, vec3 viewDir) {
+vec3 shadeModifierView(vec3 hitPos, vec3 normal, vec3 viewDir, vec3 lightDir) {
     float rawValue = sampleModifierViewValue(hitPos);
     float value = normalizeModifierViewValue(rawValue);
     vec3 base = modifierViewPalette(value);
-    vec3 lightDir = normalize(vec3(0.9, 1.0, 0.6));
     float diff = 0.25 + 0.75 * max(dot(normal, lightDir), 0.0);
     float rim = pow(1.0 - max(dot(normal, viewDir), 0.0), 2.0);
     return base * diff + vec3(1.0) * rim * 0.12;
 }
 
-vec3 shadeShaded(vec3 normal, vec3 viewDir) {
-    vec3 lightDir = normalize(vec3(0.9, 1.0, 0.6));
+vec3 shadeShaded(vec3 normal, vec3 viewDir, vec3 lightDir) {
     float diff = max(dot(normal, lightDir), 0.0);
     float rim = pow(1.0 - max(dot(normal, viewDir), 0.0), 2.0);
-    return vec3(0.18, 0.55, 0.95) * (0.25 + 0.9 * diff) + vec3(0.35, 0.75, 1.0) * rim * 0.25;
+    float sky = 0.5 + 0.5 * normal.y;
+    return vec3(0.18, 0.55, 0.95) * (0.12 + 0.13 * sky + 0.8 * diff) + vec3(0.35, 0.75, 1.0) * rim * 0.25;
 }
 
 vec3 shadeGlass(vec3 hitPos, vec3 normal, vec3 rayDir) {
@@ -82,7 +81,9 @@ vec3 shadeGlass(vec3 hitPos, vec3 normal, vec3 rayDir) {
     return color;
 }
 
-vec3 shadeByMode(int viewMode, vec3 hitPos, vec3 normal, vec3 rayDir) {
+// lightDir turns with the camera: a light fixed in the scene leaves half of all
+// viewpoints looking at the unlit side.
+vec3 shadeByMode(int viewMode, vec3 hitPos, vec3 normal, vec3 rayDir, vec3 lightDir) {
     if (viewMode == 1) {
         return normal * 0.5 + 0.5;
     }
@@ -92,8 +93,8 @@ vec3 shadeByMode(int viewMode, vec3 hitPos, vec3 normal, vec3 rayDir) {
     }
 
     if (viewMode == 3) {
-        return shadeModifierView(hitPos, normal, -rayDir);
+        return shadeModifierView(hitPos, normal, -rayDir, lightDir);
     }
 
-    return shadeShaded(normal, -rayDir);
+    return shadeShaded(normal, -rayDir, lightDir);
 }

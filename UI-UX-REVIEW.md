@@ -28,10 +28,6 @@
 - **Number fields** (2026-12-27): dragging a label steps its value (`src/ui/scrub.ts`; Shift ×10, Alt ÷10), beside the slider.
 - **Slicer warnings** (2026-12-27) have a button in the status bar that lists them, instead of trailing the one-line output message.
 - **`SliceDebugView`** (2026-12-27) uses the theme's colours.
-
-## Still open
-
-- **Narrow split ratio** is fixed at 52% for the panel; a drag handle would help on phones.
-- **Machine/material in the top bar** could become one "P1S · ABS" popover, freeing more room at medium widths.
-- **Shaded view** looked flat under SwiftShader; confirm the lighting on a real GPU.
-
+- **Narrow split** (2026-12-29): the divider above the panel drags (touch, or arrow keys; Home or a double click resets) and its place is remembered.
+- **Printer and material** (2026-12-29) are one top-bar button, "Bambu Lab P1S · ABS", that opens both selects.
+- **Shaded view** (2026-12-29): it was flat on a real GPU too. The light was fixed in the scene, behind the model from the default camera; it now turns with the camera, in the Modifier Values view as well.
