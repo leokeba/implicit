@@ -573,6 +573,18 @@ export function shell(shape: Shape, options: { thickness: Num }): Shape {
 }
 
 /**
+ * Moves a shape's surface outwards by `distance` (inwards when negative).
+ * Outwards rounds the outer edges to that radius, where the shape's distance
+ * is exact: offset(box, ...) of a box that much smaller is a rounded box.
+ */
+export function offset(shape: Shape, options: { distance: Num }): Shape {
+    checkShape(shape, 'offset: shape');
+    const object = checkObject(options, 'offset(shape, options)');
+    checkNum(object.distance, 'offset: distance');
+    return shapeNode('offset', [shape, options]);
+}
+
+/**
  * Rotates a shape by angles in degrees about the x, then y, then z axis
  * (right-handed); its fields read the rotated frame.
  */
@@ -650,6 +662,20 @@ export function repeatLinear(shape: Shape, axis: Axis, options: { spacing: Num; 
     checkNum(object.spacing, 'repeatLinear: spacing');
     checkNum(object.count, 'repeatLinear: count');
     return shapeNode('repeatLinear', [shape, axis, options]);
+}
+
+/**
+ * Cuts a shape at its middle and draws the halves apart, `x`, `y` and `z` to
+ * each side, filling the gap with the section at the cut: a sphere becomes a
+ * capsule, a torus a chain link. Unlike scale, its curves keep their radius.
+ */
+export function elongate(shape: Shape, lengths: { x?: Num; y?: Num; z?: Num }): Shape {
+    checkShape(shape, 'elongate: shape');
+    const object = checkObject(lengths, 'elongate(shape, lengths)');
+    checkOptionalNum(object.x, 'elongate: x');
+    checkOptionalNum(object.y, 'elongate: y');
+    checkOptionalNum(object.z, 'elongate: z');
+    return shapeNode('elongate', [shape, lengths]);
 }
 
 /** Adds a field to a shape's distance: positive values shrink it. */

@@ -92,6 +92,9 @@ interface Box {
     z: Interval;
 }
 
+/** Half-lengths of an elongate, for the axes it draws out. */
+type Elongation = Partial<Record<'x' | 'y' | 'z', FieldBound>>;
+
 /** Where a shape or field is evaluated: its frame's box, and scene units per frame unit. */
 interface Context {
     box: Box;
@@ -314,6 +317,12 @@ class BoundPass {
                 const axis = a[1] as 'x' | 'y' | 'z';
                 return this.child(a[0], { ...context, box: { ...context.box, [axis]: absInterval(context.box[axis]) } });
             }
+            case 'elongate': {
+                // Each coordinate moves towards 0 by at most the half-length, no faster than itself.
+                const lengths = this.elongation(node, context);
+                const stretch = 1 + Object.values(lengths).reduce((sum, length) => sum + this.magnitude(length, null, node), 0);
+                return stretch * this.child(a[0], { ...context, box: elongatedBox(context.box, lengths) });
+            }
             case 'repeatPolar': {
                 const count = field(options(1).count, '1.count');
                 if (!isConstant(count)) {
@@ -358,6 +367,8 @@ class BoundPass {
             }
             case 'displace':
                 return this.child(a[0], context) + this.magnitude(field(a[1], '1'), null, node);
+            case 'offset':
+                return this.child(a[0], context) + this.magnitude(field(options(1).distance, '1.distance'), null, node);
             case 'shell':
                 return this.child(a[0], context) + this.magnitude(field(options(1).thickness, '1.thickness'), null, node);
             case 'clipY': {
@@ -511,6 +522,14 @@ class BoundPass {
                 const scale = node.op === 'twist' ? context.scale * twistStretch(Math.abs(value.lo) * (Math.PI / 180) * reach, 1) : context.scale;
                 return child(0, { box, scale });
             }
+            case 'elongate': {
+                // Drawn out along the axis alone, it turns as the child does.
+                const lengths = this.elongation(node, context);
+                if (lengths.x || lengths.z || !Object.values(lengths).every(isConstant)) {
+                    break;
+                }
+                return child(0, { ...context, box: elongatedBox(context.box, lengths) });
+            }
             case 'mirror': {
                 // A mirror through a plane holding the axis turns θ backwards; one across y keeps it.
                 const axis = a[1] as 'x' | 'y' | 'z';
@@ -531,6 +550,8 @@ class BoundPass {
                 return Math.SQRT2 * largest(1) + (1 + Math.SQRT2) * turning(options(0).radius, '0.radius');
             case 'displace':
                 return child(0, context) + turning(a[1], '1');
+            case 'offset':
+                return child(0, context) + turning(options(1).distance, '1.distance');
             case 'shell':
                 return child(0, context) + turning(options(1).thickness, '1.thickness');
             case 'clipY': {
@@ -542,6 +563,18 @@ class BoundPass {
             }
         }
         throw new NoBound('no angular bound');
+    }
+
+    /** An elongate's half-lengths, for the axes it draws out. */
+    private elongation(node: ShapeNode, context: Context): Elongation {
+        const lengths = node.args[1] as Record<string, unknown>;
+        const result: Elongation = {};
+        for (const axis of ['x', 'y', 'z'] as const) {
+            if (lengths[axis] !== undefined) {
+                result[axis] = this.field(lengths[axis], node, `1.${axis}`, context);
+            }
+        }
+        return result;
     }
 
     /**
@@ -1118,6 +1151,24 @@ function maxAbs(f: FieldBound): number {
 function multiplyIntervals(a: Interval, b: Interval): Interval {
     const products = [a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1]];
     return [Math.min(...products), Math.max(...products)];
+}
+
+/** The box of an elongated shape's own points: p − clamp(p, −h, h) per axis, over every h in its range. */
+function elongatedBox(box: Box, lengths: Elongation): Box {
+    const result: Box = { ...box };
+    for (const axis of ['x', 'y', 'z'] as const) {
+        const length = lengths[axis];
+        if (length) {
+            const [lo, hi] = box[axis];
+            const least = Math.max(0, length.lo);
+            const most = Math.max(0, length.hi);
+            result[axis] = [
+                lo > 0 ? Math.max(0, lo - most) : Math.min(0, lo + least),
+                hi > 0 ? Math.max(0, hi - least) : Math.min(0, hi + most),
+            ];
+        }
+    }
+    return result;
 }
 
 function absInterval([lo, hi]: Interval): Interval {

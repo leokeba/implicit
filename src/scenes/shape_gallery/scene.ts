@@ -1,6 +1,6 @@
 import { defineScene } from 'implicit/scene';
 import {
-    box, capsule, cone, cylinder, extrude, intersect, mirror, polygon, rect, repeatPolar, revolve, rotate, roundCylinder, roundIntersect, roundSubtract, roundUnion,
+    box, capsule, cone, cylinder, elongate, extrude, intersect, mirror, offset, polygon, rect, repeatPolar, revolve, rotate, roundCylinder, roundIntersect, roundSubtract, roundUnion,
     scale, shell, smoothIntersect, smoothSubtract, smoothUnion, sphere, subtract, torus, translate, union,
 } from 'implicit/shape';
 
@@ -53,6 +53,10 @@ const roundCarved = translate(roundSubtract({ radius: 0.04 }, left, right), [-0.
 const roundShared = translate(roundIntersect({ radius: 0.04 }, left, right), [-0.4, -0.82, 0]);
 const squashed = translate(scale(ball, [1.4, 0.7, 1]), [0.4, -0.82, 0]);
 
+// An offset moves the surface out and rounds the edges; elongate draws the halves apart, here a ring into a chain link.
+const swollen = translate(offset(tip, { distance: 0.03 }), [0.03, -0.95, 0]);
+const link = translate(elongate(rotate(ring, { x: 90 }), { x: 0.1 }), [-1.32, -0.45, 0]);
+
 // Sections given a third dimension: extruded, and turned around the y axis
 // (there x is the distance from the axis, so the outline is the profile).
 const arrow = polygon({ points: [[0.17, 0], [0, 0.17], [0, 0.07], [-0.16, 0.07], [-0.16, -0.07], [0, -0.07], [0, -0.17]] });
@@ -64,7 +68,7 @@ const goblet = translate(revolve(profile), [1.45, -0.45, 0]);
 
 const gallery = union(
     primitives, joined, filleted, carved, rounded, shared, softShared, hollow, tilted, grown, twins, crown,
-    roundJoined, roundCarved, roundShared, squashed, sign, plate, goblet,
+    roundJoined, roundCarved, roundShared, squashed, swollen, link, sign, plate, goblet,
 );
 
 export default defineScene({

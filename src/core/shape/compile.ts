@@ -688,6 +688,10 @@ class ShapeCompiler {
                 const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
                 return this.tag(body, `(abs(${distance}) - ${n(options(1).thickness, '1.thickness')})`, this.idOf(body, distance));
             }
+            case 'offset': {
+                const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
+                return this.tag(body, `(${distance} - ${n(options(1).distance, '1.distance')})`, this.idOf(body, distance));
+            }
             case 'scale': {
                 if (Array.isArray(a[1])) {
                     const factors = body.local('vec3', this.vec3(a[1], frame, body, site, '1'), '_s');
@@ -722,6 +726,17 @@ class ShapeCompiler {
                 const mirrored = body.local('vec3', p, '_p');
                 body.lines.push(`    ${mirrored}.${axis} = abs(${mirrored}.${axis});`);
                 return this.emit(a[0] as ShapeNode, { p: mirrored, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
+            }
+            case 'elongate': {
+                const lengths = options(1);
+                const drawn = body.local('vec3', p, '_p');
+                for (const axis of ['x', 'y', 'z'] as const) {
+                    if (lengths[axis] !== undefined) {
+                        const half = body.local('float', `max(${n(lengths[axis], `1.${axis}`)}, 0.0)`);
+                        body.lines.push(`    ${drawn}.${axis} -= clamp(${drawn}.${axis}, -${half}, ${half});`);
+                    }
+                }
+                return this.emit(a[0] as ShapeNode, { p: drawn, w: frame.w }, body, { owner: site.owner, path: joinPath(site.path, '0') });
             }
             case 'repeatPolar': {
                 // The copy in the point's sector and the one in the nearer neighbouring sector:

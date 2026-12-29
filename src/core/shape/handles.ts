@@ -386,6 +386,15 @@ class HandleContext {
             case 'extrude':
                 push('height', at('1.halfHeight'), 'halfHeight', options(1).halfHeight, ORIGIN, Y, 0);
                 return;
+            case 'elongate':
+                [X, Y, Z].forEach((axis, index) => {
+                    const name = AXIS_NAMES[index];
+                    if (options(1)[name] !== undefined) {
+                        push(index === 1 ? 'height' : 'radius', at(`1.${name}`), `elongate ${name}`, options(1)[name], ORIGIN, axis, 0);
+                    }
+                });
+                children(0);
+                return;
             case 'clipY':
                 if ('halfHeight' in options(1)) {
                     push('height', at('1.halfHeight'), 'clip halfHeight', options(1).halfHeight, ORIGIN, Y, 0);
@@ -393,6 +402,7 @@ class HandleContext {
                 children(0);
                 return;
             case 'displace':
+            case 'offset':
             case 'shell':
             case 'mirror':
             case 'repeatPolar':

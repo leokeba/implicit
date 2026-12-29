@@ -246,6 +246,13 @@ export const BUILDERS: BuilderSpec[] = [
         params: [SHAPE, options([num('thickness', '0.02')])],
     },
     {
+        name: 'offset',
+        importName: 'offset',
+        kind: 'shape',
+        description: 'Moves the surface outwards by distance, rounding its outer edges (inwards when negative).',
+        params: [SHAPE, options([num('distance', '0.02')])],
+    },
+    {
         name: 'rotate',
         importName: 'rotate',
         kind: 'shape',
@@ -265,6 +272,13 @@ export const BUILDERS: BuilderSpec[] = [
         kind: 'shape',
         description: 'Scales a shape about the origin, by one factor or by [x, y, z].',
         params: [SHAPE, num('factor', '1')],
+    },
+    {
+        name: 'elongate',
+        importName: 'elongate',
+        kind: 'shape',
+        description: 'Cuts a shape at its middle and draws the halves apart, x, y and z to each side.',
+        params: [SHAPE, options([num('x', '0', true), num('y', '0', true), num('z', '0', true)])],
     },
     {
         name: 'mirror',
@@ -521,6 +535,8 @@ export const SHAPE_WRAPS: Array<{ name: string; description: string; code: (shap
     { name: 'repeatPolar', description: 'Repeat it around the y axis', code: ([shape]) => `repeatPolar(${shape}, { count: 6 })`, min: 1, max: 1, kind: 'shape' },
     { name: 'repeatLinear', description: 'Repeat it in a row along an axis', code: ([shape]) => `repeatLinear(${shape}, 'x', { spacing: 0.2, count: 5 })`, min: 1, max: 1, kind: 'shape' },
     { name: 'shell', description: 'Hollow it to a skin', code: ([shape]) => `shell(${shape}, { thickness: 0.02 })`, min: 1, max: 1, kind: 'shape' },
+    { name: 'offset', description: 'Move its surface outwards, rounding the edges', code: ([shape]) => `offset(${shape}, { distance: 0.02 })`, min: 1, max: 1, kind: 'shape' },
+    { name: 'elongate', description: 'Draw its halves apart', code: ([shape]) => `elongate(${shape}, { x: 0.1, y: 0, z: 0 })`, min: 1, max: 1, kind: 'shape' },
     { name: 'intersect', description: 'Keep what the selected shapes share', code: (shapes) => `intersect(${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'smoothUnion', description: 'Join the selected shapes with a fillet', code: (shapes) => `smoothUnion({ blend: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },
     { name: 'smoothSubtract', description: 'The first selected minus the others, rounded', code: (shapes) => `smoothSubtract({ blend: 0.05 }, ${shapes.join(', ')})`, min: 2, max: Infinity, kind: 'shape' },

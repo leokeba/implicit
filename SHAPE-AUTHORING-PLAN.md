@@ -74,8 +74,8 @@ A field reads the position of the shape that uses it, after every domain operati
 - **2D:** `circle`, `rect`, `roundRect`, `polygon`, `superellipse`, `star`, `polar({ radius, harmonics })`; `extrude(shape2d, { height })`, `revolve(shape2d)`
 - **Booleans:** `union`, `intersect`, `subtract`, plus smooth variants taking `k`
 - **Transforms:** `translate`, `rotate`, `scale` (uniform), `mirror`
-- **Domain operations:** `twist`, `bend`, `repeatPolar`, `repeatLinear`, `elongate`
-- **Modifiers:** `offset` (round), `shell({ thickness })`, `displace(shape, field)`, `clipY({ halfHeight } | { min, max })`
+- **Domain operations:** `twist`, `bend`, `repeatPolar`, `repeatLinear`, `elongate({ x, y, z })`
+- **Modifiers:** `offset({ distance })` (rounds outer edges), `shell({ thickness })`, `displace(shape, field)`, `clipY({ halfHeight } | { min, max })`
 
 **Vase layer (built from core operations and fields):**
 
@@ -646,7 +646,7 @@ The largest programs now have 25 to 28 named steps (`noise_tower_parts`, `shape_
   - A `study.ts` imports `implicit/shape` and passes a shape to `shapeBody()`; the geometry library on the core side compiles it, so optics still sees only GLSL and the import rule holds.
   - The bound comes from `evaluateShapeBound` over the body's box; the validation bodies that are primitives now use it.
 - **WGSL backend**, if the renderer or slicer moves to WebGPU. The IR makes this a second codegen target, not a rewrite of scenes. Only hand-written `glsl.*` helpers would need translating.
-- **More vocabulary, one design at a time:** still missing from the core layer are `plane`, `bend`, `elongate` and `offset`. `repeatLinear(shape, axis, { spacing, count })` came with the Sun workbench (2026-12-27): the nearest copy and the next one over, as `repeatPolar` does, so it keeps its shape's bound.
+- **More vocabulary, one design at a time:** still missing from the core layer are `plane` and `bend`. `offset(shape, { distance })` and `elongate(shape, { x, y, z })` came on 2026-12-29; both keep their shape's bound. `repeatLinear(shape, axis, { spacing, count })` came with the Sun workbench (2026-12-27): the nearest copy and the next one over, as `repeatPolar` does, so it keeps its shape's bound.
 - **A tighter twist bound** (done 2026-12-20). `bounds.ts` keeps a second bound per shape: its angular slope |∂d/∂θ| about the frame's y axis. That is 0 for a solid of revolution (bar its parameters' angular slopes), the surface's reach from the axis for an exact distance (a box, or a constant move or turn of a primitive), passed through frames that turn with the axis, and combined like L. A twist's stretch is the largest |(g_xz, g_y + k·∂d/∂θ)| with ∂d/∂θ at most both ρ|g_xz| and that slope, so a shape near the axis twists cheaply: a twisted 0.6 × 0.3 bar at 90° per unit, in a radius-1 box, went from 2.60 to 1.52 (measured 1.16); a capsule 0.6 off the axis from 2.60 to 2.48 (measured 1.59). `ribbed_lantern`'s ribs sit at the wall, where a twist really is as steep as ρ says, so it keeps 1.40 (measured 1.19). `noise_fold` scales by a field, so it has no analytic bound to tighten.
 
 ## Risks

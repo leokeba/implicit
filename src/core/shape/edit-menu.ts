@@ -291,6 +291,8 @@ function wrapBase(op: string, names: string[]): string {
         case 'translate': return `${first}Moved`;
         case 'displace': return `${first}Displaced`;
         case 'clipY': return `${first}Clipped`;
+        case 'offset': return `${first}Offset`;
+        case 'elongate': return `${first}Elongated`;
         case 'subtract': return `${first}Cut`;
         case 'sweep': return 'swept';
         case 'extrude': return `${first}Extruded`;
