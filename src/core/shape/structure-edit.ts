@@ -11,7 +11,7 @@
 import ts from 'typescript';
 
 import { findDefineSceneObject, replaceSpan } from '../source-edit';
-import { SHAPE_IMPORT_NAMES, SHAPE_WRAPS } from './catalog';
+import { SHAPE_IMPORT_NAMES, SHAPE_WRAPS, findBuilder } from './catalog';
 import { describeUniformNameProblem } from './compile';
 import type { SourceSpan } from './steps';
 
@@ -215,7 +215,17 @@ export function applyShapeEdit(context: ShapeEditContext, edit: ShapeEdit): Shap
     if (!result.ok) {
         return result;
     }
+    const code = 'code' in edit ? edit.code : edit.kind === 'wrap' ? `${edit.op}(` : '';
+    const taken = program.steps.find((step) => step.initializer && calls(code, step.name) && SHAPE_IMPORT_NAMES.has(step.name));
+    if (taken) {
+        return { ok: false, reason: `The step '${taken.name}' has the name of the builder this needs; rename the step first.` };
+    }
     return { ...result, source: syncShapeImports(result.source, context.fileName) };
+}
+
+/** Whether `code` calls `name(…)` or `name.method(…)`. */
+function calls(code: string, name: string): boolean {
+    return new RegExp(`(?<![\\w$.])${name}(\\.\\w+)?\\(`).test(code);
 }
 
 function runEdit(program: Program, context: ShapeEditContext, edit: ShapeEdit): ShapeEditResult {
@@ -412,10 +422,10 @@ function wrapSteps(program: Program, names: string[], op: string, name: string):
     const position = program.chunk(last.statement).end;
     const inserted = `const ${name} = ${wrap.code(names)};\n`;
 
-    // The wrapper takes the place of what it wraps: a single shape's later
-    // readers read the wrapper; a union or subtract takes over as the scene's shape.
+    // The wrapper takes the place of what it wraps: the later readers of a
+    // single step read the wrapper where it gives the same kind; a union or subtract takes over as the scene's shape.
     const edits: Array<{ span: SourceSpan; text: string }> = [];
-    if (ordered.length === 1 && wrap.kind === 'shape') {
+    if (ordered.length === 1 && findBuilder(wrap.name)?.kind === wrap.kind) {
         for (const reference of program.references(ordered[0].name)) {
             if (reference.getStart(program.file) >= position) {
                 edits.push(referenceEdit(reference, program.file, name));

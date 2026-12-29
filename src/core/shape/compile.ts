@@ -646,6 +646,9 @@ class ShapeCompiler {
             case 'union':
             case 'subtract':
             case 'intersect':
+            case 'flat.union':
+            case 'flat.subtract':
+            case 'flat.intersect':
             case 'smoothUnion':
             case 'smoothSubtract':
             case 'smoothIntersect':
@@ -657,8 +660,8 @@ class ShapeCompiler {
                 const blend = family === 'smooth'
                     ? body.local('float', `max(${n(options(0).blend, '0.blend')}, 1e-5)`)
                     : family === 'round' ? body.local('float', `max(${n(options(0).radius, '0.radius')}, 0.0)`) : '';
-                const distances = a.slice(first).map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(first + index)) }));
-                const kind = family ? node.op.slice(family.length).toLowerCase() : node.op;
+                const distances = a.slice(first).map((shape, index) => this.emit(shape as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, String(first + index)) }, q));
+                const kind = family ? node.op.slice(family.length).toLowerCase() : node.op.replace('flat.', '');
                 const combine = (left: string, right: string): string => {
                     switch (kind) {
                         case 'union':
@@ -669,7 +672,7 @@ class ShapeCompiler {
                             return family === 'smooth' ? `opSmoothIntersection(${left}, ${right}, ${blend})` : family === 'round' ? `opRoundIntersection(${left}, ${right}, ${blend})` : `max(${left}, ${right})`;
                     }
                 };
-                if (!this.pick) {
+                if (!this.pick || node.kind === 'shape2d') {
                     return distances.reduce(combine);
                 }
                 // The winner: the nearer shape of a union, the cutter where it cuts, the farther of an intersection.
@@ -684,12 +687,14 @@ class ShapeCompiler {
                 body.ids.set(distance, id);
                 return distance;
             }
-            case 'shell': {
-                const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
+            case 'shell':
+            case 'flat.shell': {
+                const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') }, q);
                 return this.tag(body, `(abs(${distance}) - ${n(options(1).thickness, '1.thickness')})`, this.idOf(body, distance));
             }
-            case 'offset': {
-                const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') });
+            case 'offset':
+            case 'flat.offset': {
+                const distance = this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') }, q);
                 return this.tag(body, `(${distance} - ${n(options(1).distance, '1.distance')})`, this.idOf(body, distance));
             }
             case 'scale': {
@@ -797,6 +802,39 @@ class ShapeCompiler {
             }
 
             // 2D shapes ------------------------------------------------------
+            case 'circle':
+                return `(length(${sectionPoint(q)}) - ${n(options(0).radius, '0.radius')})`;
+            case 'ellipse': {
+                const [halfX, halfY] = (options(0).halfSize as unknown[]).map((value, index) => n(value, `0.halfSize.${index}`));
+                return `sdEllipse(${sectionPoint(q)}, vec2(${halfX}, ${halfY}))`;
+            }
+            case 'regularPolygon': {
+                // A star whose valleys lie on the edges between its tips.
+                const sides = body.local('float', `max(floor(${n(options(0).sides, '0.sides')} + 0.5), 3.0)`);
+                const radius = body.once(n(options(0).radius, '0.radius'));
+                return `sdStarTips(${sectionPoint(q)}, ${sides}, ${radius}, ${radius} * cos(0.5 * ${TAU} / ${sides}))`;
+            }
+            case 'star':
+                return `sdStarTips(${sectionPoint(q)}, max(floor(${n(options(0).points, '0.points')} + 0.5), 2.0), ${n(options(0).radius, '0.radius')}, ${n(options(0).innerRadius, '0.innerRadius')})`;
+            case 'ring':
+                return `(abs(length(${sectionPoint(q)}) - ${n(options(0).radius, '0.radius')}) - ${n(options(0).thickness, '0.thickness')})`;
+            case 'arc': {
+                const half = body.local('float', `0.5 * ${DEGREES} * clamp(${n(options(0).angle, '0.angle')}, 0.0, 360.0)`);
+                return `sdArc(${sectionPoint(q)}.yx, vec2(sin(${half}), cos(${half})), ${n(options(0).radius, '0.radius')}, ${n(options(0).thickness, '0.thickness')})`;
+            }
+            case 'trapezoid': {
+                const shape = options(0);
+                return `sdTrapezoid(${sectionPoint(q)}, ${n(shape.bottomHalfWidth, '0.bottomHalfWidth')}, ${n(shape.topHalfWidth, '0.topHalfWidth')}, ${n(shape.halfHeight, '0.halfHeight')})`;
+            }
+            case 'flat.translate': {
+                const [x, y] = (a[1] as unknown[]).map((value, index) => n(value, `1.${index}`));
+                const moved = body.local('vec2', `${sectionPoint(q)} - vec2(${x}, ${y})`, '_q');
+                return this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') }, moved);
+            }
+            case 'flat.rotate': {
+                const turned = body.local('vec2', `rot2(${n(options(1).angle, '1.angle')} * ${DEGREES}) * ${sectionPoint(q)}`, '_q');
+                return this.emit(a[0] as ShapeNode, frame, body, { owner: site.owner, path: joinPath(site.path, '0') }, turned);
+            }
             case 'rect': {
                 const at = sectionPoint(q);
                 const rect = options(0);

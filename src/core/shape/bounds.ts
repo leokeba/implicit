@@ -734,7 +734,49 @@ class BoundPass {
      * reaches from the centre.
      */
     private section(node: ShapeNode, context: Context): { lipschitz: number; turning: number; parameters: number } {
+        if (node.op.startsWith('flat.')) {
+            return this.flatOperation(node, context);
+        }
         const options = node.args[0] as Record<string, unknown>;
+        const option = (name: string): FieldBound => this.field(options[name], node, `0.${name}`, context);
+        const change = (value: FieldBound): number => this.magnitude(value, null, node);
+        // Below, `turning` of an exact section is the farthest any normal of its outline passes from the origin.
+        switch (node.op) {
+            case 'circle':
+                return { lipschitz: 1, turning: 0, parameters: change(option('radius')) };
+            case 'ring':
+                return { lipschitz: 1, turning: 0, parameters: change(option('radius')) + change(option('thickness')) };
+            case 'ellipse': {
+                const [x, y] = (options.halfSize as unknown[]).map((value, index) => this.field(value, node, `0.halfSize.${index}`, context));
+                return { lipschitz: 1, turning: maxAbs(add(x, neg(y))), parameters: Math.max(change(x), change(y)) };
+            }
+            case 'regularPolygon':
+            case 'star': {
+                const count = option(node.op === 'star' ? 'points' : 'sides');
+                if (!isConstant(count)) {
+                    throw this.noBound(node, 'a number of corners that varies in space');
+                }
+                const radius = option('radius');
+                if (node.op === 'regularPolygon') {
+                    return { lipschitz: 1, turning: maxAbs(radius) * Math.sin(Math.PI / Math.max(Math.round(count.lo), 3)), parameters: change(radius) };
+                }
+                const inner = option('innerRadius');
+                return { lipschitz: 1, turning: Math.max(maxAbs(radius), maxAbs(inner)), parameters: Math.max(change(radius), change(inner)) };
+            }
+            case 'arc': {
+                const radius = option('radius');
+                const ends = 0.5 * (Math.PI / 180) * change(option('angle')) * maxAbs(radius);
+                return { lipschitz: 1, turning: maxAbs(radius), parameters: change(radius) + change(option('thickness')) + ends };
+            }
+            case 'trapezoid': {
+                const [half, bottom, top] = [option('halfHeight'), option('bottomHalfWidth'), option('topHalfWidth')];
+                return {
+                    lipschitz: 1,
+                    turning: Math.hypot(maxAbs(half), Math.max(maxAbs(bottom), maxAbs(top))),
+                    parameters: change(half) + Math.max(change(bottom), change(top)),
+                };
+            }
+        }
         if (node.op === 'rect') {
             const halfSize = (options.halfSize as unknown[]).map((value, index) => this.field(value, node, `0.halfSize.${index}`, context));
             const rounding = options.rounding === undefined ? 0 : 2 * this.magnitude(this.field(options.rounding, node, '0.rounding', context), null, node);
@@ -789,6 +831,47 @@ class BoundPass {
         const outside = Math.hypot(1, angular);
         const inside = Math.hypot(Math.max(1, (largest - rMin) / rMin - 1), angular);
         return { lipschitz: Math.max(outside, inside), turning: reach * slope, parameters };
+    }
+
+    /** An operation on sections: distances kept, `turning` measured about the operation's own origin. */
+    private flatOperation(node: ShapeNode, context: Context): { lipschitz: number; turning: number; parameters: number } {
+        const a = node.args;
+        const field = (value: unknown, path: string): FieldBound => this.field(value, node, path, context);
+        const change = (value: FieldBound): number => this.magnitude(value, null, node);
+        const options = (a[1] ?? {}) as Record<string, unknown>;
+        switch (node.op) {
+            case 'flat.union':
+            case 'flat.subtract':
+            case 'flat.intersect': {
+                const parts = a.map((section) => this.section(section as ShapeNode, context));
+                return {
+                    lipschitz: Math.max(...parts.map((part) => part.lipschitz)),
+                    turning: Math.max(...parts.map((part) => part.turning)),
+                    parameters: Math.max(...parts.map((part) => part.parameters)),
+                };
+            }
+            case 'flat.translate': {
+                const inner = this.section(a[0] as ShapeNode, context);
+                const offset = (a[1] as unknown[]).map((value, index) => field(value, `1.${index}`));
+                return {
+                    lipschitz: inner.lipschitz,
+                    turning: inner.turning + inner.lipschitz * Math.hypot(...offset.map(maxAbs)),
+                    parameters: inner.parameters + inner.lipschitz * Math.hypot(...offset.map(change)),
+                };
+            }
+            case 'flat.rotate': {
+                const inner = this.section(a[0] as ShapeNode, context);
+                return { ...inner, parameters: inner.parameters + inner.turning * (Math.PI / 180) * change(field(options.angle, '1.angle')) };
+            }
+            case 'flat.offset':
+            case 'flat.shell': {
+                const inner = this.section(a[0] as ShapeNode, context);
+                const name = node.op === 'flat.offset' ? 'distance' : 'thickness';
+                return { ...inner, parameters: inner.parameters + change(field(options[name], `1.${name}`)) };
+            }
+            default:
+                throw this.noBound(node, `no bound for '${node.op}'`);
+        }
     }
 
     // -----------------------------------------------------------------------

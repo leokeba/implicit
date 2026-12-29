@@ -224,6 +224,17 @@ float sdStar(vec2 p, float r, float n, float m) {
     return length(p) * sign(p.x);
 }
 
+// n tips at tipRadius, the first on +x, with valleys at valleyRadius between them.
+float sdStarTips(vec2 p, float n, float tipRadius, float valleyRadius) {
+    float an = SDF_PI / n;
+    float b = abs(mod(atan(p.y, p.x) + an, 2.0 * an) - an);
+    vec2 tip = vec2(tipRadius, 0.0);
+    vec2 edge = valleyRadius * vec2(cos(an), sin(an)) - tip;
+    vec2 w = length(p) * vec2(cos(b), sin(b)) - tip;
+    float d = length(w - edge * clamp(dot(w, edge) / max(dot2(edge), 1e-12), 0.0, 1.0));
+    return edge.x * w.y > edge.y * w.x ? -d : d;
+}
+
 float sdPie(vec2 p, vec2 c, float r) {
     p.x = abs(p.x);
     float l = length(p) - r;
@@ -362,44 +373,21 @@ float sdPolygon(vec2 p, vec2 v[SDF_MAX_POLY_VERTS], int n) {
     return s * sqrt(d);
 }
 
+// The nearest point is found by stepping along the ellipse's circles of
+// curvature: six steps reach float precision up to about 20:1, and a circle
+// is no special case. Signed by the normal there, so it is smooth across the outline.
 float sdEllipse(vec2 p, vec2 ab) {
     p = abs(p);
-    if (p.x > p.y) {
-        p = p.yx;
-        ab = ab.yx;
+    float c = ab.x * ab.x - ab.y * ab.y;
+    vec2 t = vec2(0.70710678);
+    for (int i = 0; i < 6; i++) {
+        vec2 centre = vec2(c, -c) * t * t * t / ab;
+        vec2 toPoint = p - centre;
+        float r = length(ab * t - centre);
+        t = clamp((toPoint * r / max(length(toPoint), 1e-12) + centre) / ab, 1e-9, 1.0);
+        t /= length(t);
     }
-    float l = ab.y * ab.y - ab.x * ab.x;
-    float m = ab.x * p.x / l;
-    float m2 = m * m;
-    float n = ab.y * p.y / l;
-    float n2 = n * n;
-    float c = (m2 + n2 - 1.0) / 3.0;
-    float c3 = c * c * c;
-
-    float q = c3 + m2 * n2 * 2.0;
-    float d = c3 + m2 * n2;
-    float g = m + m * n2;
-    float co;
-
-    if (d < 0.0) {
-        float h = acos(q / c3) / 3.0;
-        float s = cos(h);
-        float t = sin(h) * 1.73205080757;
-        float rx = sqrt(max(-c * (s + t + 2.0) + m2, 0.0));
-        float ry = sqrt(max(-c * (s - t + 2.0) + m2, 0.0));
-        co = (ry + sign(l) * rx + abs(g) / (rx * ry) - m) * 0.5;
-    } else {
-        float h = 2.0 * m * n * sqrt(d);
-        float s = sign(q + h) * pow(abs(q + h), 1.0 / 3.0);
-        float u = sign(q - h) * pow(abs(q - h), 1.0 / 3.0);
-        float rx = -s - u - c * 4.0 + 2.0 * m2;
-        float ry = (s - u) * 1.73205080757;
-        float rm = sqrt(rx * rx + ry * ry);
-        co = (ry / sqrt(max(rm - rx, 0.0)) + 2.0 * g / rm - m) * 0.5;
-    }
-
-    vec2 r = ab * vec2(co, sqrt(max(1.0 - co * co, 0.0)));
-    return length(r - p) * sign(p.y - r.y);
+    return dot(p - ab * t, normalize(t * ab.yx));
 }
 
 float sdParabola(vec2 pos, float k) {

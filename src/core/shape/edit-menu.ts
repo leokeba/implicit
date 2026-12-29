@@ -16,6 +16,7 @@ import {
     findBuilder,
     isOptionsType,
     newCallCode,
+    wrapsInPlace,
     type ValueType,
 } from './catalog';
 import type { AddAction, ShapeFeature, ShapeFeatureList, ShapeFeatureToken } from './features';
@@ -75,11 +76,9 @@ export function valueMenu(list: ShapeFeatureList, owner: string, token: ShapeFea
                 items.push({ group: 'Wrap in', label: wrap.name, detail: wrap.code('·'), action: replace(wrap.code(slot.text)) });
             }
         }
-    } else if (slot.type === 'shape') {
-        for (const wrap of SHAPE_WRAPS) {
-            if (wrap.max === 1 && wrap.kind === 'shape') {
-                items.push({ group: 'Wrap in', label: wrap.name, detail: wrap.description, action: replace(wrap.code([slot.text])) });
-            }
+    } else if (slot.type === 'shape' || slot.type === 'section') {
+        for (const wrap of wrapsInPlace(slot.type)) {
+            items.push({ group: 'Wrap in', label: wrap.name, detail: wrap.description, action: replace(wrap.code([slot.text])) });
         }
     }
 
@@ -203,10 +202,10 @@ export function stepMenu(list: ShapeFeatureList, selected: string[]): ShapeMenuI
 
     // Wrapping the step's own value keeps its name: `head = translate(cylinder(…), …)`.
     const initializer = single?.initializer;
-    if (single && initializer && (single.role === 'shape' || single.role === 'field' || single.role === 'value')) {
+    if (single && initializer && (single.role === 'shape' || single.role === 'section' || single.role === 'field' || single.role === 'value')) {
         const inPlace = (code: string): ShapeMenuAction => ({ kind: 'edit', edit: { kind: 'replace', span: initializer.span, expected: initializer.text, code } });
-        if (single.role === 'shape') {
-            for (const wrap of SHAPE_WRAPS.filter((candidate) => candidate.max === 1 && candidate.kind === 'shape')) {
+        if (single.role === 'shape' || single.role === 'section') {
+            for (const wrap of wrapsInPlace(single.role)) {
                 items.push({ group: 'Wrap in place', label: wrap.name, detail: wrap.description, action: inPlace(wrap.code([initializer.text])) });
             }
         } else {
@@ -287,7 +286,7 @@ function numberTemplate(type: ValueType): string | null {
 
 function wrapBase(op: string, names: string[]): string {
     const first = names[0];
-    switch (op) {
+    switch (op.replace('flat.', '')) {
         case 'translate': return `${first}Moved`;
         case 'displace': return `${first}Displaced`;
         case 'clipY': return `${first}Clipped`;

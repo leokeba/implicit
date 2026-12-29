@@ -9,9 +9,6 @@ import { clipY, curve, mul, polar, sweep, uniform } from 'implicit/shape';
 // - `orbit` swings the section's centre round a small circle once over the
 //   height, and `spin` turns the section with it: the lobes twist.
 // - `sweep` is open at both ends; `clipY` caps it.
-//
-// The polar harmonics have no analytic distance bound yet, so the Shape tab
-// shows a measured one: an example of the fallback.
 
 const halfHeight = 1;
 
@@ -24,11 +21,11 @@ const swell = curve.y({ points: [[0, 0.85], [0.45, 1.12], [1, 0.9]], halfHeight 
 
 const section = polar({ radius: mul(radius, swell), harmonics: [[5, lobes, 0], [10, 0.025, 0]] });
 
-const star = clipY(sweep(section, { halfHeight, orbit: { radius: sway, turns: 1 }, spin }), { halfHeight });
+const body = clipY(sweep(section, { halfHeight, orbit: { radius: sway, turns: 1 }, spin }), { halfHeight });
 
 export default defineScene({
     title: 'Swept Star',
-    shape: star,
+    shape: body,
 
     slicer: {
         minY: -halfHeight,

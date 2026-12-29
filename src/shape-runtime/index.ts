@@ -76,6 +76,10 @@ function shapeNode(op: string, args: unknown[]): Shape {
     return node('shape', op, args);
 }
 
+function sectionNode(op: string, args: unknown[]): Shape2D {
+    return node('shape2d', op, args);
+}
+
 // ---------------------------------------------------------------------------
 // Argument checks: readable errors at the call that got it wrong.
 
@@ -724,7 +728,64 @@ export function polar(options: { radius: Num; harmonics?: Harmonic[] }): Shape2D
             checkNum(harmonic[2], `polar: harmonics[${index}] phase`);
         });
     }
-    return node('shape2d', 'polar', [options]);
+    return sectionNode('polar', [options]);
+}
+
+/** A circle around the origin. */
+export function circle(options: { radius: Num }): Shape2D {
+    const object = checkObject(options, 'circle(...)');
+    checkNum(object.radius, 'circle: radius');
+    return sectionNode('circle', [options]);
+}
+
+/** An ellipse centred on the origin, ±halfSize. Revolved, it is an exact spheroid. */
+export function ellipse(options: { halfSize: Vec2 }): Shape2D {
+    const object = checkObject(options, 'ellipse(...)');
+    checkVec2(object.halfSize, 'ellipse: halfSize');
+    return sectionNode('ellipse', [options]);
+}
+
+/** A regular polygon: `sides` corners (a whole number, at least 3) at `radius` from the origin, the first on +x. */
+export function regularPolygon(options: { sides: Num; radius: Num }): Shape2D {
+    const object = checkObject(options, 'regularPolygon(...)');
+    checkNum(object.sides, 'regularPolygon: sides');
+    checkNum(object.radius, 'regularPolygon: radius');
+    return sectionNode('regularPolygon', [options]);
+}
+
+/** A star: `points` tips (a whole number, at least 2) at `radius`, the first on +x, and the valleys between them at `innerRadius`. */
+export function star(options: { points: Num; radius: Num; innerRadius: Num }): Shape2D {
+    const object = checkObject(options, 'star(...)');
+    checkNum(object.points, 'star: points');
+    checkNum(object.radius, 'star: radius');
+    checkNum(object.innerRadius, 'star: innerRadius');
+    return sectionNode('star', [options]);
+}
+
+/** A circular band: `radius` to its middle, `thickness` to each side of that (as in torus). */
+export function ring(options: { radius: Num; thickness: Num }): Shape2D {
+    const object = checkObject(options, 'ring(...)');
+    checkNum(object.radius, 'ring: radius');
+    checkNum(object.thickness, 'ring: thickness');
+    return sectionNode('ring', [options]);
+}
+
+/** A ring that spans only `angle` degrees (up to 360), centred on +x, with round ends. */
+export function arc(options: { radius: Num; thickness: Num; angle: Num }): Shape2D {
+    const object = checkObject(options, 'arc(...)');
+    checkNum(object.radius, 'arc: radius');
+    checkNum(object.thickness, 'arc: thickness');
+    checkNum(object.angle, 'arc: angle');
+    return sectionNode('arc', [options]);
+}
+
+/** A symmetric trapezoid over y = ±halfHeight, ±bottomHalfWidth wide at the bottom and ±topHalfWidth at the top. */
+export function trapezoid(options: { halfHeight: Num; bottomHalfWidth: Num; topHalfWidth: Num }): Shape2D {
+    const object = checkObject(options, 'trapezoid(...)');
+    checkNum(object.halfHeight, 'trapezoid: halfHeight');
+    checkNum(object.bottomHalfWidth, 'trapezoid: bottomHalfWidth');
+    checkNum(object.topHalfWidth, 'trapezoid: topHalfWidth');
+    return sectionNode('trapezoid', [options]);
 }
 
 /** A rectangle centred on the origin, ±halfSize; `rounding` rounds its corners inside those extents. */
@@ -732,7 +793,7 @@ export function rect(options: { halfSize: Vec2; rounding?: Num }): Shape2D {
     const object = checkObject(options, 'rect(...)');
     checkVec2(object.halfSize, 'rect: halfSize');
     checkOptionalNum(object.rounding, 'rect: rounding');
-    return node('shape2d', 'rect', [options]);
+    return sectionNode('rect', [options]);
 }
 
 /** The outline through `points` ([x, y], either way round, closed by itself); it must not cross itself. */
@@ -742,5 +803,66 @@ export function polygon(options: { points: Vec2[] }): Shape2D {
         throw new Error('polygon: points must be an array of at least three [x, y].');
     }
     object.points.forEach((point: unknown, index: number) => checkVec2(point, `polygon: points[${index}]`));
-    return node('shape2d', 'polygon', [options]);
+    return sectionNode('polygon', [options]);
 }
+
+function flatBoolean(op: string, sections: Shape2D[]): Shape2D {
+    if (sections.length < 2) {
+        throw new Error(`${op}(...) needs at least two sections.`);
+    }
+    sections.forEach((section, index) => checkSection(section, `${op}: section ${index + 1}`));
+    return sectionNode(op, sections);
+}
+
+/**
+ * Operations on 2D sections, named after the 3D ones. Combining sections
+ * before `extrude` or `revolve` costs less than combining the solids, and
+ * the result keeps their edges sharp or rounded where the section is.
+ */
+export const flat = {
+    /** Moves a section by [x, y]. */
+    translate(section: Shape2D, offset: Vec2): Shape2D {
+        checkSection(section, 'flat.translate: section');
+        checkVec2(offset, 'flat.translate: offset');
+        return sectionNode('flat.translate', [section, offset]);
+    },
+
+    /** Turns a section about its origin by `angle` degrees, from +x towards +y. */
+    rotate(section: Shape2D, options: { angle: Num }): Shape2D {
+        checkSection(section, 'flat.rotate: section');
+        const object = checkObject(options, 'flat.rotate(section, options)');
+        checkNum(object.angle, 'flat.rotate: angle');
+        return sectionNode('flat.rotate', [section, options]);
+    },
+
+    /** Moves the outline outwards by `distance` (inwards when negative), rounding its outer corners to that radius. */
+    offset(section: Shape2D, options: { distance: Num }): Shape2D {
+        checkSection(section, 'flat.offset: section');
+        const object = checkObject(options, 'flat.offset(section, options)');
+        checkNum(object.distance, 'flat.offset: distance');
+        return sectionNode('flat.offset', [section, options]);
+    },
+
+    /** The outline alone, as a band `thickness` to each side of it. */
+    shell(section: Shape2D, options: { thickness: Num }): Shape2D {
+        checkSection(section, 'flat.shell: section');
+        const object = checkObject(options, 'flat.shell(section, options)');
+        checkNum(object.thickness, 'flat.shell: thickness');
+        return sectionNode('flat.shell', [section, options]);
+    },
+
+    /** Everything inside any of the sections. */
+    union(...sections: Shape2D[]): Shape2D {
+        return flatBoolean('flat.union', sections);
+    },
+
+    /** The first section minus the others. */
+    subtract(from: Shape2D, ...cutters: Shape2D[]): Shape2D {
+        return flatBoolean('flat.subtract', [from, ...cutters]);
+    },
+
+    /** Only what is inside every section. */
+    intersect(...sections: Shape2D[]): Shape2D {
+        return flatBoolean('flat.intersect', sections);
+    },
+};

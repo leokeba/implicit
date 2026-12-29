@@ -48,7 +48,7 @@ Those observations lead to the two central ideas:
 | Type | Meaning | Examples |
 | --- | --- | --- |
 | `Shape` | 3D signed distance function | `sphere`, `cylinder`, `radial`, `union`, `twist` |
-| `Shape2D` | 2D signed distance function, for sections and extrusions | `circle`, `rect`, `polygon`, `superellipse`, `polar` |
+| `Shape2D` | 2D signed distance function, for sections and extrusions | `circle`, `rect`, `polygon`, `star`, `polar` |
 | `Field` | scalar function of position | `height`, `angle`, `axisDistance`, `height01`, `curve.y(...)`, `noise.simplex`, `thread`, `mix(a, b, t)` |
 | `number` | constant, editable in the UI | `0.39`, or a value step `const halfHeight = 1.55` |
 | `Uniform` | a named scene uniform with a UI control; also a `Field` | `uniform({ default: 1.7, min: 0.8, max: 3.2 })` |
@@ -71,7 +71,8 @@ A field reads the position of the shape that uses it, after every domain operati
 **Core (general CSG, for fixtures, enclosures and parts):**
 
 - **Primitives:** `sphere`, `box`, `roundBox`, `cylinder`, `roundCylinder`, `capsule`, `torus`, `cone`, `plane`
-- **2D:** `circle`, `rect`, `roundRect`, `polygon`, `superellipse`, `star`, `polar({ radius, harmonics })`; `extrude(shape2d, { height })`, `revolve(shape2d)`
+- **2D:** `circle`, `ellipse`, `rect`, `trapezoid`, `regularPolygon`, `star`, `ring`, `arc`, `polygon`, `polar({ radius, harmonics })`; `extrude(section, { halfHeight })`, `revolve(section)`
+- **2D operations:** `flat.translate`, `flat.rotate`, `flat.offset`, `flat.shell`, `flat.union`, `flat.subtract`, `flat.intersect`
 - **Booleans:** `union`, `intersect`, `subtract`, plus smooth variants taking `k`
 - **Transforms:** `translate`, `rotate`, `scale` (uniform), `mirror`
 - **Domain operations:** `twist`, `bend`, `repeatPolar`, `repeatLinear`, `elongate({ x, y, z })`
@@ -435,10 +436,18 @@ Exit, as measured: a GPU parity check of `smoothUnion(rotate(box), repeatPolar(t
 
 ### Sections, extruded and revolved (done 2026-12-27)
 
-- **Sections:** `rect({ halfSize: [x, y], rounding? })` and `polygon({ points })`, both exact distances; points may be uniforms or fields. No `circle` (`polar` without harmonics is one), and a star or a superellipse is a `polygon` with computed points.
+- **Sections:** `rect({ halfSize: [x, y], rounding? })` and `polygon({ points })`, both exact distances; points may be uniforms or fields. A superellipse is a `polygon` with computed points.
 - **`extrude(section, { halfHeight })`** caps exactly, where `clipY(sweep(section))` leaves the distance beyond an edge short. **`revolve(section)`** reads the section at (distance from the axis, height), so a polygon is a turned profile.
 - **Bounds:** 1 for all four when the section is exact and its numbers constant; a section's own turning bounds a `twist` around it.
 - **Checked** on the parity grid: an extruded rect and an extruded square polygon against `box`, a revolved rect against `roundCylinder`, a revolved polygon against `cone`, all within 2.4e-7. Twisted, swept, field-driven and harmonic cases measure below their analytic bounds (1.44 of 1.76, 2.19 of 2.73, 1.26 of 1.60, 1.57 of 1.60).
+
+### More sections, and operations on them (done 2026-12-29)
+
+- **Sections**, all exact distances: `circle`, `ellipse`, `regularPolygon`, `star`, `ring`, `arc` (round ends) and `trapezoid`. Corners start on +x, as `repeatPolar`'s first copy does; `thickness` is to each side, as in `torus` and `shell`; angles are in degrees.
+- **Operations** live under `flat`, named after the 3D ones: `flat.translate`, `rotate`, `offset`, `shell`, `union`, `subtract`, `intersect`. The first four keep an exact distance (`offset` inwards and `shell` as far as the 3D ones do), a union is exact outside, and `subtract` and `intersect` give a safe underestimate near the new corners.
+- **`sdEllipse`** in the GLSL library now steps along the circles of curvature: the closed form it replaces divides by zero for a circle. Six steps are within 1.4e-7 of a brute-force search in 32-bit arithmetic up to 5:1, and at 20:1 at most 1e-5 too short.
+- **Checked** on the parity grid. Stars, regular polygons, trapezoids and a moved and turned star against `polygon`, a revolved circle against `sphere`, an offset rect against a rounded one: within 4.8e-7. Arcs and ellipses against polygons of 60 to 180 sides differ by those polygons' own chord error (at most 2.1e-4). Unions, cuts and intersections of sections equal those of the solids. All 16 field-driven, twisted and swept cases measure below their analytic bounds.
+- **Editor:** sections get the same menus as shapes (wrap an argument, wrap in place). An edit that needs a builder whose name a step already has is refused, with the reason.
 
 ### Phase S6: analytic distance bounds (done 2026-12-15)
 

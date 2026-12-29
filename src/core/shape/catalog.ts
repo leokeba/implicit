@@ -48,6 +48,7 @@ export interface BuilderSpec {
 const num = (name: string, template: string, optional = false): ParamSpec => ({ name, type: 'num', template, optional });
 const options = (params: ParamSpec[]): ParamSpec => ({ name: 'options', type: { options: params }, template: '' });
 const SHAPE: ParamSpec = { name: 'shape', type: 'shape', template: '' };
+const SECTION: ParamSpec = { name: 'section', type: 'section', template: '' };
 
 export const BUILDERS: BuilderSpec[] = [
     // Uniforms -------------------------------------------------------------
@@ -134,7 +135,7 @@ export const BUILDERS: BuilderSpec[] = [
         kind: 'shape',
         description: 'Sweeps a 2D section up the y axis, optionally orbiting and spinning.',
         params: [
-            { name: 'section', type: 'section', template: '' },
+            SECTION,
             options([
                 num('halfHeight', '1'),
                 { name: 'orbit', type: { options: [num('radius', '0.2'), num('turns', '1')] }, template: '{ radius: 0.2, turns: 1 }', optional: true },
@@ -147,14 +148,14 @@ export const BUILDERS: BuilderSpec[] = [
         importName: 'extrude',
         kind: 'shape',
         description: 'Gives a 2D section height, cut flat at ±halfHeight.',
-        params: [{ name: 'section', type: 'section', template: '' }, options([num('halfHeight', '0.5')])],
+        params: [SECTION, options([num('halfHeight', '0.5')])],
     },
     {
         name: 'revolve',
         importName: 'revolve',
         kind: 'shape',
         description: 'Turns a 2D section around the y axis: its x is the distance from the axis, its y the height.',
-        params: [{ name: 'section', type: 'section', template: '' }],
+        params: [SECTION],
     },
     {
         name: 'translate',
@@ -324,6 +325,55 @@ export const BUILDERS: BuilderSpec[] = [
 
     // 2D sections ----------------------------------------------------------
     {
+        name: 'circle',
+        importName: 'circle',
+        kind: 'section',
+        description: 'A 2D section: a circle.',
+        params: [options([num('radius', '0.3')])],
+    },
+    {
+        name: 'ellipse',
+        importName: 'ellipse',
+        kind: 'section',
+        description: 'A 2D section: an ellipse, ±halfSize.',
+        params: [options([{ name: 'halfSize', type: 'vec2', template: '[0.4, 0.2]' }])],
+    },
+    {
+        name: 'regularPolygon',
+        importName: 'regularPolygon',
+        kind: 'section',
+        description: 'A 2D section: a regular polygon, its corners at radius, the first on +x.',
+        params: [options([num('sides', '6'), num('radius', '0.3')])],
+    },
+    {
+        name: 'star',
+        importName: 'star',
+        kind: 'section',
+        description: 'A 2D section: a star, its tips at radius (the first on +x) and its valleys at innerRadius.',
+        params: [options([num('points', '5'), num('radius', '0.3'), num('innerRadius', '0.15')])],
+    },
+    {
+        name: 'ring',
+        importName: 'ring',
+        kind: 'section',
+        description: 'A 2D section: a circular band, thickness to each side of radius.',
+        params: [options([num('radius', '0.3'), num('thickness', '0.05')])],
+    },
+    {
+        name: 'arc',
+        importName: 'arc',
+        kind: 'section',
+        description: 'A 2D section: a ring over angle degrees, centred on +x, with round ends.',
+        params: [options([num('radius', '0.3'), num('thickness', '0.05'), num('angle', '120')])],
+    },
+    {
+        name: 'trapezoid',
+        importName: 'trapezoid',
+        kind: 'section',
+        description: 'A 2D section: a symmetric trapezoid, ±halfHeight tall.',
+        params: [options([num('halfHeight', '0.2'), num('bottomHalfWidth', '0.3'), num('topHalfWidth', '0.15')])],
+    },
+    {
         name: 'polar',
         importName: 'polar',
         kind: 'section',
@@ -333,7 +383,6 @@ export const BUILDERS: BuilderSpec[] = [
             { name: 'harmonics', type: 'harmonics', template: '[[3, 0.1, 0]]', optional: true },
         ])],
     },
-
     {
         name: 'rect',
         importName: 'rect',
@@ -350,6 +399,60 @@ export const BUILDERS: BuilderSpec[] = [
         kind: 'section',
         description: 'A 2D section: the outline through points [x, y], which must not cross itself.',
         params: [options([{ name: 'points', type: 'points', template: '[[0.4, -0.3], [0, 0.4], [-0.4, -0.3]]' }])],
+    },
+
+    // Operations on 2D sections --------------------------------------------
+    {
+        name: 'flat.translate',
+        importName: 'flat',
+        kind: 'section',
+        description: 'Moves a section.',
+        params: [SECTION, { name: 'offset', type: 'vec2', template: '[0, 0]' }],
+    },
+    {
+        name: 'flat.rotate',
+        importName: 'flat',
+        kind: 'section',
+        description: 'Turns a section by angle degrees, from +x towards +y.',
+        params: [SECTION, options([num('angle', '0')])],
+    },
+    {
+        name: 'flat.offset',
+        importName: 'flat',
+        kind: 'section',
+        description: 'Moves an outline outwards by distance, rounding its outer corners (inwards when negative).',
+        params: [SECTION, options([num('distance', '0.02')])],
+    },
+    {
+        name: 'flat.shell',
+        importName: 'flat',
+        kind: 'section',
+        description: 'The outline alone, thickness to each side of it.',
+        params: [SECTION, options([num('thickness', '0.02')])],
+    },
+    {
+        name: 'flat.union',
+        importName: 'flat',
+        kind: 'section',
+        description: 'Everything inside any of the sections.',
+        params: [],
+        variadic: { type: 'section', min: 2, template: '' },
+    },
+    {
+        name: 'flat.subtract',
+        importName: 'flat',
+        kind: 'section',
+        description: 'The first section minus the others.',
+        params: [],
+        variadic: { type: 'section', min: 2, template: '' },
+    },
+    {
+        name: 'flat.intersect',
+        importName: 'flat',
+        kind: 'section',
+        description: 'Only what is inside every section.',
+        params: [],
+        variadic: { type: 'section', min: 2, template: '' },
     },
 
     // Fields ---------------------------------------------------------------
@@ -521,7 +624,7 @@ export const VALUE_WRAPS: Array<{ name: string; code: (value: string) => string;
 /** Fields that replace a value outright (they take no input). */
 export const FIELD_SOURCES = ['height01', 'thread', 'endFade', 'noise.simplex'];
 
-/** Shape operations that wrap a shape, for steps and for shape arguments. */
+/** Operations that wrap a shape or a section, for steps and for arguments. */
 export const SHAPE_WRAPS: Array<{ name: string; description: string; code: (shapes: string[]) => string; min: number; max: number; kind: 'shape' | 'section' }> = [
     { name: 'translate', description: 'Move it', code: ([shape]) => `translate(${shape}, [0, 0, 0])`, min: 1, max: 1, kind: 'shape' },
     { name: 'displace', description: 'Offset its surface by a field', code: ([shape]) => `displace(${shape}, 0)`, min: 1, max: 1, kind: 'shape' },
@@ -547,7 +650,19 @@ export const SHAPE_WRAPS: Array<{ name: string; description: string; code: (shap
     { name: 'sweep', description: 'Sweep the section up the y axis', code: ([section]) => `sweep(${section}, { halfHeight: 1 })`, min: 1, max: 1, kind: 'section' },
     { name: 'extrude', description: 'Give the section height', code: ([section]) => `extrude(${section}, { halfHeight: 0.5 })`, min: 1, max: 1, kind: 'section' },
     { name: 'revolve', description: 'Turn the section around the y axis', code: ([section]) => `revolve(${section})`, min: 1, max: 1, kind: 'section' },
+    { name: 'flat.translate', description: 'Move it', code: ([section]) => `flat.translate(${section}, [0, 0])`, min: 1, max: 1, kind: 'section' },
+    { name: 'flat.rotate', description: 'Turn it', code: ([section]) => `flat.rotate(${section}, { angle: 0 })`, min: 1, max: 1, kind: 'section' },
+    { name: 'flat.offset', description: 'Move its outline outwards, rounding the corners', code: ([section]) => `flat.offset(${section}, { distance: 0.02 })`, min: 1, max: 1, kind: 'section' },
+    { name: 'flat.shell', description: 'Keep only its outline, as a band', code: ([section]) => `flat.shell(${section}, { thickness: 0.02 })`, min: 1, max: 1, kind: 'section' },
+    { name: 'flat.union', description: 'Join the selected sections', code: (sections) => `flat.union(${sections.join(', ')})`, min: 2, max: Infinity, kind: 'section' },
+    { name: 'flat.subtract', description: 'The first selected minus the others', code: (sections) => `flat.subtract(${sections.join(', ')})`, min: 2, max: Infinity, kind: 'section' },
+    { name: 'flat.intersect', description: 'Keep what the selected sections share', code: (sections) => `flat.intersect(${sections.join(', ')})`, min: 2, max: Infinity, kind: 'section' },
 ];
+
+/** The wraps of one value that give back its own kind, so they fit where the value stood. */
+export function wrapsInPlace(kind: 'shape' | 'section'): typeof SHAPE_WRAPS {
+    return SHAPE_WRAPS.filter((wrap) => wrap.max === 1 && wrap.kind === kind && findBuilder(wrap.name)?.kind === kind);
+}
 
 /** What the palette offers as new steps, in groups. */
 export interface PaletteEntry {
@@ -585,14 +700,25 @@ export const PALETTE: Array<{ group: string; entries: PaletteEntry[] }> = [
             builderEntry('radial', 'body'),
             builderEntry('sphere', 'ball'),
             builderEntry('box', 'block'),
-            builderEntry('torus', 'ring'),
+            builderEntry('torus', 'hoop'),
             builderEntry('cone', 'cone'),
             builderEntry('capsule', 'pill'),
         ],
     },
     {
         group: '2D sections',
-        entries: [builderEntry('polar', 'section'), builderEntry('rect', 'section'), builderEntry('polygon', 'outline')],
+        entries: [
+            builderEntry('circle', 'section'),
+            builderEntry('ellipse', 'section'),
+            builderEntry('rect', 'section'),
+            builderEntry('trapezoid', 'section'),
+            builderEntry('regularPolygon', 'section'),
+            builderEntry('star', 'section'),
+            builderEntry('ring', 'section'),
+            builderEntry('arc', 'section'),
+            builderEntry('polar', 'section'),
+            builderEntry('polygon', 'outline'),
+        ],
     },
     {
         group: 'Fields',

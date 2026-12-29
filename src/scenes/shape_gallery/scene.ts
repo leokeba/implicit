@@ -1,7 +1,7 @@
 import { defineScene } from 'implicit/scene';
 import {
-    box, capsule, cone, cylinder, elongate, extrude, intersect, mirror, offset, polygon, rect, repeatPolar, revolve, rotate, roundCylinder, roundIntersect, roundSubtract, roundUnion,
-    scale, shell, smoothIntersect, smoothSubtract, smoothUnion, sphere, subtract, torus, translate, union,
+    arc, box, capsule, circle, cone, cylinder, elongate, ellipse, extrude, flat, intersect, mirror, offset, polygon, rect, regularPolygon, repeatPolar, revolve, ring, rotate, roundCylinder,
+    roundIntersect, roundSubtract, roundUnion, scale, shell, smoothIntersect, smoothSubtract, smoothUnion, sphere, star, subtract, torus, translate, trapezoid, union,
 } from 'implicit/shape';
 
 // Every primitive and operator of implicit/shape, side by side: a
@@ -13,7 +13,7 @@ import {
 // Top row: primitives, each at the origin of its own frame.
 const ball = sphere({ radius: 0.17 });
 const block = box({ halfSize: [0.15, 0.15, 0.15], rounding: 0.03 });
-const ring = torus({ radius: 0.15, thickness: 0.04 });
+const hoop = torus({ radius: 0.15, thickness: 0.04 });
 const tip = cone({ halfHeight: 0.17, bottomRadius: 0.17, topRadius: 0.05 });
 const pill = capsule({ radius: 0.07, halfHeight: 0.2 });
 const post = cylinder({ radius: 0.12, halfHeight: 0.17 });
@@ -22,7 +22,7 @@ const puck = roundCylinder({ radius: 0.17, halfHeight: 0.08, rounding: 0.04 });
 const primitives = union(
     translate(ball, [-1.2, 0.45, 0]),
     translate(block, [-0.8, 0.45, 0]),
-    translate(ring, [-0.4, 0.45, 0]),
+    translate(hoop, [-0.4, 0.45, 0]),
     translate(tip, [0, 0.45, 0]),
     translate(pill, [0.4, 0.45, 0]),
     translate(post, [0.8, 0.45, 0]),
@@ -55,7 +55,7 @@ const squashed = translate(scale(ball, [1.4, 0.7, 1]), [0.4, -0.82, 0]);
 
 // An offset moves the surface out and rounds the edges; elongate draws the halves apart, here a ring into a chain link.
 const swollen = translate(offset(tip, { distance: 0.03 }), [0.03, -0.95, 0]);
-const link = translate(elongate(rotate(ring, { x: 90 }), { x: 0.1 }), [-1.32, -0.45, 0]);
+const link = translate(elongate(rotate(hoop, { x: 90 }), { x: 0.1 }), [-1.32, -0.45, 0]);
 
 // Sections given a third dimension: extruded, and turned around the y axis
 // (there x is the distance from the axis, so the outline is the profile).
@@ -66,12 +66,39 @@ const plate = translate(extrude(rim, { halfHeight: 0.12 }), [1.3, -0.82, 0]);
 const profile = polygon({ points: [[0, -0.15], [0.12, -0.15], [0.05, -0.09], [0.05, 0.02], [0.17, 0.15], [0, 0.08]] });
 const goblet = translate(revolve(profile), [1.45, -0.45, 0]);
 
+// 2D sections side by side in one plane, given depth once and stood up to face the front.
+const sections = flat.union(
+    flat.translate(circle({ radius: 0.15 }), [-1.2, 0]),
+    flat.translate(ellipse({ halfSize: [0.17, 0.09] }), [-0.8, 0]),
+    flat.translate(regularPolygon({ sides: 6, radius: 0.16 }), [-0.4, 0]),
+    star({ points: 5, radius: 0.17, innerRadius: 0.08 }),
+    flat.translate(ring({ radius: 0.12, thickness: 0.03 }), [0.4, 0]),
+    flat.translate(arc({ radius: 0.12, thickness: 0.03, angle: 200 }), [0.8, 0]),
+    flat.translate(trapezoid({ halfHeight: 0.12, bottomHalfWidth: 0.17, topHalfWidth: 0.08 }), [1.2, 0]),
+);
+const signs = translate(rotate(extrude(sections, { halfHeight: 0.04 }), { x: -90 }), [0, 0.88, 0]);
+
+// The operations on sections: a nut, a lens, a star's outline, a rounded star, a turned plate.
+const spark = star({ points: 5, radius: 0.15, innerRadius: 0.07 });
+const plates = flat.union(
+    flat.translate(flat.subtract(regularPolygon({ sides: 6, radius: 0.17 }), circle({ radius: 0.08 })), [-1.2, 0]),
+    flat.translate(flat.intersect(flat.translate(circle({ radius: 0.17 }), [-0.07, 0]), flat.translate(circle({ radius: 0.17 }), [0.07, 0])), [-0.8, 0]),
+    flat.translate(flat.shell(spark, { thickness: 0.012 }), [-0.4, 0]),
+    flat.offset(spark, { distance: 0.03 }),
+    flat.translate(flat.rotate(rect({ halfSize: [0.16, 0.06] }), { angle: 30 }), [0.4, 0]),
+);
+const cutouts = translate(rotate(extrude(plates, { halfHeight: 0.04 }), { x: -90 }), [0, 1.3, 0]);
+// An ellipse turned around the axis is an exact spheroid.
+const egg = translate(revolve(ellipse({ halfSize: [0.11, 0.17] })), [0.8, 1.3, 0]);
+
 const gallery = union(
     primitives, joined, filleted, carved, rounded, shared, softShared, hollow, tilted, grown, twins, crown,
-    roundJoined, roundCarved, roundShared, squashed, swollen, link, sign, plate, goblet,
+    roundJoined, roundCarved, roundShared, squashed, swollen, link, sign, plate, goblet, signs, cutouts, egg,
 );
 
 export default defineScene({
     title: 'Shape Gallery',
     shape: gallery,
+    // The box the viewport draws, around every row.
+    slicer: { minY: -1.2, maxY: 1.55, maxRadius: 1.8 },
 });
