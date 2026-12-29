@@ -392,7 +392,7 @@ Each item is useful to Implicit on its own:
    - **Printed form:** a sheet at the iso-surface, clipped to `minY..maxY`, with the bottom included when solid bottom layers are configured, and `thicknessMm` set to the line width.
    - **Structure vs values:** reuses the pipeline's existing split between program changes and uniform-only changes.
 4. ~~**Studies as a workspace kind:**~~ `WorkspaceContents.studies`, the dev-server file API, the local-folder backend, merge over bundled, polling: done in L1, 2026-12-09.
-5. **Workbench switch in the shell** (Slice / Light), with the light mode lazy-loaded. This leans on `REFACTOR-PLAN.md`'s App.svelte shrink; do the part of that shrink this needs first rather than growing `App.svelte`.
+5. **Workbench switch in the shell** (Slice / Light), with the light mode lazy-loaded.
 
 Exit:
 
